@@ -1,0 +1,7 @@
+/* A plugin exports its ABI entry points and nothing else. Stock plugins carry same-named copies of
+ * libquant and of the shared arch headers' inline functions; left exported, whichever loaded first
+ * would answer for both. */
+{
+  global: rad_*;
+  local: *;
+};
