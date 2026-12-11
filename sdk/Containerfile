@@ -1,0 +1,25 @@
+# SDK builder for out-of-tree Radiance 2.9.0 plugins.
+# The installed prefix is copied from the published runtime image, not rebuilt: its headers are
+# byte-identical to the v2.9.0 source (acd90986), so a plugin built here sees exactly the ABI the
+# stock engine was built with. Base image, g++-14 and C++ settings follow Radiance's Dockerfile.
+# Device code built here uses ROCm's stock clang, not Radiance's repeatable-VOPD rebuild.
+FROM docker.io/stilldeadcode/radiance:2.9.0 AS stock
+
+FROM docker.io/rocm/dev-ubuntu-24.04:10.1.0-full
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake ninja-build g++-14 pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=stock /opt/radiance /opt/radiance
+# The runtime's system libraries that the ROCm image does not have (FFmpeg, OpenBLAS and what they
+# load), so rad-info, rad-convert and libquant run here. Only missing names are taken, into their
+# own directory, so nothing of the ROCm image is replaced.
+RUN --mount=type=bind,from=stock,source=/usr/lib/x86_64-linux-gnu,target=/stocklib \
+    mkdir /opt/radiance-runtime-libs \
+ && for f in /stocklib/*.so.*; do n=${f##*/}; \
+      [ -e "/usr/lib/x86_64-linux-gnu/$n" ] || [ ! -f "$f" ] || cp -L "$f" /opt/radiance-runtime-libs/; done
+ENV LD_LIBRARY_PATH=/opt/radiance-runtime-libs
+ENV ROCM_PATH=/opt/rocm HIP_PATH=/opt/rocm CC=gcc-14 CXX=g++-14 RADIANCE_PREFIX=/opt/radiance
+# Device compiles take many minutes a unit; point CCACHE_DIR at a mounted directory to keep them.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ccache \
+ && rm -rf /var/lib/apt/lists/*
