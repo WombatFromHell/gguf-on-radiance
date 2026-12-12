@@ -255,9 +255,14 @@ def main():
                          "names, shapes and metadata (rad-convert --plan-only)")
     ap.add_argument("--mtp-list", help="`rad-info -v` of a container with the MTP draft head")
     ap.add_argument("--mtp-donor", help="that container, for the head's plain tensors")
+    ap.add_argument("--mtp-as-is", action="store_true",
+                    help="copy the donor's norm gains unchanged (the donor already stores the gain, "
+                         "as the served Coder container does), instead of adding one")
     args = ap.parse_args()
     if bool(args.mtp_list) != bool(args.mtp_donor):
         ap.error("--mtp-list and --mtp-donor go together")
+    if args.mtp_as_is and not args.mtp_list:
+        ap.error("--mtp-as-is needs --mtp-list and --mtp-donor")
 
     g = gguflib.GGUF(args.gguf)
     os.makedirs(args.out, exist_ok=True)
@@ -278,7 +283,7 @@ def main():
         parts = itertools.chain(parts, vision.tensors(mm))
         vision.write(mm, args.out)
     if args.mtp_list:
-        parts = itertools.chain(parts, drafter.tensors(args.mtp_list, args.mtp_donor))
+        parts = itertools.chain(parts, drafter.tensors(args.mtp_list, args.mtp_donor, args.mtp_as_is))
     n, stubs = write_safetensors(os.path.join(args.out, "model.safetensors"), parts)
     if g.get("tokenizer.ggml.model"):
         tokenizer.write(g, args.out)
