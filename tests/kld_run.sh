@@ -3,7 +3,7 @@
 # 100-prompt distributions into build/kld/LABEL.npy. Compare with: python3 tests/kld.py compare REF.npy OTHER.npy
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
-label=$1; home=$2; cfg=$3; shift 3
+label=$1; home=$2; cfg=$3; shift 3; mkdir -p "$here/build/kld"
 export Q4G_HOME=$home
 export Q4G_ENV="-e RADIANCE_DUMP_BUF=logits -e RADIANCE_DUMP_BYTES=2000000 -e RADIANCE_DUMP_DIR=/cache/dump $*"
 SERVE_LOG=$here/build/kld/$label.serve.log "$here/tests/start_server.sh" "$cfg" || exit 1
