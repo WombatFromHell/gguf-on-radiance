@@ -1,4 +1,4 @@
-# BetterBench run: the final MTP depth 1 setup
+# BetterBench runs: the final MTP depth 1 setup
 
 `results.json` (raw data) and `results.html` (charted report) of one `betterbench run --quick --no-concurrency`, 2026-12-12,
 named `flashnext-coder-iq1m-i8-d1-final`.
@@ -18,3 +18,20 @@ Headline (this run): weighted decode median **74.9 tok/s**, TTFT p50 144 ms, upd
 
 The README's speed table comes from two earlier runs on the same build and setup (depth 1 at 2K: 2,772; weighted decode 75.7). This run's 2K
 prefill is lower (2,423); the first prefill points vary with how settled the card is, and nothing was changed between runs.
+
+## Second run: through llama-swap, vision tower in RAM (`llama-swap-vision-ram/`)
+
+Same model (the ISTA-DASLab GSQ-RCO IQ1_M quant, as released), same build and settings, served by llama-swap as `qwen3.8-flash-next-coder`
+with `vision-tower-placement: ram` (the 857 MiB encoder tower pinned in host RAM instead of VRAM; the token embedding is in host RAM by
+default). Run: `betterbench run --quick --no-concurrency`, notes include `vision=ram` and `served_via=llama-swap`.
+
+| | first run (direct, tower in VRAM) | second run (llama-swap, tower in RAM) |
+|---|---|---|
+| weighted decode | 74.9 tok/s | 77.6 tok/s |
+| TTFT p50 | 144 ms | 127 ms |
+| update p99 | 36.1 ms | 33.4 ms |
+| prefill 2K / 8K / 16K / 32K / 64K | 2,423 / 2,842 / 2,967 / 3,094 / 3,169 | 3,228 / 3,238 / 3,215 / 3,219 / 3,227 |
+
+29 of 40 decode runs hit `max_tokens` (26 in the first run). The decode difference is inside the run-to-run spread seen earlier (75.7 and 74.9 for
+the same setup); the 2K prefill difference is more likely the card being settled than the placement. Two changes at once (route and placement), so this
+is not a clean A/B of the placement.
