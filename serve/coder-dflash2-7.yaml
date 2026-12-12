@@ -1,4 +1,4 @@
-# First serving config for the Coder on one R9700 (32 GiB) and a 39 GiB host. Not production:
+# Serving config for the Coder on one R9700 (32 GiB) and a 39 GiB host. Not a managed service:
 # tools/serve.sh runs it by hand; nothing else manages it.
 server:
   host: 0.0.0.0      # inside the container; serve.sh publishes it on 127.0.0.1 only

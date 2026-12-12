@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/speed_table.sh: the README speed table's BetterBench runs (quick, no concurrency) on the five-format int8 build,
 # MTP off (depth 0) and MTP depth 1, each on a freshly started server. Results: ~/.betterbench/runs, log build/table/.
-here=$(cd "$(dirname "$0")/.." && pwd); cd "$here"
+here=$(cd "$(dirname "$0")/.." && pwd); cd "$here"; mkdir -p build/table
 home=$here/build/serve-i8-5/radiance_home; commit=$(git rev-parse --short HEAD)
 for d in 0 1; do
   sed "s/num-speculative-tokens: 1/num-speculative-tokens: $d/" serve/coder-mtp.yaml > build/table/cfg-d$d.yaml

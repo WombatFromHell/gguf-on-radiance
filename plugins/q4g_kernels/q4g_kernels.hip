@@ -536,7 +536,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_gemv_kernel(GgGemvArgs A) {
 int q4g_proto_i8 = std::getenv("Q4G_I8") ? std::atoi(std::getenv("Q4G_I8")) : 0;
 /* Q4G_FORCE_DECODE=1 (test only): iq2_s experts take the decode band at any token count, so a prompt goes through
  * the same kernel as decoding (the exact one, or the int8 one with Q4G_I8=1), for the output test. */
-/* Q4G_I8_TYPES=iq2_s,iq4_nl,iq3_s,q2_0 (default all four): which types take the int8 kernel when Q4G_I8=1. */
+/* Q4G_I8_TYPES=iq2_s,iq4_nl,iq3_s,q2_0,iq3_xxs (default all five): which types take the int8 kernel when Q4G_I8=1. */
 static bool q4g_i8_type(int ty) {
     static const char* const e = std::getenv("Q4G_I8_TYPES");
     if (!e) return true;

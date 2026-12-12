@@ -174,7 +174,7 @@ the published figures; see Known issues.
 identical output (a last-bit change in one layer shifts about 0.2 % of the next layer's top-10 expert
 picks): mean KLD 0.055-0.07 over 100 fixed prompts, one next-token position each, against 0.055 for the
 control (the older decode kernel forced onto prompts); the same build restarted gives 0. The int8 expert
-kernels: kernel error 0.54-0.57 % rms against the exact kernels; four formats (iq2_s, iq4_nl, iq3_s, q2_0)
+kernels: kernel error 0.54-0.58 % rms (1 to 4 token rows) against the exact kernels; four formats (iq2_s, iq4_nl, iq3_s, q2_0)
 KLD mean 0.063 over 90 positions against the build (mark 0.083 = 1.5x the control 0.055), p99 0.50. The
 iq3_xxs decoder is bit-exact against llama.cpp (`tests/decoder_check.sh`); **the five-format KLD run was
 not completed.**

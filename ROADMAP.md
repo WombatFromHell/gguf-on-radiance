@@ -140,8 +140,8 @@ into the routed launches; step B, one quantisation per token plus the activation
 gate_up and down at M=2-4 only (about 1-2 % with MTP; a merge at M=1 saves at most about 0.1 ms and was slower at one row
 elsewhere). Gates: `tests/moe_bench.sh` max abs error 0 for B, relative rms at most 0.57 % for A; greedy byte-compare on
 700-token prompts; KLD. **Every new kernel needs a chained form, or it breaks the chain**; rerun step 0 on the chained build
-before choosing A, B or C. Earlier detail follows (steps B and A). Step B: fuse the separate `silu_mul` / `act_mul`
-launches (about 7.5 us each, 46 a step). Step A: shared-expert launches, borderline (0.2-0.75 ms a step).
+before choosing A, B or C. Detail: step B fuses the separate `silu_mul` / `act_mul`
+launches (about 7.5 us each, 46 a step). Step A (shared-expert launches) is borderline (0.2-0.75 ms a step).
 - Unlocks: a smaller but surer gain than 4.1.
 - Needs: the plugin kernel entry points; the same gates as 4.1.
 - Done when: kept or dropped with numbers.
