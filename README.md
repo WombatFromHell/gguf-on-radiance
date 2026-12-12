@@ -211,7 +211,7 @@ about 19 % of the step; the routed expert launches are the next largest group.
 | int8 expert decode (five types) | **in the served build** | faster expert kernels at 1-2 tokens (`tests/moe_bench.sh`); decode 71.6 to 82.5 tok/s at depth 1 (`Q4G_I8=0` against 1) |
 | raise the int8 token cap to 4 (`Q4G_I8_MAXM=4`) | built, not served | makes MTP depth 2 and 3 tie depth 1, no better |
 | expert decode kernel: more parallelism | no gain | block-count cap 256 to 1024 changed nothing; 30 of 56 us per launch is decode, not loads (`tests/moe_bench.sh`) |
-| scalar-register spill fix (reload setup arguments from kernarg) | rejected | spills 33 to 13.5 per kernel, outputs bit-identical, but kernels 20 % slower (`tests/spill_count.py`, `tests/moe_bench_ab.sh`) |
+| scalar-register spill fix (reload setup arguments from kernarg) | rejected | spills 33 to 13.5 per kernel, outputs bit-identical, but kernels 20 % slower (`tests/spill_count.py`, `tests/moe_bench_ab.sh`); a `__noinline__` setup helper is the untried fallback |
 | LDS swizzle / regroup fusion | dropped | swizzle cannot raise resident rows for these shapes; regroup fusion saves 0.4-1.5 % of a step |
 | hyper-connection fix 1 (preloaded bf16 prologue, swizzled LDS) | **not started** | about 3-5 us of 43.8 us a call, 91 calls a step: 0.3-0.5 ms (about 2 %), unmeasured; needs about 3,000 lines of libr4d copied |
 | hyper-connection fix 2 (kernels A and B in one grid) | not started | 2-4 us a call, least certain |
