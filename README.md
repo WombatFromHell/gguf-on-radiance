@@ -7,7 +7,7 @@
 Out-of-tree plugins that let stock **Radiance 2.9.0** serve llama.cpp **GGUF** files directly (their own
 block types, no requantising) on an AMD **R9700** (gfx1201, 32 GB). No Radiance core patches.
 
-The only model tried is the **Qwen3.8-Flash-Next GSQ-RCO Coder** IQ1_M GGUF. The architecture plugin and
+The only model tried is ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO Coder** IQ1_M GGUF (their quant, used as released; every number here is for that quant). The architecture plugin and
 tensor handling are specific to that model's layout. Another model would need its own architecture plugin
 and may need more block types. With the Coder: text, tool calls and images work, and the server boots at
 a context of 65,536, 131,072 and 262,144.
@@ -259,6 +259,8 @@ about 19 % of the step; the routed expert launches are the next largest group.
 | `tests/serve_i8_five.sh`, `tests/serve_i8.sh` | the int8 build | serve five formats / four formats with MTP depth 1 |
 | `tests/dflash_convert.sh`, `tools/dflash_gguf.py`, `tools/lm_head_shard.py` | numpy, SDK image | the DFlash2 append (above) |
 | `tools/convert.sh`, `tools/skeleton.py`, `tools/tokenizer.py`, `tools/vision.py`, `tools/drafter.py`, `tools/gguflib.py` | | the conversion path: skeleton checkpoint, tokenizer and chat template from the GGUF's metadata, vision tower from the mmproj |
+
+Raw BetterBench data for the final MTP depth 1 setup: [`benchmark/`](benchmark/).
 
 ## Roadmap
 
