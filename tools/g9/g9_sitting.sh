@@ -1,0 +1,686 @@
+#!/usr/bin/env bash
+# g9_sitting.sh: the whole G9 test sitting on llama (Coder speedup plan 0g, host-runs.md section S).
+#
+#   g9_sitting.sh check    no GPU: files, model sha256, card free, switch list, helper usage lines
+#   g9_sitting.sh plan     no GPU, no hashing: print what `run` would do
+#   g9_sitting.sh ref      no new build, no switches: model sha256, the depth-1 reference (H0) from REF_HOME,
+#                          sha256 again, then stop. BRANCH is not needed. Stops if the reference already exists
+#   g9_sitting.sh run      the sitting: build once, H0 reference if none, all off, kernel checks,
+#                          one switch at a time, stacked, drafter, then the optional B12; writes OUT/results.md
+#   g9_sitting.sh report OUTDIR   re-render OUTDIR/results.md (after fixing TOKS_RE, say)
+#
+# Run from the gguf-on-radiance repo root. Required for run: BRANCH (check reads it if set; ref ignores it).
+#   BRANCH=<commit or branch with the G-patches, from b4fdbf7>
+#   REF_HOME defaults to build/ab-i8/radiance_home (b4fdbf7, clean); never build/serve-i8-5 (fused MoE work)
+# Everything else has a default; see the block below. Nothing here edits serve/, pushes, merges or deletes.
+#
+# Stops the sitting (no retry) on: a timeout (hang), a GPU error in the serve log or kernel log, a server
+# that exits, a bench script that fails, a reference that does not repeat, or the all-off build not
+# matching the reference. A single switch whose output or kernel checksum differs is dropped and the
+# sitting goes on (host-runs.md S); set STOP_ON_MISMATCH=1 to stop at the first one instead.
+set -euo pipefail
+
+G9_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPORT="python3 -I $G9_DIR/g9_report.py"
+
+# ---- settings (override by env) ------------------------------------------------------------------
+REPO=${REPO:-$PWD}
+BRANCH=${BRANCH:-}
+REF_HOME=${REF_HOME:-build/ab-i8/radiance_home}   # built 13 Dec 07:03 from b4fdbf7, no local edits; the sweep's source
+BASE_COMMIT=${BASE_COMMIT:-b4fdbf7}
+MODEL=${MODEL:-build/model/qwen3.8-flash-next-coder-iq1_m.rad}
+MODEL_SHA=${MODEL_SHA:-b3877a7d8ad90f2294556e9cb9fceb4e429a64a08216de8965a6cf8ce813f3ba}
+CONFIG=${CONFIG:-serve/coder-mtp.yaml}
+BASE_ENV=${BASE_ENV:--e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1}
+KBENCH_ENV=${KBENCH_ENV:--e Q4G_I8=1}
+SWITCHES=${SWITCHES:-$G9_DIR/switches.conf}
+ROUNDS=${ROUNDS:-3}
+STAMP=${STAMP:-$(date +%Y%m%d-%H%M)}
+OUT=${OUT:-build/g9/run-$STAMP}
+REF_DIR=${REF_DIR:-}                      # default: build/ref/g9-d1-<name of REF_HOME's build folder>
+WT=${WT:-}                                 # default: build/g9/src-<commit>
+# Command templates: {model} {config} {label} {round} {out} are filled with shell-quoted values.
+# The sweep call is coder-expert-i8/run_d1.sh's: label B for every run (the 13 Dec sweep's), the round number second
+# (the prompt nonce holds it), so round N of any run compares with round N of the reference.
+def_serve='tools/serve.sh {model} {config}'
+def_sweep='python3 -I tests/mtp_sweep.py B {round} {out}'
+def_bench='python3 -I tests/mtp_bench.py {out}'
+SERVE_CMD=${SERVE_CMD:-$def_serve}
+SWEEP_CMD=${SWEEP_CMD:-$def_sweep}
+BENCH_CMD=${BENCH_CMD:-$def_bench}
+BUILD_CMD=${BUILD_CMD:-tests/build_variants.sh i8}
+BUILT_HOME=${BUILT_HOME:-build/serve-i8-5/radiance_home}   # where BUILD_CMD leaves the plugin home, in the worktree
+MOE_BUILD=${MOE_BUILD:-tests/moe_bench.sh -DQ4G_I8 iq2_s 1280 2560 1 10 table}
+MOE_BIN=${MOE_BIN:-build/moe_bench_DQ4G_I8}
+DENSE_BUILD=${DENSE_BUILD:-"TODO(G2 README)"}                 # builds the dense-row bench in the worktree
+DENSE_BENCH=${DENSE_BENCH:-"TODO(G2 README)"}                 # e.g. /p/build/dense_bench_DQ4G_I8 {type} {n} {k} {m}
+SDK_IMAGE=${SDK_IMAGE:-localhost/radiance-sdk:2.9.0}
+SERVE_NAME=${SERVE_NAME:-q4g-serve}
+BENCH_NAME=${BENCH_NAME:-q4g-g9bench}
+PORT=${PORT:-5810}
+COMPARE=${COMPARE:-bytes}                  # bytes, or text (JSON strings only, timings left out)
+NOISE_PCT=${NOISE_PCT:-3}                  # all-off gate: no prompt more than this far below 90.0/81.0/87.1/77.4
+MIN_GAIN_PCT=${MIN_GAIN_PCT:-0.5}          # a switch joins the stacked run if its geomean is this far above all-off
+RUN_B10=${RUN_B10:-auto}                   # auto: only if the best iq2_s gate_up stays under B10_GBS GB/s
+B10_GBS=${B10_GBS:-450}
+DRAFTER_MODEL=${DRAFTER_MODEL:-}           # B11's converted file; empty skips step 7
+DRAFTER_CONFIG=${DRAFTER_CONFIG:-}         # a copy of the serve config for it, under build/g9/; empty = CONFIG
+STOP_ON_MISMATCH=${STOP_ON_MISMATCH:-0}
+RESTART_EACH_ROUND=${RESTART_EACH_ROUND:-1} # 1: a fresh server for each round, as run_d1.sh does (the reference too)
+RUN_LATE=${RUN_LATE:-1}                    # 0 skips the last, optional items (switches with their own config, e.g. B12)
+START_TIMEOUT=${START_TIMEOUT:-1500}       # seconds for the server to answer /v1/models
+SWEEP_TIMEOUT=${SWEEP_TIMEOUT:-1800}
+BENCH_TIMEOUT=${BENCH_TIMEOUT:-900}
+KBENCH_TIMEOUT=${KBENCH_TIMEOUT:-600}
+BUILD_TIMEOUT=${BUILD_TIMEOUT:-7200}
+CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
+MEM_EVERY=${MEM_EVERY:-5}                  # seconds between memory samples of the serving container
+MEM_MIN_FREE_MIB=${MEM_MIN_FREE_MIB:-1024} # stop if limit - (current - file LRU) falls under this (Q4G_NGRAM=lock fills the cgroup)
+SKIP_SHA=${SKIP_SHA:-0}                    # 1 skips both hashes (only for dry runs)
+
+MOE_DIMS=("iq2_s 1280 2560" "iq3_s 1280 2560" "iq3_xxs 1280 2560" "iq4_nl 2560 640" "q2_0 2560 640")
+MOE_MS=("1 10" "2 20")
+
+# ---- small helpers -------------------------------------------------------------------------------
+STARTED=$(date +%s)
+LOG=/dev/null
+STOPPED=""
+ts() { date +%H:%M:%S; }
+say() { echo "[$(ts)] $*" | tee -a "$LOG"; }
+die() {
+    say "STOP: $*"; STOPPED="$*"
+    if [[ -n ${CUR_LABEL:-} && -n ${OUT_ABS:-} ]]; then
+        local l=$CUR_LABEL; CUR_LABEL=""; row "$l" stop "-" "-" "-" "STOPPED" "$*"
+    fi
+    exit 3
+}
+is_todo() { [[ -z $1 || $1 == TODO* ]]; }
+trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; printf '%s' "$s"; }
+fill() {  # fill TEMPLATE key value ...: put shell-quoted values in {key} slots
+    local t=$1; shift
+    while (($#)); do t=${t//\{$1\}/$(printf '%q' "$2")}; shift 2; done
+    printf '%s' "$t"
+}
+running() { local names; names=$(podman ps --format '{{.Names}}' 2>/dev/null || true); grep -qx "$1" <<< "$names"; }
+
+gpu_errors() {  # gpu_errors FILE...: GPU error lines in our logs, and amdgpu lines in the kernel log
+    local hit
+    hit=$(grep -hiE 'gpu errors: *[1-9]|memory access fault|page fault|gpu hang|ring [a-z0-9_.]+ timeout|hsa_status_error|hipError[A-Za-z]+|amdgpu.*(fault|timeout|reset|hang)' "$@" 2>/dev/null | head -5 || true)
+    if [[ -z $hit ]] && command -v journalctl > /dev/null; then
+        hit=$(journalctl -k -q --no-pager --since "@$STARTED" 2>/dev/null \
+            | grep -iE 'amdgpu.*(fault|timeout|reset|hang|error)|gpu hang' | head -5 || true)
+    fi
+    printf '%s' "$hit"
+}
+
+cleanup() {
+    local rc=$?
+    for n in "$SERVE_NAME" "$BENCH_NAME"; do
+        if [[ ${OWN_SERVE:-0} == 1 || $n == "$BENCH_NAME" ]] && running "$n"; then
+            say "stopping $n"; podman stop -t 60 "$n" > /dev/null 2>&1 || podman rm -f "$n" > /dev/null 2>&1 || true
+        fi
+    done
+    if [[ -n ${MON_PID:-} ]]; then kill "$MON_PID" 2>/dev/null || true; fi
+    if [[ -n ${SERVE_PID:-} ]] && kill -0 "$SERVE_PID" 2>/dev/null; then kill -TERM -- "-$SERVE_PID" 2>/dev/null || true; fi
+    if [[ $MODE == run || $MODE == ref ]] && [[ -d ${OUT_ABS:-/nonexistent} ]]; then
+        if [[ $SKIP_SHA != 1 && ${SHA_START_OK:-0} == 1 ]]; then
+            say "model sha256 at the end (no GPU work runs during it)"
+            local s; s=$(sha256sum "$MODEL" | cut -d' ' -f1)
+            if [[ $s == "$MODEL_SHA" ]]; then say "model sha256: same as at the start"; echo "model sha256 at end: ok" >> "$OUT_ABS/summary.txt"
+            else say "model sha256: CHANGED ($s)"; echo "model sha256 at end: CHANGED $s" >> "$OUT_ABS/summary.txt"; fi
+        fi
+        [[ -n $STOPPED ]] && echo "stopped: $STOPPED" >> "$OUT_ABS/summary.txt"
+        if running "$SERVE_NAME" || running "$BENCH_NAME"; then echo "left resident: yes, check podman ps" >> "$OUT_ABS/summary.txt"
+        else echo "left resident: nothing (no $SERVE_NAME or $BENCH_NAME container)" >> "$OUT_ABS/summary.txt"; fi
+        $REPORT table "$OUT_ABS" > /dev/null || true
+        say "results: $OUT/results.md"
+    fi
+    exit "$rc"
+}
+
+# ---- preflight (check and run) -------------------------------------------------------------------
+read_switches() {  # fills SW_ID SW_ENV SW_KERN SW_GROUP SW_CONF SW_NOTE SW_ADD SW_EXPECT
+    SW_ID=(); SW_ENV=(); SW_KERN=(); SW_GROUP=(); SW_CONF=(); SW_NOTE=(); SW_ADD=(); SW_EXPECT=()
+    local ln id env kern grp conf note add expect
+    while IFS= read -r ln || [[ -n $ln ]]; do
+        [[ $ln =~ ^[[:space:]]*(#|$) ]] && continue
+        IFS='|' read -r id env kern grp conf note add expect <<< "$ln"
+        SW_ID+=("$(trim "$id")"); SW_ENV+=("$(trim "$env")"); SW_KERN+=("$(trim "${kern:-none}")")
+        SW_GROUP+=("$(trim "${grp:-}")"); SW_CONF+=("$(trim "${conf:-}")"); SW_NOTE+=("$(trim "${note:-}")")
+        SW_ADD+=("$(trim "${add:-}")"); SW_EXPECT+=("$(trim "${expect:-}")")
+    done < "$SWITCHES"
+    local i
+    for i in "${!SW_ID[@]}"; do
+        if ! is_todo "${SW_ENV[$i]}" && [[ ! ${SW_ENV[$i]} =~ ^(-e[[:space:]]+[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]*)+$ ]]; then
+            echo "switches.conf: ${SW_ID[$i]}: env must be -e NAME=VALUE flags, got: ${SW_ENV[$i]}" >&2; exit 64
+        fi
+        if [[ -n ${SW_CONF[$i]} && ( ${SW_CONF[$i]} != build/g9/* || ${SW_CONF[$i]} == *..* ) ]]; then
+            echo "switches.conf: ${SW_ID[$i]}: a config copy must sit under build/g9/, got ${SW_CONF[$i]}" >&2; exit 64
+        fi
+        if [[ -n ${SW_ADD[$i]} && -z ${SW_CONF[$i]} ]]; then
+            echo "switches.conf: ${SW_ID[$i]}: lines to add need a config copy path in field 5" >&2; exit 64
+        fi
+    done
+}
+
+# config_copy I: the yaml lines field 7 adds (';' between them, each written 4 spaces in, under the model entry)
+add_lines() { local a=$1 x; IFS=';' read -r -a x <<< "$a"; for a in "${x[@]}"; do a=$(trim "$a"); [[ -n $a ]] && printf '    %s\n' "$a"; done; return 0; }
+make_config_copies() {  # run/ref only: write each missing config copy as CONFIG plus field 7's lines; never edits serve/
+    local i c
+    for i in "${!SW_ID[@]}"; do
+        c=${SW_CONF[$i]}; [[ -n $c && -n ${SW_ADD[$i]} ]] || continue
+        is_todo "${SW_ENV[$i]}" && continue
+        if [[ -e $c ]]; then say "config copy $c exists; used as it is"; continue; fi
+        mkdir -p "$(dirname "$c")"
+        { cat "$CONFIG"; [[ -z $(tail -c1 "$CONFIG") ]] || echo; add_lines "${SW_ADD[$i]}"; } > "$c"
+        say "config copy $c: $CONFIG plus: $(add_lines "${SW_ADD[$i]}" | tr '\n' ' ')"
+    done
+}
+
+settle_paths() {
+    if [[ -z $REF_DIR && -n $REF_HOME ]]; then
+        local b=${REF_HOME%/radiance_home}; b=${b#build/}; REF_DIR=build/ref/g9-d1-${b//\//-}
+    fi
+    if [[ -n $BRANCH ]] && git -C "$REPO" rev-parse -q --verify "$BRANCH^{commit}" > /dev/null; then
+        COMMIT=$(git -C "$REPO" rev-parse "$BRANCH^{commit}")
+    else COMMIT=""; fi
+    [[ -z $WT && -n $COMMIT ]] && WT=build/g9/src-${COMMIT:0:12}
+    [[ -z $WT || $WT != /* ]] || { echo "WT must be relative to the repo (it is mounted as REPO/WT)"; exit 64; }
+    NEW_HOME=build/g9/home-${COMMIT:0:12}/radiance_home
+}
+
+preflight() {  # $1 = check|ref|run
+    local bad=0 f i
+    cd "$REPO"
+    [[ -d .git || -f .git ]] || { echo "not a git repo root: $REPO"; exit 64; }
+    [[ $1 == ref ]] && BRANCH=""
+    [[ -n $BRANCH || $1 != run ]] || { echo "set BRANCH (the branch or commit with the G-patches)"; bad=1; }
+    [[ -n $REF_HOME ]] || { echo "set REF_HOME (Q4G_HOME of the reference build, build/ab-i8/radiance_home)"; bad=1; }
+    if [[ $REF_HOME == *serve-i8-5* && ${ALLOW_SERVE_I8_5:-0} != 1 ]]; then
+        echo "REF_HOME is build/serve-i8-5, which holds the unmerged fused MoE work (not b4fdbf7); use build/ab-i8"; bad=1
+    fi
+    ((bad)) && exit 64
+    if [[ -n $BRANCH ]]; then
+        [[ -n $COMMIT ]] || { echo "BRANCH $BRANCH is not a commit here"; exit 64; }
+        git merge-base --is-ancestor "$BASE_COMMIT" "$COMMIT" || { echo "$BRANCH does not contain $BASE_COMMIT"; exit 64; }
+        echo "branch $BRANCH = ${COMMIT:0:12}; commits since $BASE_COMMIT:"
+        git log --oneline "$BASE_COMMIT..$COMMIT" | sed 's/^/  /'
+    else
+        echo "no BRANCH: only ref can run (the depth-1 reference from $REF_HOME)"
+    fi
+    for f in "$MODEL" "$CONFIG" "${SERVE_CMD%% *}" tests/mtp_bench.py tests/mtp_sweep.py tests/moe_bench.sh "${BUILD_CMD%% *}"; do
+        [[ -e $f ]] || { echo "missing: $f"; bad=1; }
+    done
+    [[ -d $REF_HOME ]] || { echo "missing REF_HOME: $REF_HOME"; bad=1; }
+    grep -qE '^[[:space:]]*num-speculative-tokens:[[:space:]]*1[[:space:]]*$' "$CONFIG" \
+        || { echo "$CONFIG does not say num-speculative-tokens: 1 (depth 1)"; bad=1; }
+    for i in "${!SW_ID[@]}"; do
+        f=${SW_CONF[$i]}; [[ -z $f || -e $f ]] && continue
+        if [[ -n ${SW_ADD[$i]} ]]; then
+            echo "-- ${SW_ID[$i]}: run will write $f as $CONFIG plus two lines; its last lines will read:"
+            { tail -n 3 "$CONFIG"; add_lines "${SW_ADD[$i]}"; } | sed 's/^/     | /'
+            echo "   (the added keys must land under the Coder's model entry; the run checks the serve log for: ${SW_EXPECT[$i]:-nothing})"
+        else echo "missing config copy: $f"; bad=1; fi
+    done
+    [[ -z $DRAFTER_CONFIG || -e $DRAFTER_CONFIG ]] || { echo "missing DRAFTER_CONFIG: $DRAFTER_CONFIG"; bad=1; }
+    [[ -z $DRAFTER_MODEL || -e $DRAFTER_MODEL ]] || { echo "missing DRAFTER_MODEL: $DRAFTER_MODEL"; bad=1; }
+    command -v podman > /dev/null || { echo "podman not found"; bad=1; }
+    command -v curl > /dev/null || { echo "curl not found"; bad=1; }
+    if ! podman image exists "$SDK_IMAGE" 2>/dev/null; then
+        if [[ $1 == run ]]; then echo "image missing: $SDK_IMAGE"; bad=1; else echo "note: image missing: $SDK_IMAGE (run needs it for the kernel checks)"; fi
+    fi
+    # shellcheck disable=SC2001
+    local busy; busy=$(podman ps --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -iE 'q4g|radiance' || true)
+    [[ -z $busy ]] || { echo "the card is in use, stop these first (this script won't):"; echo "$busy" | sed 's/^/  /'; bad=1; }
+    if curl -sf "http://127.0.0.1:$PORT/v1/models" > /dev/null 2>&1; then echo "something answers on port $PORT: stop it first"; bad=1; fi
+    git diff --quiet -- serve/ || echo "note: serve/ has local edits; the sitting serves $CONFIG as it is on disk"
+    [[ -f .gitmodules ]] && echo "note: .gitmodules present; the worktree runs git submodule update --init"
+    echo "-- BASE_ENV: $BASE_ENV"
+    echo "   For reading only (not used; it points at serve-i8-5, the fused MoE build): env in tests/serve_i8_five.sh:"
+    grep -oE -- '-e [A-Z0-9_]+=[^ "]*' tests/serve_i8_five.sh 2>/dev/null | sort -u | sed 's/^/     /' || echo "     (none found)"
+    grep -qE -- '-e Q4G_I8_TYPES=' tests/serve_i8_five.sh 2>/dev/null && [[ $BASE_ENV != *Q4G_I8_TYPES=* ]] \
+        && echo "   WARNING: serve_i8_five.sh sets Q4G_I8_TYPES and BASE_ENV does not; check what the sweep ran with"
+    echo "-- helper usage (check the templates match):"
+    echo "  SWEEP_CMD=$SWEEP_CMD"; sed -n '1,12p' tests/mtp_sweep.py | sed 's/^/    | /'
+    echo "  BENCH_CMD=$BENCH_CMD"; sed -n '1,8p' tests/mtp_bench.py | sed 's/^/    | /'
+    echo "  SERVE_CMD=$SERVE_CMD"; grep -nE 'Q4G_HOME|Q4G_ENV|--name|5810' "${SERVE_CMD%% *}" | head -8 | sed 's/^/    | /' || true
+    echo "-- reference: REF_HOME=$REF_HOME, saved under $REF_DIR"
+    if ref_exists; then echo "  exists: H0 is reused ($(cat "$REF_DIR/source.txt" 2>/dev/null | tr '\n' ' '))"
+    else echo "  none yet: H0 is recorded first ($ROUNDS rounds of sweep and mtp_bench, a fresh server each round: $RESTART_EACH_ROUND)"; fi
+    echo "-- switches:"
+    local i n=0
+    for i in "${!SW_ID[@]}"; do
+        if is_todo "${SW_ENV[$i]}"; then printf '  %-12s not written yet (%s)\n' "${SW_ID[$i]}" "${SW_ENV[$i]}"
+        else n=$((n + 1)); printf '  %-12s %-40s kernel %s%s\n' "${SW_ID[$i]}" "${SW_ENV[$i]}" "${SW_KERN[$i]}" \
+            "${SW_CONF[$i]:+, last and optional, config ${SW_CONF[$i]}}"; fi
+    done
+    echo "  $n of ${#SW_ID[@]} ready"
+    ((bad)) && { echo "preflight failed"; exit 64; }
+    if [[ $1 == check && $SKIP_SHA != 1 ]]; then
+        echo "-- model sha256 (reads the whole file)"
+        if [[ $(sha256sum "$MODEL" | cut -d' ' -f1) == "$MODEL_SHA" ]]; then echo "  ok"; else echo "  DIFFERENT"; exit 65; fi
+    fi
+    echo "preflight ok"
+}
+
+# ---- build once ----------------------------------------------------------------------------------
+build_once() {
+    if [[ -d $NEW_HOME && -x $WT/$MOE_BIN ]]; then say "build: reusing $NEW_HOME and $WT/$MOE_BIN"; return; fi
+    if [[ ! -e $WT ]]; then
+        say "build: worktree $WT at ${COMMIT:0:12}"
+        git worktree add --detach "$WT" "$COMMIT" >> "$LOG" 2>&1 || die "git worktree add failed"
+        if [[ -f $WT/.gitmodules ]]; then git -C "$WT" submodule update --init --recursive >> "$LOG" 2>&1 || die "submodule update failed"; fi
+    fi
+    [[ $(git -C "$WT" rev-parse HEAD) == "$COMMIT" ]] || die "$WT is not at ${COMMIT:0:12}; move it aside or set WT"
+    if [[ ! -d $NEW_HOME ]]; then
+        say "build: $BUILD_CMD (in $WT)"
+        (cd "$WT" && timeout -k 60 "$BUILD_TIMEOUT" bash -c "$BUILD_CMD") > "$OUT/build.log" 2>&1 || die "build failed or timed out, see $OUT/build.log"
+        [[ -d $WT/$BUILT_HOME ]] || die "build left no $WT/$BUILT_HOME"
+        mkdir -p "$(dirname "$NEW_HOME")"
+        cp -aL "$WT/$BUILT_HOME" "$NEW_HOME"
+        say "build: plugin home copied to $NEW_HOME"
+    fi
+    say "build: moe bench ($MOE_BUILD)"
+    (cd "$WT" && timeout -k 30 "$BUILD_TIMEOUT" bash -c "$MOE_BUILD") > "$OUT/moe_build.log" 2>&1 || die "moe bench build failed, see $OUT/moe_build.log"
+    [[ -x $WT/$MOE_BIN ]] || die "no $WT/$MOE_BIN after the moe bench build"
+    if ! is_todo "$DENSE_BUILD"; then
+        (cd "$WT" && timeout -k 30 "$BUILD_TIMEOUT" bash -c "$DENSE_BUILD") > "$OUT/dense_build.log" 2>&1 || die "dense bench build failed"
+    fi
+}
+
+# ---- memory of the serving container ---------------------------------------------------------------
+# Every MEM_EVERY s: the container cgroup's memory.current, memory.max, file LRU and oom_kill count, to $1/mem.log.
+# Non-reclaimable = current - active_file - inactive_file (mlocked pages sit on the unevictable list, so they count).
+# If limit - non-reclaimable < MEM_MIN_FREE_MIB, or oom_kill rises, it writes $1/mem.stop and stops the server, so the
+# sitting stops with that reason. Without a readable cgroup it logs `podman stats` and watches only for an OOM kill.
+mem_monitor() {
+    local d=$1 cg="" base peak=0 cur max af inf oom nr free line
+    set +e
+    for _ in $(seq 1 30); do
+        cg=$(podman inspect --format '{{.State.CgroupPath}}' "$SERVE_NAME" 2>/dev/null) && [[ -n $cg ]] && break; sleep 2
+    done
+    base=$CGROUP_ROOT$cg
+    if [[ -n $cg && -r $base/memory.current ]]; then
+        echo "# time current_mib max_mib nonreclaim_mib free_mib oom_kill (cgroup $cg)" >> "$d/mem.log"
+        [[ -e $d/mem.peak ]] && peak=$(cut -d' ' -f1 "$d/mem.peak")
+        local oom0; oom0=$(awk '$1=="oom_kill"{print $2}' "$base/memory.events" 2>/dev/null); oom0=${oom0:-0}
+        while kill -0 "$SERVE_PID" 2>/dev/null && [[ -r $base/memory.current ]]; do
+            cur=$(( $(cat "$base/memory.current") >> 20 ))
+            max=$(cat "$base/memory.max"); [[ $max == max ]] && max=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) << 10 )); max=$(( max >> 20 ))
+            af=$(awk '$1=="active_file"{print $2}' "$base/memory.stat"); inf=$(awk '$1=="inactive_file"{print $2}' "$base/memory.stat")
+            nr=$(( cur - ((${af:-0} + ${inf:-0}) >> 20) )); free=$(( max - nr ))
+            oom=$(awk '$1=="oom_kill"{print $2}' "$base/memory.events" 2>/dev/null); oom=${oom:-0}
+            echo "$(date +%H:%M:%S) $cur $max $nr $free $oom" >> "$d/mem.log"
+            (( nr > peak )) && { peak=$nr; echo "$nr of $max MiB" > "$d/mem.peak"; }
+            if (( free < MEM_MIN_FREE_MIB || oom > oom0 )); then
+                echo "memory short: ${free} MiB left under the ${max} MiB limit (non-reclaimable ${nr} MiB, oom_kill $oom)" > "$d/mem.stop"
+                podman stop -t 30 "$SERVE_NAME" > /dev/null 2>&1; break
+            fi
+            sleep "$MEM_EVERY"
+        done
+    else
+        echo "# podman stats (cgroup not readable here)" >> "$d/mem.log"
+        while kill -0 "$SERVE_PID" 2>/dev/null; do
+            line=$(podman stats --no-stream --format '{{.MemUsage}} {{.MemPerc}}' "$SERVE_NAME" 2>/dev/null) && echo "$(date +%H:%M:%S) $line" >> "$d/mem.log"
+            [[ $(podman inspect --format '{{.State.OOMKilled}}' "$SERVE_NAME" 2>/dev/null) == true ]] \
+                && { echo "memory short: the container was OOM-killed" > "$d/mem.stop"; break; }
+            sleep "$MEM_EVERY"
+        done
+    fi
+}
+mem_check() { [[ -e $OUT/$1/mem.stop ]] && die "$1: $(cat "$OUT/$1/mem.stop")"; return 0; }
+
+# ---- one served configuration --------------------------------------------------------------------
+# serve_up LABEL ROUND HOME ENV CONFIG MODEL: start the server, log to OUT/LABEL/serve-rROUND.log; dies on a failed start.
+serve_up() {
+    local label=$1 r=$2 home=$3 env=$4 conf=$5 model=$6 d="$OUT/$1" cmd sl
+    sl="$d/serve-r$r.log"
+    running "$SERVE_NAME" && die "$SERVE_NAME is already running before $label"
+    cmd=$(fill "$SERVE_CMD" model "$model" config "$conf")
+    OWN_SERVE=1
+    Q4G_HOME=$home Q4G_ENV="$BASE_ENV $env" setsid bash -c "$cmd" > "$sl" 2>&1 &
+    SERVE_PID=$!
+    mem_monitor "$d" > /dev/null 2>&1 &
+    MON_PID=$!
+    local t0; t0=$(date +%s)
+    until curl -sf "http://127.0.0.1:$PORT/v1/models" > /dev/null 2>&1; do
+        kill -0 "$SERVE_PID" 2>/dev/null || { mem_check "$label"; die "$label: server exited during start; see $sl ($(gpu_errors "$sl"))"; }
+        (( $(date +%s) - t0 > START_TIMEOUT )) && die "$label: server did not answer in ${START_TIMEOUT}s (hang?)"
+        sleep 3
+    done
+    local g0; g0=$(gpu_errors "$sl"); [[ -z $g0 ]] || die "$label: GPU error at start: $g0"
+    say "$label: up in $(( $(date +%s) - t0 ))s; $(grep -m1 'chained launches' "$sl" || echo 'no chained launches line')"
+    grep -m1 'chained launches' "$sl" | grep -q 'chained launches: on' \
+        || die "$label: the serve log does not say 'chained launches: on'; forced chaining is the base for every run"
+}
+
+serve_down() {  # serve_down LABEL ROUND: stop the server and the memory watch; dies on a GPU error in the log
+    local label=$1 sl="$OUT/$1/serve-r$2.log"
+    podman stop -t 60 "$SERVE_NAME" > /dev/null 2>&1 || true
+    local w=0; while kill -0 "$SERVE_PID" 2>/dev/null && ((w < 90)); do sleep 1; w=$((w + 1)); done
+    kill -0 "$SERVE_PID" 2>/dev/null && { kill -TERM -- "-$SERVE_PID" 2>/dev/null || true; }
+    running "$SERVE_NAME" && { podman rm -f "$SERVE_NAME" > /dev/null 2>&1 || true; }
+    SERVE_PID=""; OWN_SERVE=0
+    wait "$MON_PID" 2>/dev/null || true; MON_PID=""
+    mem_check "$label"
+    local g; g=$(gpu_errors "$sl")
+    [[ -z $g ]] || die "$label: GPU error in the serve log at stop: $g"
+}
+
+# serve_run LABEL HOME ENV CONFIG MODEL [EXPECT]: ROUNDS x (sweep, mtp_bench), a fresh server each round unless
+# RESTART_EACH_ROUND=0. EXPECT: ';'-separated lines the first serve log must hold, or the run is skipped (SKIPPED=1).
+serve_run() {
+    local label=$1 home=$2 env=$3 conf=$4 model=$5 expect=${6:-} d="$OUT/$1" r cmd rc up=0 x
+    mkdir -p "$d"; rm -f "$d/mem.stop"
+    CUR_LABEL=$label; SKIPPED=0
+    say "$label: serve (Q4G_HOME=$home, env: $BASE_ENV $env, config $conf)"
+    for r in $(seq 1 "$ROUNDS"); do
+        if ((!up)); then serve_up "$label" "$r" "$home" "$env" "$conf" "$model"; up=$r; fi
+        if [[ $r == 1 && -n $expect ]]; then
+            local miss="" e; IFS=';' read -r -a x <<< "$expect"
+            for e in "${x[@]}"; do e=$(trim "$e"); [[ -z $e ]] || grep -qF -- "$e" "$d/serve-r1.log" || miss+="${miss:+; }$e"; done
+            if [[ -n $miss ]]; then
+                say "$label: the serve log lacks: $miss; the settings were not read, so it is not run"
+                serve_down "$label" 1; CUR_LABEL=""; SKIPPED=1; SKIP_WHY="settings not read (no: $miss)"; return 0
+            fi
+        fi
+        cmd=$(fill "$SWEEP_CMD" label "g9-$label" round "$r" out "$d/sweep-r$r.json")
+        rc=0; timeout -k 30 "$SWEEP_TIMEOUT" bash -c "$cmd" > "$d/sweep-r$r.txt" 2>&1 || rc=$?
+        ((rc == 124 || rc == 137)) && die "$label: sweep round $r timed out (hang)"
+        ((rc)) && { mem_check "$label"; die "$label: sweep round $r failed ($rc), see $d/sweep-r$r.txt"; }
+        cmd=$(fill "$BENCH_CMD" round "$r" out "$d/bench-r$r.json")
+        rc=0; timeout -k 30 "$BENCH_TIMEOUT" bash -c "$cmd" > "$d/bench-r$r.txt" 2>&1 || rc=$?
+        ((rc == 124 || rc == 137)) && die "$label: mtp_bench round $r timed out (hang)"
+        ((rc)) && { mem_check "$label"; die "$label: mtp_bench round $r failed ($rc), see $d/bench-r$r.txt"; }
+        local g; g=$(gpu_errors "$d/serve-r$up.log" "$d/sweep-r$r.txt" "$d/bench-r$r.txt")
+        [[ -z $g ]] || die "$label: GPU error after round $r: $g"
+        mem_check "$label"
+        if [[ $RESTART_EACH_ROUND == 1 || $r == "$ROUNDS" ]]; then serve_down "$label" "$up"; up=0; fi
+        local pk=""; [[ -e $d/mem.peak ]] && pk=", peak non-reclaimable memory $(cat "$d/mem.peak")"
+        say "$label: round $r done$pk"
+    done
+    grep -hE '^q4g: ngram|Q4G_NGRAM' "$d"/serve-r*.log 2>/dev/null | sort -u | sed "s/^/$label: /" >> "$OUT/summary.txt" || true
+    CUR_LABEL=""
+    local files=() f
+    for f in "$d"/sweep-r*.json "$d"/sweep-r*.txt; do [[ -e $f ]] && files+=("$f"); done
+    say "$label: tok/s code prose tool long geo = $($REPORT toks "$d/toks.json" "${files[@]}")"
+}
+
+# same_as_ref LABEL: compare every round's outputs with the reference (cmp_d1.py's gate); sets SWEEP_OK BENCH_OK
+same_as_ref() {
+    local d="$OUT/$1" out
+    SWEEP_OK=yes; BENCH_OK=yes
+    out=$($REPORT same "$REF_DIR" "$d" "$ROUNDS" --mode "$COMPARE" 2>&1) || true
+    printf '%s\n' "$out" > "$d/cmp.txt"
+    grep -qx 'sweep same' <<< "$out" || { SWEEP_OK=no; say "$1: sweep differs: $(grep -m1 -v '^\(sweep\|bench\) \(same\|DIFFERS\)$' <<< "$out")"; }
+    grep -qx 'bench same' <<< "$out" || { BENCH_OK=no; say "$1: mtp_bench differs: $(grep -m1 '^bench' <<< "$out")"; }
+    return 0
+}
+
+ref_exists() { local r; for r in $(seq 1 "$ROUNDS"); do [[ -e $REF_DIR/sweep-r$r.json ]] || return 1; done; [[ -e $REF_DIR/bench-r1.json ]]; }
+
+row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$OUT/rows.tsv"; $REPORT table "$OUT" > /dev/null || true; }
+
+mismatch() {  # mismatch LABEL WHAT: drop or stop
+    if [[ $STOP_ON_MISMATCH == 1 ]]; then die "$1: $2 (STOP_ON_MISMATCH=1)"; fi
+    say "$1: $2: dropped, not retried"
+}
+
+# ---- kernel checks -------------------------------------------------------------------------------
+kernel_check() {  # kernel_check ID ENV SPEC -> sets KRES (same | DIFFERS | skipped ... | none)
+    local id=$1 env=$2 spec=$3 f="$OUT/kernel/$1.txt" r st cfg mu ty want=()
+    KRES=none
+    [[ $spec == none ]] && return
+    if is_todo "$spec"; then KRES="skipped ($spec)"; return; fi
+    mkdir -p "$OUT/kernel"; : > "$f"
+    CUR_LABEL="$id (kernel)"
+    if [[ $spec == moe:* ]]; then
+        IFS=, read -r -a want <<< "${spec#moe:}"
+        for r in $(seq 1 "$ROUNDS"); do for st in off on; do
+            local onenv=""; [[ $st == on ]] && onenv=$env
+            local cmds=""
+            for cfg in "${MOE_DIMS[@]}"; do
+                ty=${cfg%% *}
+                [[ " ${want[*]} " == *" $ty "* ]] || continue
+                for mu in "${MOE_MS[@]}"; do
+                    cmds+="echo \"$r $st $ty ${mu% *} ${mu#* } \$(/p/$MOE_BIN $cfg $mu table | tr '\n' ' ')\"; "
+                done
+            done
+            # shellcheck disable=SC2086
+            timeout -k 30 "$KBENCH_TIMEOUT" podman run --rm --network none --name "$BENCH_NAME" --memory 8g \
+                --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
+                $KBENCH_ENV $onenv -v "$REPO/$WT:/p" "$SDK_IMAGE" sh -c "$cmds" \
+                >> "$f" 2>&1 || die "$id: moe bench ($st, round $r) failed or timed out, see $f"
+        done; done
+    elif [[ $spec == dense:* ]]; then
+        if is_todo "$DENSE_BENCH"; then KRES="skipped (no dense bench yet)"; return; fi
+        IFS=, read -r -a want <<< "${spec#dense:}"
+        for r in $(seq 1 "$ROUNDS"); do for st in off on; do
+            local onenv=""; [[ $st == on ]] && onenv=$env
+            local cmds="" w n k m line
+            for w in "${want[@]}"; do
+                IFS=: read -r ty n k <<< "$w"
+                for m in 1 2; do
+                    line=$(fill "$DENSE_BENCH" type "$ty" n "$n" k "$k" m "$m")
+                    cmds+="echo \"$r $st $ty $m 0 \$($line | tr '\n' ' ')\"; "
+                done
+            done
+            # shellcheck disable=SC2086
+            timeout -k 30 "$KBENCH_TIMEOUT" podman run --rm --network none --name "$BENCH_NAME" --memory 8g \
+                --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
+                $KBENCH_ENV $onenv -v "$REPO/$WT:/p" "$SDK_IMAGE" sh -c "$cmds" \
+                >> "$f" 2>&1 || die "$id: dense bench ($st, round $r) failed or timed out, see $f"
+        done; done
+    else
+        KRES="skipped (unknown spec $spec)"; return
+    fi
+    local g; g=$(gpu_errors "$f"); [[ -z $g ]] || die "$id: GPU error in the kernel bench: $g"
+    CUR_LABEL=""
+    if $REPORT kernel "$f" "$OUT/kernel/$id.md" >> "$LOG" 2>&1; then KRES=same; else KRES=DIFFERS; fi
+    say "$id: kernel checksums $KRES (table in $OUT/kernel/$id.md)"
+}
+
+sha_start() {
+    say "step 0: model sha256 at the start"
+    if [[ $SKIP_SHA == 1 ]]; then say "  skipped (SKIP_SHA=1)"; else
+        [[ $(sha256sum "$MODEL" | cut -d' ' -f1) == "$MODEL_SHA" ]] || die "model sha256 differs from $MODEL_SHA"
+        SHA_START_OK=1; echo "model sha256 at start: ok" >> "$OUT/summary.txt"; say "  ok"
+    fi
+}
+
+h0_step() {
+    local r out
+    say "step 2: depth-1 reference (H0) from $REF_HOME"
+    if ref_exists; then
+        say "  reusing $REF_DIR (recorded $(stat -c %y "$REF_DIR/sweep-r1.json" | cut -d. -f1))"
+        row h0-ref ref ref ref "-" "reused" "$REF_DIR"
+        echo "reference: reused $REF_DIR" >> "$OUT/summary.txt"
+    else
+        serve_run h0-ref "$REF_HOME" "" "$CONFIG" "$MODEL"
+        # The sweep's prompts carry the round in a nonce, so its rounds can't be checked against each other;
+        # mtp_bench's runs must match each other (cmp_d1.py --self).
+        out=$($REPORT selfbench "$OUT/h0-ref" "$ROUNDS" 2>&1) || {
+            row h0-ref ref "-" no "-" "STOPPED" "mtp_bench runs differ"; die "H0: $out: the reference does not repeat"; }
+        say "  $out"
+        mkdir -p "$REF_DIR"
+        for r in $(seq 1 "$ROUNDS"); do cp "$OUT/h0-ref/sweep-r$r.json" "$OUT/h0-ref/bench-r$r.json" "$REF_DIR/"; done
+        printf 'REF_HOME=%s\nCONFIG=%s\nBASE_ENV=%s\nROUNDS=%s\nRESTART_EACH_ROUND=%s\nSWEEP_CMD=%s\nrecorded=%s\n' "$REF_HOME" "$CONFIG" "$BASE_ENV" \
+            "$ROUNDS" "$RESTART_EACH_ROUND" "$SWEEP_CMD" "$(date -Is)" > "$REF_DIR/source.txt"
+        echo "reference: recorded in $REF_DIR from $REF_HOME" >> "$OUT/summary.txt"
+        row h0-ref ref "ref" "ref" "-" "reference" "$REF_HOME"
+        say "  reference saved in $REF_DIR (sweep-r1..$ROUNDS.json, bench-r1..$ROUNDS.json; cmp_d1.py reads the same layout)"
+    fi
+}
+
+# ---- the sitting ---------------------------------------------------------------------------------
+sitting() {
+    local i id env conf
+
+    sha_start
+    make_config_copies
+
+    say "step 1: build ${COMMIT:0:12} once"
+    build_once
+
+    h0_step
+
+    say "step 3: new build, every switch off"
+    serve_run all-off "$NEW_HOME" "" "$CONFIG" "$MODEL"
+    same_as_ref all-off
+    if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then
+        row all-off off "$SWEEP_OK" "$BENCH_OK" "-" "FAIL" "output differs with every switch off"
+        die "all-off output differs from the reference; nothing else can be judged"
+    fi
+    local sg; sg=$($REPORT speedgate "$OUT/all-off/toks.json" /dev/null "$NOISE_PCT" 2>&1) || {
+        row all-off off yes yes "-" "FAIL" "speed out of noise"
+        say "$sg"; die "all-off is more than $NOISE_PCT % below 90.0/81.0/87.1/77.4 (or not measured)"; }
+    grep -qE '^(code|prose|tool): not measured' <<< "$sg" && { row all-off off yes yes "-" "?" "tok/s not parsed"; die "tok/s not parsed from the sweep; set TOKS_RE, then: g9_sitting.sh report $OUT"; }
+    say "$sg"
+    row all-off off yes yes "-" "pass" ""
+
+    say "step 4: kernel checks, no server"
+    declare -gA KERN=()
+    for i in "${!SW_ID[@]}"; do
+        id=${SW_ID[$i]}; env=${SW_ENV[$i]}
+        if is_todo "$env"; then KERN[$id]="not written"; continue; fi
+        kernel_check "$id" "$env" "${SW_KERN[$i]}"; KERN[$id]=$KRES
+        [[ $KRES == DIFFERS ]] && mismatch "$id" "kernel checksum differs"
+    done
+    local gbs; gbs=$( [[ -e $OUT/kernel/B2-1.txt ]] && $REPORT gbs "$OUT/kernel/B2-1.txt" iq2_s || echo "?")
+    say "  best iq2_s gate_up at M=1: $gbs GB/s (B10 rule: under $B10_GBS)"
+    echo "iq2_s gate_up best at M=1: $gbs GB/s" >> "$OUT/summary.txt"
+
+    say "step 5: one switch at a time"
+    declare -gA PASSED=()
+    for i in "${!SW_ID[@]}"; do
+        id=${SW_ID[$i]}; env=${SW_ENV[$i]}; conf=${SW_CONF[$i]:-$CONFIG}
+        if is_todo "$env"; then row "$id" single "-" "-" "-" "not run" "switch not written yet"; continue; fi
+        [[ -n ${SW_CONF[$i]} ]] && continue   # own config copy: the last, optional step
+        if [[ $id == B10 ]]; then
+            local b10=$RUN_B10
+            if [[ $b10 == auto ]]; then
+                if [[ $gbs == "?" ]]; then b10=1; else b10=$(( gbs < B10_GBS ? 1 : 0 )); fi
+            fi
+            if [[ $b10 != 1 ]]; then row B10 single "-" "-" "-" "not run" "experts at $gbs GB/s"; continue; fi
+        fi
+        if [[ ${KERN[$id]} == DIFFERS ]]; then row "$id" single "-" "-" DIFFERS "dropped" "kernel checksum"; continue; fi
+        serve_run "$id" "$NEW_HOME" "$env" "$conf" "$MODEL"
+        same_as_ref "$id"
+        if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then
+            row "$id" single "$SWEEP_OK" "$BENCH_OK" "${KERN[$id]}" "dropped" "output differs"
+            mismatch "$id" "output differs from the reference"; continue
+        fi
+        if $REPORT faster "$OUT/$id/toks.json" "$OUT/all-off/toks.json" "$MIN_GAIN_PCT" >> "$LOG" 2>&1; then
+            PASSED[$id]=$env; row "$id" single yes yes "${KERN[$id]}" "pass, faster" ""
+        else
+            row "$id" single yes yes "${KERN[$id]}" "pass, not faster" ""
+        fi
+    done
+
+    say "step 6: every passing, faster switch together"
+    local stack="" ids="" fam best k
+    declare -A FAMBEST=()
+    for k in "${!PASSED[@]}"; do
+        fam=${k%%.*}
+        best=${FAMBEST[$fam]:-}
+        if [[ -z $best ]] || $REPORT faster "$OUT/$k/toks.json" "$OUT/$best/toks.json" 0 > /dev/null 2>&1; then FAMBEST[$fam]=$k; fi
+    done
+    for i in "${!SW_ID[@]}"; do   # keep the switches.conf order
+        id=${SW_ID[$i]}; fam=${id%%.*}
+        [[ ${FAMBEST[$fam]:-} == "$id" ]] || continue
+        stack+=" ${PASSED[$id]}"; ids+="${ids:++}$id"
+    done
+    if [[ -z $ids ]]; then
+        say "  no switch passed and was faster"; row stacked stack "-" "-" "-" "not run" "nothing to stack"
+    else
+        serve_run stacked "$NEW_HOME" "$stack" "$CONFIG" "$MODEL"
+        same_as_ref stacked
+        if [[ $SWEEP_OK$BENCH_OK == yesyes ]]; then row stacked stack yes yes "-" "pass" "$ids"
+        else row stacked stack "$SWEEP_OK" "$BENCH_OK" "-" "FAIL" "$ids"; die "stacked output differs from the reference ($ids)"; fi
+    fi
+
+    say "step 7: converted drafter (B11)"
+    if [[ -z $DRAFTER_MODEL ]]; then
+        row B11 drafter "-" "-" "-" "not run" "no converted drafter file yet"
+    else
+        serve_run B11 "$NEW_HOME" "" "${DRAFTER_CONFIG:-$CONFIG}" "$DRAFTER_MODEL"
+        same_as_ref B11
+        if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then row B11 drafter "$SWEEP_OK" "$BENCH_OK" "-" "dropped" "output differs"
+        elif $REPORT faster "$OUT/B11/toks.json" "$OUT/all-off/toks.json" "$MIN_GAIN_PCT" >> "$LOG" 2>&1; then row B11 drafter yes yes "-" "pass, faster" ""
+        else row B11 drafter yes yes "-" "pass, not faster" ""; fi
+    fi
+    say "step 8: last, optional items with their own config copy (never stacked; RUN_LATE=0 skips them)"
+    for i in "${!SW_ID[@]}"; do
+        id=${SW_ID[$i]}; env=${SW_ENV[$i]}; conf=${SW_CONF[$i]}
+        [[ -n $conf ]] && ! is_todo "$env" || continue
+        if [[ $RUN_LATE != 1 ]]; then row "$id" late "-" "-" "-" "not run" "RUN_LATE=0"; continue; fi
+        if [[ ${KERN[$id]} == DIFFERS ]]; then row "$id" late "-" "-" DIFFERS "dropped" "kernel checksum"; continue; fi
+        serve_run "$id" "$NEW_HOME" "$env" "$conf" "$MODEL" "${SW_EXPECT[$i]}"
+        if ((SKIPPED)); then row "$id" late "-" "-" "${KERN[$id]}" "not run" "$SKIP_WHY"; continue; fi
+        same_as_ref "$id"
+        if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then
+            row "$id" late "$SWEEP_OK" "$BENCH_OK" "${KERN[$id]}" "dropped" "output differs ($conf)"
+            mismatch "$id" "output differs from the reference"; continue
+        fi
+        if $REPORT fasterany "$OUT/$id/toks.json" "$OUT/all-off/toks.json" "$MIN_GAIN_PCT" >> "$LOG" 2>&1; then
+            row "$id" late yes yes "${KERN[$id]}" "pass, faster" "$conf"
+        else row "$id" late yes yes "${KERN[$id]}" "pass, not faster" "$conf"; fi
+    done
+    say "sitting done"
+}
+
+plan_out() {
+    echo "The sitting, in order (host-runs.md S), from $REPO:"
+    echo " 0. model sha256 (also again at the end, even after a stop)"
+    echo " 1. build ${COMMIT:-$BRANCH} once: worktree ${WT:-build/g9/src-COMMIT}, $BUILD_CMD, home copied to ${NEW_HOME}"
+    echo " 2. H0 at depth 1 from REF_HOME=${REF_HOME:-?} unless ${REF_DIR:-build/ref/g9-d1-...} exists: $ROUNDS rounds of sweep + mtp_bench, rounds must match"
+    echo " 3. all switches off: must match H0, no prompt more than $NOISE_PCT % below 90.0/81.0/87.1/77.4"
+    echo " 4. kernel checks, off then on, $ROUNDS rounds, M=1 and M=2: checksums must match"
+    echo " 5. one switch at a time ($ROUNDS rounds each, a fresh server each round: $RESTART_EACH_ROUND), cmp against H0"
+    echo " 6. stacked: every switch that passed and was at least $MIN_GAIN_PCT % faster (best form of B7)"
+    echo " 7. drafter: ${DRAFTER_MODEL:-skipped, DRAFTER_MODEL not set}"
+    echo " 8. last and optional (RUN_LATE=$RUN_LATE): each switch with its own config copy, e.g. B12; never stacked"
+    echo "Switches:"
+    local i
+    for i in "${!SW_ID[@]}"; do printf '  %-12s %-24s %s\n' "${SW_ID[$i]}" "${SW_ENV[$i]}" "${SW_KERN[$i]}"; done
+}
+
+# ---- main ----------------------------------------------------------------------------------------
+MODE=${1:-}
+case $MODE in
+    check|plan|run|ref) ;;
+    report) [[ -n ${2:-} ]] || { echo "usage: $0 report OUTDIR"; exit 64; }; $REPORT table "$2"; exit ;;
+    *) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 64 ;;
+esac
+read_switches
+cd "$REPO"
+settle_paths
+[[ $MODE == plan ]] && { plan_out; exit 0; }
+preflight "$MODE"
+[[ $MODE == check ]] && exit 0
+
+mkdir -p "$OUT"
+OUT_ABS=$(cd "$OUT" && pwd)
+LOG=$OUT/sitting.log
+: > "$OUT/summary.txt"
+printf 'branch %s = %s\nref %s\nconfig %s\nbase env %s\nrounds %s\ncompare %s\n' \
+    "$BRANCH" "$COMMIT" "$REF_HOME" "$CONFIG" "$BASE_ENV" "$ROUNDS" "$COMPARE" >> "$OUT/summary.txt"
+trap cleanup EXIT
+trap 'die "interrupted"' INT TERM
+if [[ $MODE == ref ]]; then
+    say "G9 reference only: $REF_HOME at depth 1, output in $OUT"
+    ref_exists && die "a reference already exists in $REF_DIR; move it aside to record again"
+    sha_start
+    h0_step
+    if [[ -e $OUT/h0-ref/toks.json ]]; then
+        sg=$($REPORT speedgate "$OUT/h0-ref/toks.json" /dev/null "$NOISE_PCT" 2>&1 || true)
+        say "reference speed against 90.0 / 81.0 / 87.1 / 77.4 (for reading; no gate in ref mode):"; say "$sg"
+        echo "$sg" >> "$OUT/summary.txt"
+        grep -qE '^(code|prose|tool): not measured' <<< "$sg" \
+            && say "WARNING: tok/s not parsed from the sweep output; set TOKS_RE before run (see RUN.md)"
+    fi
+    say "reference done"
+    exit 0
+fi
+say "G9 sitting: branch ${COMMIT:0:12}, output in $OUT"
+sitting
