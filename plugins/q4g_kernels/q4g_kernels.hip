@@ -13,6 +13,7 @@
 #include "r4d_emit.h"
 #include "r4d_plugin.h"
 #include "q4g_wmma.h"
+#include "q4g_sb2.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -126,6 +127,20 @@ template <> struct Gg<GG_IQ2_S> {
             const float m = db * (float)gg_byte(t < 4 ? lo : hi, t % 4);
             w[t] = ((sg >> t) & 1u) ? -m : m;
         }
+    }
+};
+
+/* IQ2_S in two-block super-blocks (q4g_sb2.h, Q4G_IQ2S_SB2=1): 16 units a 164-byte super-block, each unit's four
+ * words naturally aligned. load fills r[] with exactly the bits Gg<GG_IQ2_S>::load reads from the 82-byte blocks
+ * (r[0] the block's d, r[1] the unit's qs word, r[2] its sign word, r[3] qh[u] | scales[u] << 8), so dec, goff and
+ * the table are Gg<GG_IQ2_S>'s and every value is the same. */
+template <> struct Gg<GG_IQ2_S2> : Gg<GG_IQ2_S> {
+    static constexpr int QK = 512, BB = 164, UPB = 16;
+    __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
+        r[0] = gg_u16(b + 160 + 2 * (u >> 3));
+        r[1] = gg_d32(b + 4 * u);
+        r[2] = gg_d32(b + 64 + 4 * u);
+        r[3] = gg_u16(b + 128 + 2 * u);
     }
 };
 
@@ -250,7 +265,7 @@ template <int T>
 __device__ __forceinline__ void gg_load_table(uint8_t* lds) {
     constexpr int TB = Gg<T>::TB;
     if constexpr (TB > 0) {
-        const r4d_u32x4* src = (T == GG_IQ2_S)   ? (const r4d_u32x4*)(const void*)kGgIq2sGrid
+        const r4d_u32x4* src = (T == GG_IQ2_S || T == GG_IQ2_S2) ? (const r4d_u32x4*)(const void*)kGgIq2sGrid
                              : (T == GG_IQ3_S)   ? (const r4d_u32x4*)(const void*)kGgIq3sGrid
 #ifdef Q4G_I8
                              : (T == GG_IQ3_XXS) ? (const r4d_u32x4*)(const void*)kQgIq3xxsGrid
@@ -593,6 +608,8 @@ template <> struct I8U<GG_IQ2_S> {
         for (int m = 0; m < 2; ++m) if (m < mc) out[m] = db0 * (float)i01[m] + db1 * (float)i23[m];
     }
 };
+/* sb2 (q4g_sb2.h): the same raw words as iq2_s, so the same dot. */
+template <> struct I8U<GG_IQ2_S2> : I8U<GG_IQ2_S> {};
 /* iq4_nl: the 16 int8 values sit in four registers; a byte of 4-bit indices becomes int8 by two byte permutes and a select. */
 template <> struct I8U<GG_IQ4_NL> {
     static constexpr bool PERM = false;
@@ -689,7 +706,7 @@ template <> struct I8U<GG_IQ3_XXS> {
 /* OPT: the forms behind the runtime switches (read at load, as Q4G_I8 is; all off is the kernel as it was). Each acts
  * only on the types it names and changes only when weight loads are issued: the same bytes reach the same registers,
  * and the arithmetic, its order and r4d_wave_sum are as before, so every output is the same.
- *   kI8Early  Q4G_I8_EARLY=1  gate_up types (iq2_s, iq3_s, iq3_xxs): each wave finds the expert its block takes first
+ *   kI8Early  Q4G_I8_EARLY=1  gate_up types (iq2_s and its sb2 form, iq3_s, iq3_xxs): each wave finds the expert its block takes first
  *                             (the same walk and values as the live list) and loads its first row, all three units at
  *                             once, before the grid table and the staging go into LDS, so the loads are in flight
  *                             under that setup; the row loop then skips its loads once.
@@ -707,7 +724,7 @@ constexpr int kI8Early = 1, kI8Pipe = 2, kI8Wide = 4, kI8Tri = 8;
 template <int TY, class CH = R4dUnchained, int OPT = 0>
 __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
     using Q = Gg<TY>;
-    constexpr bool kUp = TY == GG_IQ2_S || TY == GG_IQ3_S || TY == GG_IQ3_XXS;
+    constexpr bool kUp = TY == GG_IQ2_S || TY == GG_IQ2_S2 || TY == GG_IQ3_S || TY == GG_IQ3_XXS;
     constexpr bool kEarly = kUp && (OPT & kI8Early) != 0, kPipe = kUp && (OPT & kI8Pipe) != 0;
     constexpr bool kWide = kUp && (OPT & kI8Wide) != 0, kHold = kEarly || kPipe;
     constexpr bool kTri = (TY == GG_Q2_0 || TY == GG_IQ4_NL) && (OPT & kI8Tri) != 0;
@@ -1151,6 +1168,7 @@ int gg_tab_bytes(int t) {
     switch (t) {
     case GG_IQ4_XS: return Gg<GG_IQ4_XS>::TB;
     case GG_IQ2_S: return Gg<GG_IQ2_S>::TB;
+    case GG_IQ2_S2: return Gg<GG_IQ2_S2>::TB;
     case GG_IQ3_S: return Gg<GG_IQ3_S>::TB;
     case GG_IQ4_NL: return Gg<GG_IQ4_NL>::TB;
 #ifdef Q4G_I8
@@ -1220,6 +1238,7 @@ int gg_launch_gemv(RadStream s, int ty, int rpw, bool moe, bool f32out, const Gg
     case GG_Q4_K: return GG_CALL_GEMV(GG_Q4_K);
     case GG_IQ4_XS: return GG_CALL_GEMV(GG_IQ4_XS);
     case GG_IQ2_S: return GG_CALL_GEMV(GG_IQ2_S);
+    case GG_IQ2_S2: return GG_CALL_GEMV(GG_IQ2_S2);
     case GG_IQ3_S: return GG_CALL_GEMV(GG_IQ3_S);
     case GG_Q2_0: return GG_CALL_GEMV(GG_Q2_0);
     case GG_IQ4_NL: return GG_CALL_GEMV(GG_IQ4_NL);
@@ -1239,6 +1258,7 @@ int gg_launch_tiled(RadStream s, int ty, int bm, bool moe, bool f32out, const Gg
     case GG_Q4_K: return GG_CALL_TILED(GG_Q4_K);
     case GG_IQ4_XS: return GG_CALL_TILED(GG_IQ4_XS);
     case GG_IQ2_S: return GG_CALL_TILED(GG_IQ2_S);
+    case GG_IQ2_S2: return GG_CALL_TILED(GG_IQ2_S2);
     case GG_IQ3_S: return GG_CALL_TILED(GG_IQ3_S);
     case GG_Q2_0: return GG_CALL_TILED(GG_Q2_0);
     case GG_IQ4_NL: return GG_CALL_TILED(GG_IQ4_NL);
@@ -1404,6 +1424,10 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
         return R4D_NO(RAD_E_DTYPE);
     }
     const long long x_ld = AR > 1 ? A_->stride[0] : K, y_ld = T > 1 ? Y->stride[0] : N;
+    /* Q4G_IQ2S_SB2 (q4g_sb2.h): the layout hook stored these experts as super-blocks; `ty` stays iq2_s for every
+     * choice below (bands, switches, names) and `lt` is only the kernel instantiation launched. */
+    const bool sb2 = ty == GG_IQ2_S && q4g_sb2::applies(true, "iq2_s", K);
+    const int lt = sb2 ? GG_IQ2_S2 : ty;
     const long long tb = gg_r16(gg_tab_bytes(ty));
     const long long tokens = a_sorted ? (T + top_k - 1) / top_k : AR;
     const long long L = ne < T ? ne : T;       /* experts that can have rows */
@@ -1452,6 +1476,7 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
                 case 1: GG_I8_EMIT_O(T, 1) case 2: GG_I8_EMIT_O(T, 2) case 3: GG_I8_EMIT_O(T, 3) case 4: GG_I8_EMIT_O(T, 4) \
                 case 5: GG_I8_EMIT_O(T, 5) case 6: GG_I8_EMIT_O(T, 6) case 7: GG_I8_EMIT_O(T, 7) default: GG_I8_EMIT_O(T, 0) } }
 #define GG_I8_EMIT(T) { if (q4g_i8_tri) GG_I8_EMIT_O(T, 8) GG_I8_EMIT_O(T, 0) }
+            if (lt == GG_IQ2_S2) GG_I8_EMIT_UP(GG_IQ2_S2)
             if (ty == GG_IQ2_S) GG_I8_EMIT_UP(GG_IQ2_S)
             if (ty == GG_IQ3_XXS) GG_I8_EMIT_UP(GG_IQ3_XXS)
             if (ty == GG_IQ3_S) GG_I8_EMIT_UP(GG_IQ3_S)
@@ -1465,7 +1490,7 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
         const long long lds = A.x_off + xbuf * 4;
         const long long items = L * ipe;
         const unsigned grid = (unsigned)(items < 256 ? items : 256);
-        return gg_launch_gemv(s, ty, rpw, true, false, A, grid, (unsigned)lds, chain);
+        return gg_launch_gemv(s, lt, rpw, true, false, A, grid, (unsigned)lds, chain);
     }
     GgTiledArgs A{};
     A.x = (const uint16_t*)A_->data; A.x_ld = x_ld;
@@ -1478,12 +1503,12 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
     A.n_expert = (int)ne; A.top_k = (int)top_k; A.a_sorted = a_sorted ? 1 : 0; A.AR = (int)AR;
     A.x_al = gg_al16(A_->data, x_ld) ? 1 : 0;
     A.tab_bytes = (int)tb;
-    if (A.x_al && q4g_wm_ok(ty, A.K)) return q4g_launch_wm(s, ty, true, false, A);
+    if (A.x_al && q4g_wm_ok(ty, A.K)) return q4g_launch_wm(s, lt, true, false, A);
     /* 32-row tiles while the experts' runs average under 64 rows (prefill over many experts). */
     const int bm = T < 64 * L ? 32 : 128;
     const long long gx = (T + bm - 1) / bm + L, gy = (N + kTN - 1) / kTN;
     if (gy > 65535 || gx > 0x7fffffffLL) return R4D_NO(RAD_E_SHAPE);
-    return gg_launch_tiled(s, ty, bm, true, false, A, dim3((unsigned)gx, (unsigned)gy),
+    return gg_launch_tiled(s, lt, bm, true, false, A, dim3((unsigned)gx, (unsigned)gy),
                            (unsigned)(tb + 32 * (kTP + bm + 4) * 4));
 }
 

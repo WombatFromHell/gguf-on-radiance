@@ -103,6 +103,7 @@ table read from disk, a 4 GiB host pool and `gpu-headroom-mib: 96`.
 | `Q4G_FORCE_DECODE=1` | server environment | **test only:** run the decode kernels on prompts too (KLD) |
 | `Q4G_NO_WMMA=1` | server environment | turn the matrix-core prompt rows off |
 | `Q4G_NO_CHAIN=1` | server environment | the plugin answers "no chaining" for every row (A/B runs) |
+| `Q4G_IQ2S_SB2=1` | server environment | store iq2_s routed experts (K a multiple of 512) as two-block super-blocks in memory at load (`q4g_sb2.h`): same bytes and values, aligned loads; the file on disk is not touched |
 
 ### Drafting with the MTP head (optional; the head is not reproducible from these scripts yet)
 

@@ -372,7 +372,8 @@ __constant__ __attribute__((aligned(16))) uint32_t kQgIq3xxsGrid[256] = {
 /* ================================================================== loads and conversions */
 
 /* The block types and the float logical form. Every block is read as dwords at 2-byte alignment. */
-enum : int { GG_Q4_K = 0, GG_IQ4_XS, GG_IQ2_S, GG_IQ3_S, GG_Q2_0, GG_IQ4_NL, GG_IQ3_XXS, GG_F32, GG_NTYPES };
+/* GG_IQ2_S2: iq2_s experts in q4g_sb2.h's two-block super-blocks (Q4G_IQ2S_SB2=1); the same values as GG_IQ2_S. */
+enum : int { GG_Q4_K = 0, GG_IQ4_XS, GG_IQ2_S, GG_IQ3_S, GG_Q2_0, GG_IQ4_NL, GG_IQ3_XXS, GG_F32, GG_IQ2_S2, GG_NTYPES };
 
 typedef __attribute__((address_space(1))) const uint32_t* gg_gu32;
 typedef __attribute__((address_space(1))) const r4d_u32x4* gg_gu128;

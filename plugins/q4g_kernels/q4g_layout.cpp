@@ -6,6 +6,7 @@
 #include "rad_plugin.h"
 
 #include "lq_ggml_planes.h"
+#include "q4g_sb2.h"
 
 #include <cstdio>
 #include <cstring>
@@ -76,6 +77,11 @@ const char* gg_tag(const lq::ggml::PlaneKind* k) {
     return tag;
 }
 
+/* Q4G_IQ2S_SB2 (q4g_sb2.h): an iq2_s expert weight stored as two-block super-blocks. */
+bool gg_sb2(const RadParam* p, int n_p, const lq::ggml::PlaneKind* k) {
+    return q4g_sb2::applies(gg_pint(p, n_p, "n_expert") > 0, k->name, (long long)gg_row_len(p, n_p));
+}
+
 }  // namespace
 
 extern "C" int q4g_ggml_layout(const RadParam* p, int n_p, int operand, const RadEncoding* enc,
@@ -88,7 +94,7 @@ extern "C" int q4g_ggml_layout(const RadParam* p, int n_p, int operand, const Ra
     const int64_t K = gg_row_len(p, n_p), rows = gg_rows(planes);
     if (K <= 0 || K % k->block || rows <= 0) return RAD_E_SHAPE;
     std::memset(out, 0, sizeof *out);
-    out->tag = gg_tag(k);
+    out->tag = gg_sb2(p, n_p, k) ? "ggml_iq2_s_sb2" : gg_tag(k);
     out->dtype = RAD_U8;
     out->rank = 2;
     out->shape[0] = rows;
@@ -115,6 +121,7 @@ extern "C" int q4g_ggml_relayout(const RadParam* p, int n_p, int operand,
         for (int i = 0; i < n_planes; ++i) row[(size_t)i] = gg_plane_row(enc, planes, i, r);
         pack(row.data(), nb, (uint8_t*)dst + r * rb);
     }
+    if (gg_sb2(p, n_p, k)) q4g_sb2::pack_rows((uint8_t*)dst, rows * rb);
     return RAD_OK;
 }
 
@@ -131,9 +138,17 @@ extern "C" int q4g_ggml_unrelayout(const RadParam* p, int n_p, int operand,
     std::vector<uint8_t*> row((size_t)n_planes);
     std::vector<void*> all((size_t)n_planes);
     for (int i = 0; i < n_planes; ++i) all[(size_t)i] = planes[i].data;
+    const bool sb2 = gg_sb2(p, n_p, k);
+    std::vector<uint8_t> aos(sb2 ? (size_t)rb : 0);
     for (int64_t r = 0; r < rows; ++r) {
         for (int i = 0; i < n_planes; ++i) row[(size_t)i] = gg_plane_row(enc, planes, i, r);
-        k->unpack((const uint8_t*)src + r * rb, nb, row.data());
+        const uint8_t* blocks = (const uint8_t*)src + r * rb;
+        if (sb2) {
+            std::memcpy(aos.data(), blocks, (size_t)rb);
+            q4g_sb2::unpack_rows(aos.data(), rb);
+            blocks = aos.data();
+        }
+        k->unpack(blocks, nb, row.data());
     }
     lq::ggml::write_shared(k->type, *enc, all.data());
     return RAD_OK;
