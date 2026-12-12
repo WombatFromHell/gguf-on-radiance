@@ -94,7 +94,7 @@ diverges within about 300 characters; short prompts are byte-identical.
 **3.1 Verify the three conversion guesses.** Tap ids (`[5,15,25,35,45]` against the GGUF's minus one), the
 norm-name mapping, and the conv axis order. All look right by their ranges; none is proven.
 - Unlocks: knowing whether low acceptance (21-41 % at 3 tokens) is a conversion error or the model.
-- Needs: either the original safetensors drafter (`incoai/Qwen3.8-Flash-Next-DFlash2`, about 1.15 GB) to compare
+- Needs (a web search found no public model card listing the drafter's target layers; related DFlash drafters for other Qwen models tap layers spread across depth, with HF index 0 = embedding output, which is exactly the off-by-one in question): either the original safetensors drafter (`incoai/Qwen3.8-Flash-Next-DFlash2`, about 1.15 GB) to compare
   against, or a re-convert at the shifted taps (about ten minutes to append, one 3-token sweep, then undo).
 - Done when: acceptance with the alternative taps is measured, or the weights are compared bit for bit
   after dequantisation, and the README's "unconfirmed" line is replaced by a result.
@@ -115,7 +115,7 @@ this one is q6_K. Unconfirmed whether it is skipped.
 - Needs: 2.3, 3.1-3.3, `tests/mtp_sweep.sh`.
 - Done when: the table is regenerated, and the README says "served" or "not served" with the number that decided it.
 
-**3.5 Optional: compare the Basalt coder MTP head** (the knoopx pack, on the Windows machine).
+**3.5 Optional: compare the Basalt MTP drafter** (Basalt is a separate local engine, `jesdga/Qwen3.8-Flash-Next-Basalt` on Hugging Face; its pack bundles the model's own BF16 MTP tensors. The "knoopx" name from the task list did not turn up as a Basalt author in a web search; knoopx publishes a different Qwen-family model. Confirm which pack is meant, on the Windows machine, before starting).
 - Unlocks: a possibly better draft head than the one in use (acceptance is 63-81 % at depth 1).
 - Needs: 0.2 (a scripted way to add a head) and the files from that machine.
 - Done when: acceptance and tok/s are measured on the same prompts as the sweep.
@@ -163,7 +163,7 @@ batch raises prompt processing for the matrix-core rows.
 **5.1 Chained launches, forced.** The chain code is built (57 chained kernels, assembly-checked) and
 `rad_kernel_chain` answers 2, but the engine turns chaining off on this machine (256 MiB BAR in a QEMU guest).
 - Unlocks: an estimated 0.5-0.9 ms a step (3-5 %), the largest item that is only waiting.
-- Needs: resizable BAR (host BIOS and guest OVMF aperture), or a bare-metal host; then
+- Needs: resizable BAR (host BIOS and guest OVMF aperture), or a bare-metal host. Public reports (forums, not documentation) say: resizing the BAR on the host (`resource0_resize`) alone left the guest's range unchanged in one test; OVMF's 64-bit MMIO window is set from the hypervisor (`-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=...`); QEMU's own ReBAR support for VFIO is an open upstream issue; Above-4G on and Resize-BAR on can conflict on some boards. Treat all of that as unverified here; then
   `RADIANCE_AQL_HOST_CHAIN=1` and a choice to risk a GPU hang. Nothing here runs it without an explicit yes.
 - Done when: `Q4G_NO_CHAIN=1` against default is A/B'd with `tests/mtp_sweep.sh`, output byte-identical and
   ms/step lower; or the chain code is judged not worth keeping.
