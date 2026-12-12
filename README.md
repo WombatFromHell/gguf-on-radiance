@@ -251,6 +251,10 @@ about 19 % of the step; the routed expert launches are the next largest group.
 | `tests/dflash_convert.sh`, `tools/dflash_gguf.py`, `tools/lm_head_shard.py` | numpy, SDK image | the DFlash2 append (above) |
 | `tools/convert.sh`, `tools/skeleton.py`, `tools/tokenizer.py`, `tools/vision.py`, `tools/drafter.py`, `tools/gguflib.py` | | the conversion path: skeleton checkpoint, tokenizer and chat template from the GGUF's metadata, vision tower from the mmproj |
 
+## Roadmap
+
+What stands between this build and finished, in dependency order, with what each item unlocks: [ROADMAP.md](ROADMAP.md).
+
 ## Known issues
 
 - **Accuracy of the int8 build against the exact build is not established.** KLD covers four formats on 90
