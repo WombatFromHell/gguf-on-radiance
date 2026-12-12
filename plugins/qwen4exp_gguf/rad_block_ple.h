@@ -437,7 +437,13 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
      * only. All three ops or none: without a drafter, or where no library hashes the hint,
      * nothing is declared and the verify step reads every row itself, as before. The planes form
      * is held in RAM, which has no reads to warm, so it declares none either. */
-    if (g.max_spec > 0 && table_group == 0 && rad_op_declared(b, "ngram_hint")) {
+    /* Q4G_NGRAM=ahead: the planes form too. Its rows are not in RAM here but in the container's
+     * mapping (`ngram-placement: disk`, the mapped tier), so the hint's fetch, Radiance's own
+     * embed_lookup_planes over the same table into the unread `b_hint_emb`, faults the next
+     * verify's rows for the token the last verify chose into the page cache while the card
+     * drafts. Without the switch the planes form declares none, as before. */
+    const bool hint_planes = table_group > 0 && (ngram_forms & q4g::ngram::kAhead);
+    if (g.max_spec > 0 && (table_group == 0 || hint_planes) && rad_op_declared(b, "ngram_hint")) {
         const int64_t ctx = c.ngram - 1;
         b_tail = decl_b(b, nm.f("ple_hint_tail"), RAD_I32, {g.max_seqs, 2 * ctx}, RAD_BUF_PERSIST);
         RadBufDecl hi{};
@@ -461,15 +467,33 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
                                   RAD_INT("hist", hist)),
                        RAD_WEIGHTS(w_mult, w_vsz, w_off)),
                    {b_tail}, {b_tail, b_hint_ids});
-        const rad_weight wt[2] = { w_table, w_scale };
-        op_hint_gather = rw(b, RAD_OP(b, "embed_lookup_q",
-                               RAD_PARAMS(RAD_RANGE("M", 1, g.max_seqs * c.heads),
-                                          RAD_INT("n_embd", HD), RAD_INT("n_vocab", c.rows),
-                                          RAD_STR("dtype", g.dtype)),
-                               wt, table_bf16 ? 1 : 2),
-                           {b_hint_ids}, {b_hint_emb});
+        if (table_group > 0) {
+            /* The same op, params and weights as the step's own planes gather (op_gather). */
+            const rad_weight wt[3] = { w_table, w_scale, w_book };
+            op_hint_gather = rw(b, RAD_OP(b, "embed_lookup_planes",
+                                   RAD_PARAMS(RAD_RANGE("M", 1, g.max_seqs * c.heads),
+                                              RAD_INT("n_embd", HD), RAD_INT("n_vocab", c.rows),
+                                              RAD_INT("group", table_group),
+                                              RAD_STR("dtype", g.dtype)),
+                                   wt, w_book ? 3 : 2),
+                               {b_hint_ids}, {b_hint_emb});
+        } else {
+            const rad_weight wt[2] = { w_table, w_scale };
+            op_hint_gather = rw(b, RAD_OP(b, "embed_lookup_q",
+                                   RAD_PARAMS(RAD_RANGE("M", 1, g.max_seqs * c.heads),
+                                              RAD_INT("n_embd", HD), RAD_INT("n_vocab", c.rows),
+                                              RAD_STR("dtype", g.dtype)),
+                                   wt, table_bf16 ? 1 : 2),
+                               {b_hint_ids}, {b_hint_emb});
+        }
         if (!op_hint_hist || !op_hint_round || !op_hint_gather)
             op_hint_hist = op_hint_round = op_hint_gather = 0;
+        if (hint_planes)
+            rad_note(b, "Q4G_NGRAM=ahead: the draft passes fetch the next verify's n-gram rows%s",
+                     op_hint_gather ? "" : " -- not declared (no library resolves the hint ops)");
+    } else if (hint_planes) {
+        rad_note(b, "Q4G_NGRAM=ahead: no hint is declared (%s)",
+                 g.max_spec <= 0 ? "no drafter at this declare" : "no library declares ngram_hint");
     }
 
     op_embd = cast_op(b, g.max_tok, c.embed_dim, g.dtype, g.dtype, b_emb, b_embd);
@@ -640,9 +664,14 @@ inline void PleLayer::hint_ids(RadCtx* c_, const RadBatch* batch) const {
 inline void PleLayer::hint_fetch(RadCtx* c_, const RadBatch* batch) const {
     if (!hints(batch)) return;
     const int64_t S = batch->n_seq;
-    RAD_ISSUE_N(c_, op_hint_gather, S * c.heads,
-                brows(b_hint_ids, S), RAD_W(w_table), table_bf16 ? RAD_NONE : RAD_W(w_scale),
-                brows(b_hint_emb, S), RAD_NONE);
+    if (table_group > 0)   /* operands as the step's planes gather issues them */
+        RAD_ISSUE_N(c_, op_hint_gather, S * c.heads,
+                    brows(b_hint_ids, S), RAD_W(w_table), RAD_W(w_scale),
+                    w_book ? RAD_W(w_book) : RAD_NONE, brows(b_hint_emb, S));
+    else
+        RAD_ISSUE_N(c_, op_hint_gather, S * c.heads,
+                    brows(b_hint_ids, S), RAD_W(w_table), table_bf16 ? RAD_NONE : RAD_W(w_scale),
+                    brows(b_hint_emb, S), RAD_NONE);
 }
 
 inline void PleLayer::step(RadCtx* c_, const RadBatch* batch) const {
