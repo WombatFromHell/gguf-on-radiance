@@ -212,12 +212,21 @@ about 19 % of the step; the routed expert launches are the next largest group.
 | raise the int8 token cap to 4 (`Q4G_I8_MAXM=4`) | built, not served | makes MTP depth 2 and 3 tie depth 1, no better |
 | expert decode kernel: more parallelism | no gain | block-count cap 256 to 1024 changed nothing; 30 of 56 us per launch is decode, not loads (`tests/moe_bench.sh`) |
 | scalar-register spill fix (reload setup arguments from kernarg) | rejected | spills 33 to 13.5 per kernel, outputs bit-identical, but kernels 20 % slower (`tests/spill_count.py`, `tests/moe_bench_ab.sh`) |
-| LDS swizzle / regroup fusion | dropped | dropped without being built (the reasoning was not recorded) |
+| LDS swizzle / regroup fusion | dropped | swizzle cannot raise resident rows for these shapes; regroup fusion saves 0.4-1.5 % of a step |
 | hyper-connection fix 1 (preloaded bf16 prologue, swizzled LDS) | **not started** | about 3-5 us of 43.8 us a call, 91 calls a step: 0.3-0.5 ms (about 2 %), unmeasured; needs about 3,000 lines of libr4d copied |
 | hyper-connection fix 2 (kernels A and B in one grid) | not started | 2-4 us a call, least certain |
 | shared-expert launch fusion (step A) | not started | 4 launches a layer, about 0.2-0.75 ms a step |
 | fused activations (step B) | not started | two separate launches of about 7.5 us, 46 times a step |
 | chained launches | built, untestable here | see above |
+
+**Static audit of the built kernels** (gfx1201 assembly audit, 517 kernels; research-session figures, not rerun here).
+
+- Missing scalar-cache invalidate before reading the chain record: found in `r4d_chain.h`; **fixed** (the flush in our copy, after upstream PR 1104).
+  Done check not yet rerun: `radisa check` on `q4g_kernels.o` should report 133 kernels, 0 errors.
+- SGPR lane spills: 52 of 133 kernels, worst in the routed-expert gemv kernels. Our attempted fix was 20 % slower and is rejected (table above).
+- Three iq3_s matrix-core kernels sit at the 256-VGPR cap; benign.
+- `q4g_wmma.hip` has no chained forms, so prefill launches cannot chain.
+- LDS swizzle and regroup fusion were judged not worth it (swizzle cannot raise resident rows; fusion saves 0.4-1.5 % of a step).
 
 **Source audit of Radiance 2.9.0 (read, mostly unverified at run time).**
 

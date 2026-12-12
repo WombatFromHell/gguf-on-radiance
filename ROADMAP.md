@@ -134,13 +134,22 @@ All keep a fix only if decode improves by at least 2 % with prefill 2K-64K no mo
   interleaved runs).
 - Done when: each fix is kept (commit) or saved as an attempt file with its numbers.
 
-**4.2 Fused activations and shared-expert fusion** (steps B and A). Step B: fuse the separate `silu_mul` / `act_mul`
+**4.2 Fused MoE** (estimated 3-7 % in total, from a research plan, not measured here). Order: step 0, profile 60 depth-0 steps
+and list one MoE layer's ops (including which layers' gate_up still run on stock rows, iq3_xxs); step A, fold the shared expert
+into the routed launches; step B, one quantisation per token plus the activation in the gate_up epilogue; step C, merge routed
+gate_up and down at M=2-4 only (about 1-2 % with MTP; a merge at M=1 saves at most about 0.1 ms and was slower at one row
+elsewhere). Gates: `tests/moe_bench.sh` max abs error 0 for B, relative rms at most 0.57 % for A; greedy byte-compare on
+700-token prompts; KLD. **Every new kernel needs a chained form, or it breaks the chain**; rerun step 0 on the chained build
+before choosing A, B or C. Earlier detail follows (steps B and A). Step B: fuse the separate `silu_mul` / `act_mul`
 launches (about 7.5 us each, 46 a step). Step A: shared-expert launches, borderline (0.2-0.75 ms a step).
 - Unlocks: a smaller but surer gain than 4.1.
 - Needs: the plugin kernel entry points; the same gates as 4.1.
 - Done when: kept or dropped with numbers.
 
-**4.3 Scalar-spill fix and LDS swizzle / regroup fusion.** The spill fix (volatile kernarg reload) made kernels 20 %
+**4.3 Scalar-spill fix and LDS swizzle / regroup fusion.** (Audit findings #2 and #4.) The audit counted 52 of 133 kernels spilling SGPRs
+(routed-expert `gg_gemv_kernel` 34-55 each); our own count was 40 routed kernels at a mean of 32.9. Swizzle: cannot raise the
+resident row count for the Coder's shapes, so not worth it. Regroup fusion: dropping the regroup launches saves about 0.4-1.5 % of a
+decode step, below the bar. The spill fix (volatile kernarg reload) made kernels 20 %
 slower and was rejected; the attempt is saved in the working repo. A `__noinline__` setup helper is the
 untried fallback. The LDS swizzle and regroup fusion were dropped without being built.
 - Unlocks: nothing now; listed so the decision is not reopened without new evidence.
@@ -152,7 +161,7 @@ untried fallback. The LDS swizzle and regroup fusion were dropped without being 
 - Done when: the cause is stated (extra drafter pass, chunk size, or warm-up) and either fixed in the plugin or
   noted as inherent.
 
-**4.5 4096-token prompt batches.** Not examined yet beyond the listing; the aim is to see whether a larger prefill
+**4.5 4096-token prompt batches.** Not run. The extra scratch should come from experts kept on the card, not the 96 MiB headroom, but a research note says Radiance's own guide measured 4096 batches 5 % slower on this model family, so a prompt-speed test decides; the aim is to see whether a larger prefill
 batch raises prompt processing for the matrix-core rows.
 - Unlocks: prefill throughput (now 3,200-3,350 tok/s).
 - Needs: the `tests/wmma_check.sh` correctness check at the batch size, then the BetterBench quick prefill run.
@@ -169,6 +178,16 @@ batch raises prompt processing for the matrix-core rows.
   ms/step lower; or the chain code is judged not worth keeping.
 
 ## Stage 6: housekeeping
+
+**6.0 Static check of the built kernels.** Run `radisa check` (a gfx1201 audit tool; its audit covered 517 kernels) on the built
+`q4g_kernels.o`.
+- Unlocks: confirmation that the chain-flush fix (audit finding #1, `r4d_chain.h`) left no read-before-flush; the audit's own done check.
+- Done when: it reports 133 kernels, 0 errors, 0 warnings. Not run here; the 133 figure is from the research session.
+- Also from the audit: three iq3_s matrix-core kernels sit at the 256-VGPR cap (benign, but no headroom for iq3_s); `q4g_wmma.hip` has no
+  chained variants, so prefill launches cannot chain.
+
+**6.0b What the 2.4 GiB host pool holds.** Settle with three read-only checks of the running server. Moving the MTP head to the
+GPU is worth it if it sits in the pool; cold experts are worth little.
 
 **6.1 Open audit findings.** The README's "Source audit of Radiance 2.9.0" lists what was read but not run
 (row selection per M band, `--debug-selection` printing no table). The original audit text was not recovered.
