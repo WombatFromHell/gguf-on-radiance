@@ -12,9 +12,9 @@ OVER=0.083
 CUTS=0.3,0.4,0.5,0.6,0.7,0.8,0.9
 EXACT=$here/build/cmake/radiance_home        # exact build (what ref2 came from)
 KLDB=$here/build/cmake-i8x/radiance_home      # KLD build: int8 at every token count, with Q4G_FORCE_DECODE
-FOUR=$here/build/serve-i8/radiance_home
+FOUR=$here/build/serve-i8-5/radiance_home; FOUR_TYPES=iq2_s,iq4_nl,iq3_s,q2_0   # "four formats": the five-format build, int8 kernel limited to these types
 FIVE=$here/build/serve-i8-5/radiance_home
-D0=$here/build/kld/coder-d0.yaml; D1=$here/serve/coder-mtp.yaml
+D0=$here/serve/coder-d0.yaml; D1=$here/serve/coder-mtp.yaml
 log() { echo "$(date '+%F %T') $*" >> "$OUT/overnight.log"; }
 srv() {  # srv HOME DEPTH_CONFIG [podman -e flags]: restart the server on a build, wait for it
   local h=$1 c=$2; shift 2
@@ -26,7 +26,7 @@ step_kld() {  # step_kld LABEL TYPES
   local label=$1 types=$2 extra=""
   [ -n "$types" ] && extra="-e Q4G_I8_TYPES=$types"
   export KLD_CUTS=$CUTS; unset KLD_LIMIT
-  "$here/tests/kld_run.sh" "$label" "$KLDB" build/kld/coder-kld.yaml "-e Q4G_FORCE_DECODE=1 -e Q4G_I8=1 $extra" > "$here/build/kld/$label.out" 2>&1 || return 1
+  "$here/tests/kld_run.sh" "$label" "$KLDB" serve/coder-kld.yaml "-e Q4G_FORCE_DECODE=1 -e Q4G_I8=1 $extra" > "$here/build/kld/$label.out" 2>&1 || return 1
   for r in ref2 ctl2; do
     python3 tests/kld.py compare "build/kld/$r.multi.npy" "build/kld/$label.multi.npy" > "$OUT/kld-$label-vs-$r.txt" 2>&1
   done
@@ -43,7 +43,8 @@ step_speed() {
     for cfg in four-d0 five-d0 four-d1 five-d1; do
       b=${cfg%%-*}; d=${cfg##*-}
       h=$FOUR; [ $b = five ] && h=$FIVE; c=$D0; [ $d = d1 ] && c=$D1
-      srv "$h" "$c" "-e Q4G_I8=1" || { echo "$cfg r$rep: server failed" >> "$OUT/speed.txt"; continue; }
+      e="-e Q4G_I8=1"; [ $b = four ] && e="$e -e Q4G_I8_TYPES=$FOUR_TYPES"
+      srv "$h" "$c" "$e" || { echo "$cfg r$rep: server failed" >> "$OUT/speed.txt"; continue; }
       timeout -k 30 600 python3 -I tests/mtp_bench.py "$OUT/speed-$cfg-r$rep.json" > "$OUT/speed-$cfg-r$rep.txt" 2>&1
     done
   done
@@ -62,7 +63,7 @@ P
 }
 
 step_gsm() {  # step_gsm ARM HOME [precheck]
-  local arm=$1 h=$2 env=""; [ "$arm" != exact ] && env="-e Q4G_I8=1"
+  local arm=$1 h=$2 env=""; [ "$arm" != exact ] && env="-e Q4G_I8=1"; [ "$arm" = four ] && env="$env -e Q4G_I8_TYPES=$FOUR_TYPES"
   srv "$h" "$D0" "$env" || return 1
   P=$here/build/gsm8k/prompts.jsonl
   if [ "$3" = precheck ]; then

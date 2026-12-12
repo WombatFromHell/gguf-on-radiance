@@ -1,0 +1,23 @@
+# First serving config for the Coder on one R9700 (32 GiB) and a 39 GiB host. Not production:
+# tools/serve.sh runs it by hand; nothing else manages it.
+server:
+  host: 0.0.0.0      # inside the container; serve.sh publishes it on 127.0.0.1 only
+  port: 5810
+  log: trace
+  download-dir: /cache
+memory:
+  gpu-headroom-mib: 96
+models:
+  qwen3.8-flash-next-coder:
+    model: /model/qwen3.8-flash-next-coder-iq1_m.rad
+    tp: 1
+    max-model-len: 262144
+    max-num-seqs: 1
+    kv-cache-dtype: i8
+    num-speculative-tokens: 0
+    placement: expert_tiered
+    # 4 GiB holds what lives there (2.4 GiB); 20 GiB was pinned before, which left the 26.8 GiB
+    # n-gram table too little page cache: prompts ran 10-20 % slower (2026-12-11).
+    host-pool-mib: 4096
+    ngram-placement: disk
+    prefix-cache-mib: 1024

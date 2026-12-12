@@ -1,7 +1,6 @@
 #!/bin/bash
-# tests/serve_i8.sh: serve the int8 decode build (iq2_s, iq4_nl, iq3_s, q2_0 experts) with MTP depth 1.
-# Switch back to the exact build: tests/start_server.sh serve/coder-mtp.yaml   (no Q4G_HOME / Q4G_ENV set)
-# build/serve-i8 is a copy of build/cmake-i8 (compiled with -DQ4G_I8 at 3b92f7a); build/fallback/radiance_home-exact-12e0846 is the exact build.
+# tests/serve_i8.sh: serve the four-format int8 decode (iq2_s, iq4_nl, iq3_s, q2_0 experts; iq3_xxs stays exact) with MTP depth 1.
+# It is the five-format build (tests/build_variants.sh) with the int8 kernel limited to those types. Back to five: tests/serve_i8_five.sh.
 here=$(cd "$(dirname "$0")/.." && pwd)
-export Q4G_HOME=$here/build/serve-i8/radiance_home Q4G_ENV="-e Q4G_I8=1 ${Q4G_ENV_EXTRA:-}"
+export Q4G_HOME=$here/build/serve-i8-5/radiance_home Q4G_ENV="-e Q4G_I8=1 -e Q4G_I8_TYPES=iq2_s,iq4_nl,iq3_s,q2_0 ${Q4G_ENV_EXTRA:-}"
 exec "$here/tests/start_server.sh" "${1:-$here/serve/coder-mtp.yaml}"
