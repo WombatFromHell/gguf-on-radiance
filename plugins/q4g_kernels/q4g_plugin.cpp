@@ -1,5 +1,8 @@
 /* q4g_kernels -- the device rows: GEMMs and the embedding gather over q4_K, iq4_xs, iq2_s, iq3_s
  * and Q2_0 blocks, and q4g_ssm_regroup. gfx1201. */
+#include <cstdlib>
+#include <cstring>
+#include <vector>
 #include "rad_abi.h"
 #include "rad_abi_layout.h"
 #include "rad_op_schemas.h"
@@ -45,6 +48,18 @@ const RadConstraint cMoeTiled64[] = MOE_C(T64, 64, );
  * rows (30) and below its decode rows (58). Same stored blocks and layout tag as stock. */
 const RadConstraint cTiledNl[] = GEMM_C("iq4_nl", 32, );
 const RadConstraint cMoeTiledNl[] = MOE_C("iq4_nl", 32, );
+#ifndef Q4G_I8_MAXM
+#define Q4G_I8_MAXM 2
+#endif
+#ifdef Q4G_I8
+/* iq3_xxs (experimental, Q4G_I8): a stock type; this row takes only its one- and two-token expert steps (decode and MTP
+ * verify), above stock's decode row (58). Q4G_I8_XXS_ALLM lifts the token cap for the output test only. */
+#ifdef Q4G_I8_XXS_ALLM
+const RadConstraint cMoeXxs[] = MOE_C("iq3_xxs", 256, );
+#else
+const RadConstraint cMoeXxs[] = MOE_C("iq3_xxs", 256, RAD_CLE("M", Q4G_I8_MAXM),);
+#endif
+#endif
 const RadConstraint cEmbed[] = { RAD_CGE("M", 1), RAD_CGE("n_embd", 256), RAD_CDIV("n_embd", 256),
                                  RAD_CIN("type", T256), RAD_CIN("dtype", "bf16") };
 const RadConstraint cRegroup[] = { RAD_CGE("M", 1), RAD_CIN("dtype", "bf16") };
@@ -57,6 +72,43 @@ const RadConstraint cRegroup[] = { RAD_CGE("M", 1), RAD_CIN("dtype", "bf16") };
       .layout = q4g_ggml_layout, .relayout = q4g_ggml_relayout, .opd_shape = shp,               \
       .unrelayout = q4g_ggml_unrelayout }
 
+
+/* The plain `embed_lookup` op (a DFlash2 drafter reads the target's embedding table with it, rad_block_dflash_common.h) names no
+ * block type. The weight's encoding does: one row per type, whose hooks add `type` to the params and call the typed ones, so the
+ * layout hook declines every other encoding and the weight is joined to blocks exactly as embed_lookup_ggml's is. */
+struct PlainP {
+    std::vector<RadParam> v;
+    PlainP(const RadParam* p, int n, const char* ty) : v(p, p + n) { v.push_back(RAD_STR("type", ty)); }
+    const RadParam* data() const { return v.data(); }
+    int size() const { return (int)v.size(); }
+};
+#define PLAIN_EMBED(ID, TY)                                                                                              \
+    int plain_layout_##ID(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const RadTensor* pl,  \
+                          int np, RadLayout* out) {                                                                      \
+        PlainP q(p, n, TY); return q4g_ggml_layout(q.data(), q.size(), op, e, sel, pl, np, out); }                       \
+    int plain_relayout_##ID(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const RadTensor* pl, \
+                            int np, void* dst, int64_t nb) {                                                             \
+        PlainP q(p, n, TY); return q4g_ggml_relayout(q.data(), q.size(), op, e, sel, pl, np, dst, nb); }                 \
+    int plain_unrelayout_##ID(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const void* src,   \
+                              int64_t nb, const RadTensor* pl, int np) {                                                 \
+        PlainP q(p, n, TY); return q4g_ggml_unrelayout(q.data(), q.size(), op, e, sel, src, nb, pl, np); }               \
+    int plain_shape_##ID(const RadParam* p, int n, int op, RadOpdDesc* out) {                                            \
+        PlainP q(p, n, TY); return q4g::shape_embed(q.data(), q.size(), op, out); }                                      \
+    int plain_launch_##ID(const RadArgs* a, RadStream s) {                                                               \
+        PlainP q(a->p, a->n_p, TY); RadArgs b = *a; b.p = q.data(); b.n_p = q.size();                                    \
+        return q4g_embed_lookup_ggml(&b, s); }
+PLAIN_EMBED(q4k, "q4_K")
+PLAIN_EMBED(iq4xs, "iq4_xs")
+PLAIN_EMBED(iq2s, "iq2_s")
+PLAIN_EMBED(iq3s, "iq3_s")
+const RadConstraint cEmbedPlain[] = { RAD_CGE("M", 1), RAD_CGE("n_embd", 256), RAD_CDIV("n_embd", 256), RAD_CIN("dtype", "bf16") };
+#define PLAIN_ROW(ID, NAME)                                                                                              \
+    { .name = NAME, .op = "embed_lookup", .family = "vocab", .computes = "the embedding gather over llama.cpp blocks",   \
+      .shape = "see constraints", .dtypes = "bf16", .domain = RAD_DOMAIN_DEVICE, .priority = 30,                         \
+      .constraints = cEmbedPlain, .n_constraints = N_OF(cEmbedPlain), .launch = plain_launch_##ID,                      \
+      .layout = plain_layout_##ID, .relayout = plain_relayout_##ID, .opd_shape = plain_shape_##ID,                       \
+      .unrelayout = plain_unrelayout_##ID }
+
 const RadKernelInfo kStandard[] = {
     ROW("q4g_gemm_gemv", "gemm_nt_ggml", "gemm", 58, cGemv256, q4g_gemm_nt_ggml, q4g::shape_gemm),
     ROW("q4g_gemm64_gemv", "gemm_nt_ggml", "gemm", 58, cGemv64, q4g_gemm_nt_ggml, q4g::shape_gemm),
@@ -68,7 +120,12 @@ const RadKernelInfo kStandard[] = {
     ROW("q4g_moe64_tiled", "moe_gemm_ggml", "moe", 30, cMoeTiled64, q4g_moe_gemm_ggml, q4g::shape_moe),
     ROW("q4g_gemm_nl_tiled", "gemm_nt_ggml", "gemm", 31, cTiledNl, q4g_gemm_nt_ggml, q4g::shape_gemm),
     ROW("q4g_moe_nl_tiled", "moe_gemm_ggml", "moe", 31, cMoeTiledNl, q4g_moe_gemm_ggml, q4g::shape_moe),
+#ifdef Q4G_I8
+    ROW("q4g_moe_xxs_gemv", "moe_gemm_ggml", "moe", 59, cMoeXxs, q4g_moe_gemm_ggml, q4g::shape_moe),
+#endif
     ROW("q4g_embed", "embed_lookup_ggml", "vocab", 30, cEmbed, q4g_embed_lookup_ggml, q4g::shape_embed),
+    PLAIN_ROW(q4k, "q4g_embed_plain_q4_K"), PLAIN_ROW(iq4xs, "q4g_embed_plain_iq4_xs"),
+    PLAIN_ROW(iq2s, "q4g_embed_plain_iq2_s"), PLAIN_ROW(iq3s, "q4g_embed_plain_iq3_s"),
 };
 constexpr int kN = N_OF(kStandard);
 const RadKernelInfo kRegroup = {
@@ -84,6 +141,15 @@ const RadPluginInfo kInfo = { RAD_PLUGIN_KERNEL, "q4g_kernels", "0.1.0",
 extern "C" uint32_t rad_plugin_abi_version(void) { return RAD_ABI_VERSION; }
 RAD_PLUGIN_ABI_LAYOUT_EXPORT
 extern "C" const RadPluginInfo* rad_plugin_info(void) { return &kInfo; }
+/* Chaining (RadKernelChainFn, abi/rad_abi.h). Every row may chain: those whose launch has a chained form (the decode band's
+ * gemv rows, the embed row, the int8 expert kernels, the regroup) emit it where the engine asks (parameter `chain`), the
+ * others ignore the parameter and launch plain. 2: each chained form's wait empties the scalar data cache before it reads
+ * its record and again behind the acquire (r4d_chain.h), so its reads, scalar loads included, see what the launches in
+ * front wrote. Q4G_NO_CHAIN=1 answers 0 for everything (A/B runs); the answer is read once at load. */
+extern "C" int rad_kernel_chain(int) {
+    static const int v = [] { const char* e = std::getenv("Q4G_NO_CHAIN"); return (e && *e && std::strcmp(e, "0")) ? 0 : 2; }();
+    return v;
+}
 extern "C" int rad_kernel_count(void) { return kN + 1; }
 extern "C" const RadKernelInfo* rad_kernel_at(int i) {
     return i < 0 || i > kN ? nullptr : i < kN ? &kStandard[i] : &kRegroup;

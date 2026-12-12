@@ -1,4 +1,6 @@
 // r4d_chain.h -- a chained launch's wait and completion (RadKernelChainFn, abi/rad_abi.h).
+// MODIFIED from Radiance 2.9.0's copy: r4d_chain_wait_impl empties the scalar data cache before it reads the record
+// (see the comment there; matches upstream PR 1104). Otherwise unchanged.
 //
 // Between two dependent kernels on one queue the packet processor waits for the first to finish
 // before it launches the second (the AQL barrier bit): on 4x R9700, ~1.3 ms of a 14 ms DFlash2 step
@@ -99,6 +101,11 @@ __device__ __forceinline__ void r4d_chain_acquire(bool scalar = true) {
 // The wait itself; `Scalar` false leaves the scalar data cache alone (see r4d_chain_wait_vec).
 template <bool Scalar>
 __device__ __forceinline__ void r4d_chain_wait_impl() {
+#if defined(__GFX12__) && !defined(R4D_CHAIN_SURVEY_NO_SCALAR)
+    // MODIFIED (q4g, after Radiance PR 1104): empty the scalar data cache before the record is read. The record is
+    // read from the argument segment by scalar loads, and a reused argument slot can still hold last lap's record.
+    asm volatile("s_dcache_inv\n\ts_wait_kmcnt 0x0" ::: "memory");
+#endif
     const R4dChainRec* r = r4d_chain_rec();
     if (!r) return;
     if (threadIdx.x == 0 && threadIdx.y == 0 && threadIdx.z == 0) {

@@ -50,9 +50,26 @@ def prompts(src):
 def collect(dumpdir, out, src):
     os.makedirs(dumpdir, exist_ok=True)
     rows, off_by = [], 0.0
+    extra = [float(x) for x in os.environ.get("KLD_CUTS", "").split(",") if x]   # more positions: the prompt cut here
+    multi, mrows = [], []
     for api, body in prompts(src)[:int(os.environ.get("KLD_LIMIT", "100"))]:
+        for cut in [1.0] + (extra if api == "completions" and len(body["prompt"]) < 20000 else []):
+            row = one(dumpdir, api, body, cut)
+            if cut == 1.0:
+                rows.append(row[0]); off_by = max(off_by, row[1])
+            multi.append(row[0])
+    np.save(out.replace(".npy", ".multi.npy"), np.stack(multi))
+    np.save(out, np.stack(rows))
+    print(f"{len(rows)} distributions over {rows[0].size} tokens ({len(multi)} with cuts); "
+          f"largest gap to the server's own top logprob {off_by:.2e}")
+
+
+def one(dumpdir, api, body, cut):
+    if True:
         for f in glob.glob(os.path.join(dumpdir, "*")):
             os.remove(f)
+        if cut < 1.0:
+            body = dict(body, prompt=body["prompt"][:int(len(body["prompt"]) * cut)])
         body = {"model": MODEL, "max_tokens": 1, "temperature": 0, **body}
         body.update({"logprobs": True, "top_logprobs": 1} if api.startswith("chat") else {"logprobs": 1})
         req = urllib.request.Request(f"{BASE}/v1/{api}", json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -65,14 +82,19 @@ def collect(dumpdir, out, src):
         z = np.fromfile(last, dtype=np.float32).astype(np.float64)
         z -= z.max()
         z -= np.log(np.exp(z).sum())
-        off_by = max(off_by, abs(float(z.max()) - said))     # the dump is the row the server sampled
-        rows.append(z.astype(np.float32))
-    np.save(out, np.stack(rows))
-    print(f"{len(rows)} distributions over {rows[0].size} tokens; "
-          f"largest gap to the server's own top logprob {off_by:.2e}")
+        return z.astype(np.float32), abs(float(z.max()) - said)     # the dump is the row the server sampled
 
 
 def compare(ref, others):
+    if ref.endswith(".multi.npy"):
+        a = np.load(ref).astype(np.float64)
+        for path in others:
+            b = np.load(path).astype(np.float64)
+            kl = np.maximum((np.exp(a) * (a - b)).sum(axis=1), 0.0)
+            print(f"{os.path.basename(path):24s} {len(kl)} positions: KLD mean {kl.mean():.5f} +- {kl.std() / len(kl) ** 0.5:.5f}  "
+                  f"median {np.median(kl):.5f}  p90 {np.quantile(kl, 0.9):.5f}  p99 {np.quantile(kl, 0.99):.5f}  "
+                  f"top token differs {int((a.argmax(1) != b.argmax(1)).sum())}/{len(kl)}")
+        return
     full = np.load(ref).astype(np.float64)
     for path in others:
         b = np.load(path).astype(np.float64)

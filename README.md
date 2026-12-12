@@ -121,6 +121,49 @@ of the next layer's top-10 expert picks). Mean KLD 0.055-0.07 over 100 fixed pro
 the control (the older decode kernel forced onto prompts); the same build restarted gives 0. That is one
 next-token position per prompt, so the sample is small.
 
+## Speed, 2026-12-12 (five-format int8 build; `tests/speed_table.sh`)
+
+Prompt processing in tok/s (median of 8 requests, single request, `betterbench run --quick --no-concurrency`):
+
+| prompt | 2K | 8K | 16K | 32K | 64K |
+|---|---|---|---|---|---|
+| MTP off | 3,347 | 3,338 | 3,282 | 3,264 | 3,208 |
+| MTP depth 1 | 2,772 | 3,162 | 3,223 | 3,228 | 3,226 |
+
+Decode in tok/s. The first three rows are greedy, 700 tokens (median of 3 runs, `tests/mtp_sweep.sh`); the last is BetterBench's weighted decode
+(same quick run as above; weights code 0.3, reasoning 0.2, prose 0.15, json 0.15, file_edit 0.1, summarization 0.1; median decode per category, then weighted):
+
+| | MTP off | MTP depth 1 |
+|---|---|---|
+| code | 61 | 86 |
+| prose | 59 | 77 |
+| tool calls | 61 | 85 |
+| BetterBench weighted decode | 59.9 | 75.7 |
+
+Time to first token, median over the 40 short requests of the run: 121 ms with MTP off, 127 ms with MTP depth 1.
+The first pass of these runs, right after a boot, read lower for prompt processing with MTP off (2,844 to 3,147 tok/s); a prefill-only repeat
+gave 3,414 / 3,365 / 3,298 / 3,260 / 3,212, so the card was not at full speed in that pass. Its weighted decode was 59.2 and 78.5.
+Raw runs: `~/.betterbench/runs/*i8-d0`, `*i8-d1`, `*pf-*`. The three-prompt rows come from `tests/mtp_sweep.py` (a one-line nonce keeps the prefix cache out of it).
+
+MTP depth (same build, geomean of code/prose/tool, `tests/mtp_sweep_report.py`): depth 0 60.2, depth 1 82.5, depth 2 66.0, depth 3 65.2
+tok/s; with the int8 kernels taking up to 4 rows (`-DQ4G_I8_MAXM=4`) depth 2 is 81.7 and depth 3 80.8, still no better than depth 1. Depth 1 stays.
+
+## DFlash2 drafter, 2026-12-12 (measured, not adopted)
+
+`nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF` (Q4_0) converts with `tools/dflash_gguf.py` + `tools/lm_head_shard.py` and `rad-convert --draft-model --in-place`
+(+944 MB). It replaces the MTP head. The drafter reads the target's token embeddings with the plain `embed_lookup` op, so q4g_kernels carries a row
+per block type for it (`q4g_embed_plain_*`). Same build and prompts as the MTP sweep, greedy, median of 3, tok/s (geomean of code/prose/tool):
+
+| | tok/s | code | prose | tool | accepted drafts |
+|---|---|---|---|---|---|
+| MTP off | 60.2 | 61 | 59 | 61 | - |
+| MTP depth 1 | 82.5 | 86 | 77 | 85 | 63-81 % |
+| DFlash2, 3 tokens (block 4) | 55.9 | 66 | 45 | 59 | 21-41 % |
+| DFlash2, 7 tokens (block 8) | 33.1 | 39 | 24 | 38 | 10-24 % |
+
+Radiance accepts 3 tokens. A step costs 35 ms at 3 tokens and 70 ms at 7 (MTP depth 1: 21 ms), and acceptance is low, so DFlash2 loses to MTP depth 1 here and the
+served build stays on MTP. With 7 tokens the output differs from depth 0 on every prompt; with 3 it matches except the 44K-token prompt.
+
 ## Known issues
 
 - **Accuracy against the old build was not compared.** The quality run was stopped.

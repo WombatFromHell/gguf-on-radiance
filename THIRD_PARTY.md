@@ -22,7 +22,7 @@ Texts kept in this repository:
 | here | Radiance path | notes |
 |---|---|---|
 | `plugins/qwen4exp_gguf/rad_qsa.h` | `arch/qwen4exp_fp8/rad_qsa.h` | |
-| `plugins/q4g_kernels/r4d.h`, `r4d_args.h`, `r4d_chain.h`, `r4d_common.h`, `r4d_emit.h`, `r4d_plugin.h` | `libr4d/` same names | |
+| `plugins/q4g_kernels/r4d.h`, `r4d_args.h`, `r4d_common.h`, `r4d_emit.h`, `r4d_plugin.h` | `libr4d/` same names | |
 | `plugins/q4g_kernels/r4d_ds41_elem.h`, `r4d_ds41_ggml.h`, `r4d_ds41_ggml.hip`, `r4d_ds41_ggml_layout.cpp`, `r4d_ds41_sparse.h`, `r4d_ds41_gg_mr_forms.h`, `r4d_ggml_wmma.hip` | `libr4d/` same names | block layouts and decoders follow llama.cpp's (MIT) |
 | `plugins/q4g_kernels/r4d_ds41_ggml_mr.h`, `r4d_ds41_ggml_mr.hip`, `r4d_ds41_walk.h` | `libr4d/` same names | per Radiance's NOTICE, parts of these are ported from **mikoskinen/r9700-exact-serving** (Apache-2.0, Copyright 2026 Mikael Koskinen) |
 | `vendor/libquant/lq_ggml_planes.h`, `lq_ggml_port.h`, `lq_ggml_tables.cpp` | `libquant/` same names | llama.cpp / ggml code (MIT, notice in the files and in `LICENSE.llama-cpp`) |
@@ -37,6 +37,7 @@ Texts kept in this repository:
 | `plugins/qwen4exp_gguf/arch/rad_block_attn_gated_q.h` | `arch/common/rad_block_attn_gated_q.h` | joint [q\|gate] GEMM through a flat buffer plus copy |
 | `plugins/qwen4exp_gguf/arch/rad_block_gdn_q.h` | `arch/common/rad_block_gdn_q.h` | split qkv / gate linears and the regrouped output order of a GGUF |
 | `plugins/qwen4exp_gguf/arch/rad_block_moe_q.h` | `arch/common/rad_block_moe_q.h` | split shared-expert gate / up; `report_experts` |
+| `plugins/q4g_kernels/r4d_chain.h` | `libr4d/r4d_chain.h` | `r4d_chain_wait_impl` empties the scalar data cache before it reads the record (matches upstream Radiance PR 1104); otherwise unchanged (says so in its header) |
 | `plugins/q4g_kernels/q4g_layout.cpp` | `libr4d/r4d_ds41_ggml_layout.cpp` | includes, names, type list (says so in its header) |
 | `plugins/q4g_kernels/q4g_kernels.hip` | `libr4d/r4d_ds41_ggml.hip` | cut-down copy: other block types and decoders; `q4g_ssm_regroup` is new (says so in its header) |
 | `plugins/q4g_kernels/q4g_wmma.hip` | `libr4d/r4d_ds41_ggml.hip` (WMMA kernel) | kernel unchanged but for an odd slab count; the per-type decoders are new (says so in its header) |
@@ -57,6 +58,7 @@ against Radiance's plugin ABI and use its names, and the decoders follow llama.c
 | llama.cpp `libggml-base.so` | llama.cpp release builds, tested with b12738 | MIT | reference decoder for the checks; you supply it |
 | Qwen3.8-Flash-Next GSQ-RCO Coder GGUF | <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF> | the card says **Apache-2.0**; its base model `Qwen/Qwen3.8-Flash-Next` is under the **Qwen Community License 1.0** | link only. The two do not obviously agree: read both cards before redistributing anything derived from the weights, including a converted `.rad` |
 | MTP draft head | `StillDeadcode/qwen3.8-next-flash-iqr-v4` (<https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4>) | **Qwen Community License 1.0** (`license: other`) | link only. Its condition on Model-as-a-Service / AI-work-assistant businesses applies to the head and to any `.rad` that contains it. A `.rad` converted from either model must not be published from here |
+| DFlash2 drafter (optional, measured only) | `nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF` (<https://huggingface.co/nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF>), a quantisation of `incoai/Qwen3.8-Flash-Next-DFlash2` | the card says **Apache-2.0** | link only; `tools/dflash_gguf.py` converts it locally |
 | `numpy` | PyPI | BSD-3-Clause | used by `tests/kld.py`; installed by you |
 
 ## Model files
