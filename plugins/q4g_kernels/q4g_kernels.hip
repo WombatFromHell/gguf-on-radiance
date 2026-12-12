@@ -554,6 +554,7 @@ static int q4g_env1(const char* n) { const char* e = std::getenv(n); return e &&
 int q4g_i8_early = q4g_env1("Q4G_I8_EARLY");   /* B2 step 1: gate_up first-row loads before the LDS setup */
 int q4g_i8_pipe = q4g_env1("Q4G_I8_PIPE");     /* B2 step 2: gate_up row r + 1 loaded while row r decodes */
 int q4g_i8_wide = q4g_env1("Q4G_I8_WIDE");     /* gate_up row loads issued together */
+int q4g_i8_tri = q4g_env1("Q4G_I8_TRI");       /* B1: down types at K <= 1024, three rows a wave */
 static int q4g_i8_opt_up() { return q4g_i8_early | (q4g_i8_pipe << 1) | (q4g_i8_wide << 2); }
 namespace {
 __device__ __forceinline__ int gg_sd4(uint32_t a, uint32_t b, int c) {
@@ -696,8 +697,12 @@ template <> struct I8U<GG_IQ3_XXS> {
  *   kI8Wide   Q4G_I8_WIDE=1   gate_up types: the row loop issues a row's three units unconditionally (a lane past
  *                             the row's end loads the row's last unit and does not use it), so they go out together.
  * Pipe and Wide take the gate_up kernels past today's 93-107 VGPRs (about 123-154 on clang 20): kept only if
- * moe_bench is faster, since the same idea on the exact kernel lost to register pressure. */
-constexpr int kI8Early = 1, kI8Pipe = 2, kI8Wide = 4;
+ * moe_bench is faster, since the same idea on the exact kernel lost to register pressure.
+ *   kI8Tri    Q4G_I8_TRI=1    down types (q2_0, iq4_nl) at K <= 1024 (K = 640: 20 units, lanes 20-31 idle): three
+ *                             rows a wave, one in each F slot (rows rg, rg + 1, rg + 2 of the item's row groups),
+ *                             loaded together (an idle lane loads the row's last unit and does not use it). Each row
+ *                             keeps lane = unit, its one F term (0 + scale x unit dot) and the same r4d_wave_sum. */
+constexpr int kI8Early = 1, kI8Pipe = 2, kI8Wide = 4, kI8Tri = 8;
 /* CH `r4dchain`: the chained form (r4d_chain.h); every block reaches the add. */
 template <int TY, class CH = R4dUnchained, int OPT = 0>
 __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
@@ -705,6 +710,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
     constexpr bool kUp = TY == GG_IQ2_S || TY == GG_IQ3_S || TY == GG_IQ3_XXS;
     constexpr bool kEarly = kUp && (OPT & kI8Early) != 0, kPipe = kUp && (OPT & kI8Pipe) != 0;
     constexpr bool kWide = kUp && (OPT & kI8Wide) != 0, kHold = kEarly || kPipe;
+    constexpr bool kTri = (TY == GG_Q2_0 || TY == GG_IQ4_NL) && (OPT & kI8Tri) != 0;
     constexpr int NRW = Q::NR > 4 ? Q::NR : 4;
     if (CH::on) r4d_chain_wait();
     extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
@@ -819,6 +825,51 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
             uint32_t livem = 0;
             for (int m = 0; m < mc; ++m)
                 if (gg_moe_tok(A.sorted, p0 + m, A.top_k, A.a_sorted, A.AR) >= 0) livem |= 1u << m;
+            if constexpr (kTri) {   /* three rows a wave (see kI8Tri) */
+                if (UK <= 32) {                       /* block-uniform */
+                    for (int rg = rg0; rg < rg1; rg += 3) {
+                        int nr[3];
+                        bool ok[3];                   /* wave-uniform */
+#pragma unroll
+                        for (int j = 0; j < 3; ++j) {
+                            nr[j] = (rg + j) * 8 + wave;
+                            ok[j] = rg + j < rg1 && nr[j] < A.N;
+                        }
+                        if (!ok[0]) continue;
+                        const int V = lane, Vc = V < UK ? V : UK - 1;   /* idle lanes load a unit they do not use */
+                        uint32_t r3[3][Q::NR > 4 ? Q::NR : 4];
+#pragma unroll
+                        for (int j = 0; j < 3; ++j)
+                            Q::load(wb + (long long)(ok[j] ? nr[j] : nr[0]) * A.w_ld + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, r3[j]);
+                        float acc[3][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+                        if (V < UK) {
+                            const uint32_t* xp[2] = { (const uint32_t*)(xq + 32 * V), (const uint32_t*)(xq + A.K + 32 * V) };
+                            const int isum[2] = { sq[V], sq[ng + V] };
+#pragma unroll
+                            for (int j = 0; j < 3; ++j) {
+                                if (!ok[j]) continue;
+                                float part[2] = { 0.0f, 0.0f };
+                                I8U<TY>::dot(r3[j], V % Q::UPB, grid, xp, isum, mc, part);
+#pragma unroll
+                                for (int m = 0; m < 2; ++m)
+                                    if (m < mc) acc[j][m] += sx[m * ng + V] * part[m];
+                            }
+                        }
+#pragma unroll
+                        for (int j = 0; j < 3; ++j) {
+                            if (!ok[j]) continue;
+#pragma unroll
+                            for (int m = 0; m < 2; ++m) {
+                                if (m >= mc) continue;
+                                const float v = r4d_wave_sum(acc[j][m]);
+                                if (lane == 0)
+                                    gg_put((uint16_t*)A.y + (long long)(p0 + m) * A.y_ld + nr[j], ((livem >> m) & 1u) ? v : 0.0f);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
             for (int rg = rg0; rg < rg1; ++rg) {
                 const int n = rg * 8 + wave;
                 if (n >= A.N) continue;
@@ -1400,7 +1451,7 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
 #define GG_I8_EMIT_UP(T) { switch (q4g_i8_opt_up()) { \
                 case 1: GG_I8_EMIT_O(T, 1) case 2: GG_I8_EMIT_O(T, 2) case 3: GG_I8_EMIT_O(T, 3) case 4: GG_I8_EMIT_O(T, 4) \
                 case 5: GG_I8_EMIT_O(T, 5) case 6: GG_I8_EMIT_O(T, 6) case 7: GG_I8_EMIT_O(T, 7) default: GG_I8_EMIT_O(T, 0) } }
-#define GG_I8_EMIT(T) GG_I8_EMIT_O(T, 0)
+#define GG_I8_EMIT(T) { if (q4g_i8_tri) GG_I8_EMIT_O(T, 8) GG_I8_EMIT_O(T, 0) }
             if (ty == GG_IQ2_S) GG_I8_EMIT_UP(GG_IQ2_S)
             if (ty == GG_IQ3_XXS) GG_I8_EMIT_UP(GG_IQ3_XXS)
             if (ty == GG_IQ3_S) GG_I8_EMIT_UP(GG_IQ3_S)
