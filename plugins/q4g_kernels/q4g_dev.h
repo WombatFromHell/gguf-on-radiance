@@ -332,7 +332,7 @@ __constant__ __attribute__((aligned(16))) uint32_t kGgIq3sGrid[512] = {
 __constant__ __attribute__((aligned(16))) float kGgIq4nlValues[16] = { -127.0f, -104.0f, -83.0f, -65.0f, -49.0f, -35.0f, -22.0f, -10.0f, 1.0f, 13.0f, 25.0f, 38.0f, 53.0f, 69.0f, 89.0f, 113.0f };
 
 #ifdef Q4G_I8
-/* iq3_xxs grid (ggml-common.h iq3xxs_grid), 256 entries of four magnitudes; experimental, with the Q4G_I8 decode kernels. */
+/* iq3_xxs grid (ggml-common.h iq3xxs_grid), 256 entries of four magnitudes; used by the Q4G_I8 decode kernels. */
 __constant__ __attribute__((aligned(16))) uint32_t kQgIq3xxsGrid[256] = {
     0x04040404, 0x04040414, 0x04040424, 0x04040c0c, 0x04040c1c, 0x04040c3e, 0x04041404, 0x04041414,
     0x04041c0c, 0x04042414, 0x04043e1c, 0x04043e2c, 0x040c040c, 0x040c041c, 0x040c0c04, 0x040c0c14,

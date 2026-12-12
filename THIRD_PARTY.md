@@ -42,6 +42,9 @@ Texts kept in this repository:
 | `plugins/q4g_kernels/q4g_kernels.hip` | `libr4d/r4d_ds41_ggml.hip` | cut-down copy: other block types and decoders; `q4g_ssm_regroup` is new (says so in its header) |
 | `plugins/q4g_kernels/q4g_wmma.hip` | `libr4d/r4d_ds41_ggml.hip` (WMMA kernel) | kernel unchanged but for an odd slab count; the per-type decoders are new (says so in its header) |
 
+The lookup grids in `plugins/q4g_kernels/q4g_dev.h` (including the iq3_xxs grid used by the int8 kernels) are
+llama.cpp / ggml tables (`ggml-common.h`, MIT, `LICENSE.llama-cpp`), as they are in Radiance's own copy.
+
 The remaining files (`plugins/ggufimport/`, `plugins/q4g_kernels/q4g_*.h`, `q4g_plugin.cpp`,
 `plugins/q4g_ref/`, `plugins/qwen4exp_gguf/qwen4exp_gguf.cpp`, `tools/`, `tests/`, `serve/`,
 `sdk/`, `CMakeLists.txt`, `exports.map`) are original to this project, though they are written
