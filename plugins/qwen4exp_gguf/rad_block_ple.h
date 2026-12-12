@@ -56,6 +56,8 @@
 #include <arch/rad_arch.h>
 #include <arch/rad_linear.h>
 
+#include "q4g_ngram_warm.h"
+
 namespace rad {
 namespace arch {
 
@@ -117,6 +119,12 @@ struct PleLayer {
     LinearQ  key{}, value{};
     ActQ     a_embd{}, a_fed{};
 
+    /* Q4G_NGRAM (q4g_ngram_warm.h), read at declare: kLock keeps the table's pages resident,
+     * kAhead declares the draft passes' hint for the planes form too. 0 is today's build. The
+     * planes' byte sizes, from their declared dtype and shape, for the lock. */
+    unsigned ngram_forms = 0;
+    int64_t  lock_bytes[3] = { 0, 0, 0 };   /* table codes, scale, codebook */
+
     rad_kvgroup kv_tok = 0, kv_conv = 0;
     rad_buf b_ids = 0, b_emb = 0, b_embd = 0, b_k = 0, b_v = 0, b_gv = 0, b_gvn = 0, b_out = 0;
     rad_op  op_ids = 0, op_gather = 0, op_embd = 0;
@@ -158,6 +166,12 @@ struct PleLayer {
 inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const Config& cfg,
                              int layer, const Wire& wire, const Src& src) {
     g = geom; c = cfg; w = wire;
+    {
+        std::string bad;
+        ngram_forms = q4g::ngram::parse_forms(std::getenv("Q4G_NGRAM"), &bad);
+        if (!bad.empty())
+            rad_note(b, "Q4G_NGRAM: '%s' is not a form (lock, ahead, both): ignored", bad.c_str());
+    }
 
     if (c.hc <= 1 || c.heads <= 0 || c.ngram < 2 || c.eos < 0 || c.rows <= 0 ||
         c.shards <= 0 || c.conv_width <= 1 || c.dilation <= 0 || c.embed_dim <= 0) {
@@ -231,6 +245,7 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
     if (table_bf16) {
         w_table = decl_w(b, tn, RAD_BF16, {c.rows, HD}, RAD_ACCESS_VOCAB, RAD_SHARD_NONE,
                          grp_model());
+        lock_bytes[0] = rad_dtype_bytes(RAD_BF16, c.rows * HD);
     } else if (tsc && tsc->block[0] == 1 && tsc->block[1] > 0) {
         const RadEncPlane* cp = rad_enc_plane(&te, "codes");
         const RadEncPlane* bp = rad_enc_plane(&te, "table");
@@ -249,15 +264,20 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
                             RAD_ACCESS_VOCAB, RAD_SHARD_NONE, grp_model());
         w_scale = decl_view(b, nm.f("blk.%d.ple_ngram.scale", layer), tn, "scale", tsc->dtype,
                             {c.rows, HD / G}, RAD_ACCESS_VOCAB, RAD_SHARD_NONE, grp_model());
+        /* A row starts on a byte (rad_encoding.h), so a plane is rows times its row's bytes. */
+        lock_bytes[0] = c.rows * rad_dtype_bytes(cp->dtype, HD);
+        lock_bytes[1] = c.rows * rad_dtype_bytes(tsc->dtype, HD / G);
         if (bp) {
             w_book = decl_view(b, nm.f("blk.%d.ple_ngram.table", layer), tn, "table", bp->dtype,
                                {bp->extent[0], bp->extent[1]}, RAD_ACCESS_PER_TOKEN,
                                RAD_SHARD_NONE, grp_model());
             if (!w_book) return RAD_E_INVAL;
+            lock_bytes[2] = bp->extent[0] * rad_dtype_bytes(bp->dtype, bp->extent[1]);
         }
     } else {
         w_table = decl_view(b, tn, nullptr, "codes", RAD_F8E4M3, {c.rows, HD},
                             RAD_ACCESS_VOCAB, RAD_SHARD_NONE, grp_model());
+        lock_bytes[0] = rad_dtype_bytes(RAD_F8E4M3, c.rows * HD);
         w_scale = decl_view(b, nm.f("blk.%d.ple_ngram.scale", layer), tn, "scale", RAD_BF16, {1},
                             RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp_model());
     }
@@ -530,6 +550,24 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
 inline void PleLayer::ids(RadCtx* c_, const RadBatch* batch) const {
     const int64_t T = batch->n_tok;
     const int64_t S = batch->n_seq;
+
+    /* Q4G_NGRAM=lock: on the first trunk step, the planes' addresses (the mapped tier's pointer
+     * into the container, fixed for the engine's life) go to the lock thread. Only addresses are
+     * read here; nothing is issued, so the step is the same step. */
+    if (ngram_forms & q4g::ngram::kLock) {
+        static thread_local const void* seen = nullptr;
+        if (seen != this) {
+            seen = this;
+            const q4g::ngram::Range rs[3] = {
+                { (uintptr_t)rad_weight_ptr(c_, w_table), (size_t)lock_bytes[0], "codes" },
+                { w_scale ? (uintptr_t)rad_weight_ptr(c_, w_scale) : 0, (size_t)lock_bytes[1],
+                  "scale" },
+                { w_book ? (uintptr_t)rad_weight_ptr(c_, w_book) : 0, (size_t)lock_bytes[2],
+                  "codebook" },
+            };
+            q4g::ngram::start_lock(rs, 3);
+        }
+    }
 
     const RadKVGroupBatch* tk = kv_batch(batch, kv_tok);
     const int32_t* tk_idx = tk ? tk->state_index : nullptr;
