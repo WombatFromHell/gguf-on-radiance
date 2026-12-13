@@ -33,13 +33,15 @@ under a running `ref` or `run` can break that run. Wait for it to stop first.
 
 ## 2. The reference (H0, about 30 min of GPU)
 
-**The reference recorded on 13 Dec has to be recorded once more.** It was measured with a new nonce every round
-and no warm-up. The script now measures with one fixed nonce and an untimed warm-up, so its speeds and texts
+**The reference has to be recorded with the throwaway round.** The 01:05 one (fixed nonce, warm-up, no
+throwaway round) is refused by its method stamp. Its rounds 2 and 3 look right, but with only two of them the
+reference's round range, which the keep rule uses, rests on two points, so record it again. The first one was
+measured with a new nonce every round and no warm-up. The script now measures with one fixed nonce and an untimed warm-up, so its speeds and texts
 can't be compared with that run. The script stamps the method in `source.txt` and refuses a reference without
 the same stamp (check mode says so too). Move the old one aside first:
 
 ```
-mv build/ref/g9-d1-ab-i8 build/ref/g9-d1-ab-i8.nonce-per-round
+mv build/ref/g9-d1-ab-i8 build/ref/g9-d1-ab-i8.no-prime
 bash tools/g9/g9_sitting.sh ref
 ```
 
@@ -50,6 +52,14 @@ How every served run is measured now (the reference and the sitting alike):
 - **Fixed nonce.** Every timed round sends the same prompt text (nonce `1`), so rounds can be compared byte for
   byte with each other. Each round starts a fresh server, and the prefix cache lives in that server's memory, so
   a fixed nonce gets no cache hits. `NONCE=round` gives the old per-round nonce.
+- **Throwaway round.** Before the first timed round of every run (ref, yolo or the sitting), one whole round is
+  served and thrown away: server start, warm-up, sweep and mtp_bench, stop. It is kept as `prime-*.json`/`.txt`
+  (copied into the reference folder too, for reading) and never counted. The 01:05 reference showed why: round 1
+  was about 8 % slower than rounds 2 and 3 on every prompt (geomean 79.25 against 86.19 and 86.07) even after
+  the warm-up. `PRIME=0` turns it off.
+- **Model hash.** The sha256 now reads the model with O_DIRECT (`dd iflag=direct`), so it doesn't fill the page
+  cache and push out the 26.8 GiB n-gram table (`ngram-placement: disk`) just before timing. If the file system
+  refuses O_DIRECT it falls back to a plain read and says so in the log; the throwaway round then refills the cache.
 - **Spread.** After each config the log prints the round-to-round spread of the tok/s geomean and how many
   rounds a 0.5 % tok/s difference would need (`SPREAD_PCT`). That is for reading only; it is not the keep rule.
 
@@ -85,8 +95,10 @@ BRANCH=g9-stack bash tools/g9/g9_sitting.sh yolo
 It runs the check, builds the branch once (reused by the sitting), then serves once with every switch in
 `YOLO_IDS` on at the same time: B2-1 (`Q4G_I8_EARLY`), B1 (`Q4G_I8_TRI`), B10 (`Q4G_IQ2S_SB2`), B6 both
 (`Q4G_GV_EARLY`, `Q4G_GV_NEXT`), B7 both (`Q4G_NGRAM=both`; its lock keeps `Q4G_NGRAM_LOCK_MARGIN_MIB` free and the
-memory watch stops the run under 1 GiB left), and the folds and load flags (B5, B3, B13 with B4, B8 both) once they
-are on the branch. A switch still marked TODO is left out and named. PIPE, WIDE and B12 stay off. The smaller
+memory watch stops the run under 1 GiB left), and the folds and load flags: B5 (`Q4G_FOLD_REGROUP`), B3 (`Q4G_FOLD_SILU`),
+B13 with B4 (`Q4G_FOLD_SHGU`, `Q4G_FOLD_SHACT`) and B8 both (`Q4G_NT_MOE`, `Q4G_NT_DENSE`). It also checks each
+fold's build log line ("reads the delta net's order", "computes silu_mul in its staging", and so on) and names any
+that did not take. A switch still marked TODO is left out and named. PIPE, WIDE and B12 stay off. The smaller
 drafter is served in place of the model only if `build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad` exists;
 otherwise it says so and goes on without it. Same warm-up, fixed nonce and rounds as the reference.
 
@@ -130,8 +142,17 @@ DRAFTER_MODEL=build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad BRANCH=g9-stack bas
 | 7 | B11's drafter, if `DRAFTER_MODEL` is set | Same as H0; kept if ms a step drops beyond the spread |
 | 8 | B12, optional (`RUN_LATE=0` skips it): the adaptive window on a config copy, never stacked | Its two startup lines in the serve log; same as H0; kept by the keep rule |
 
-Every served run must log `chained launches: on`. Lines still marked TODO in `switches.conf` (B3 to B5, B8) are
-listed as "not run". PIPE and WIDE are commented out: the expert README keeps them off.
+Every served run must log `chained launches: on`. Lines still marked TODO in `switches.conf` are listed as "not
+run" (none are left). PIPE and WIDE are commented out: the expert README keeps them off.
+
+**The folds (B5, B4, B3, B13; coder-builds/g3-folds/README.md).** This is the first real compile of their
+model-side code (`rad_block_gdn_q.h`, `rad_block_moe_q.h`): the cloud had no 2.9.0 SDK, so a build error in step 1
+is most likely a name to fix there. Each fold is served with its own build log line as its `expect`; a fold whose
+line is missing is "not run (settings not read)", not counted. B3 and B4 compute `silu_mul` and `act_mul` with the
+public fork's formula; if 2.9.0 rounds differently, their output differs from H0. A fold whose output differs is
+served once more with `-e Q4G_FOLD_TYPES=q4_K,iq4_xs,iq2_s,iq3_s,q2_0` (iq4_nl layers left unfolded, the README's
+rule; `switches.conf` field 9) as `B3.fb` and so on, and kept by the same rule if it then matches. If a `.fb`
+form is stacked, its `Q4G_FOLD_TYPES` applies to every fold in the stacked run.
 
 **It stops the sitting, with no retry,** on a timeout (hang), a GPU error (serve log, bench output or amdgpu lines
 in the kernel log), a server that exits, a bench script that fails, chaining not on, the container's memory

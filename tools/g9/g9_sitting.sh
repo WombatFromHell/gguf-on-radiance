@@ -57,7 +57,10 @@ SWEEP_CMD=${SWEEP_CMD:-$def_sweep}
 BENCH_CMD=${BENCH_CMD:-$def_bench}
 NONCE=${NONCE:-1}      # the sweep's {round}: the same nonce every round, so rounds repeat exactly; "round" = the round number (before 13 Dec)
 WARMUP=${WARMUP:-1}    # 1: one untimed sweep pass (nonce w) after every server start, before the timed round
-METHOD="nonce=$NONCE warmup=$WARMUP"   # written to the reference's source.txt; a reference with another method isn't reused
+PRIME=${PRIME:-1}      # 1: one whole throwaway round (warm-up, sweep, mtp_bench; served, then stopped) before the first
+                       # timed round of this run, kept as prime-*.json/txt and never timed. The 13 Dec 01:05 reference's
+                       # round 1 was 8 % slower than rounds 2 and 3 on every prompt, after the model hash and a warm-up.
+METHOD="nonce=$NONCE warmup=$WARMUP prime=$PRIME"   # written to the reference's source.txt; a reference with another method isn't reused
 BUILD_CMD=${BUILD_CMD:-tests/build_variants.sh i8}
 BUILT_HOME=${BUILT_HOME:-build/serve-i8-5/radiance_home}   # where BUILD_CMD leaves the plugin home, in the worktree
 MOE_BUILD=${MOE_BUILD:-tests/moe_bench.sh -DQ4G_I8}    # as coder-expert-i8/expert_ab.sh builds it
@@ -138,7 +141,7 @@ cleanup() {
     if [[ $MODE == run || $MODE == ref || $MODE == yolo ]] && [[ -d ${OUT_ABS:-/nonexistent} ]]; then
         if [[ $SKIP_SHA != 1 && ${SHA_START_OK:-0} == 1 ]]; then
             say "model sha256 at the end (no GPU work runs during it)"
-            local s; s=$(sha256sum "$MODEL" | cut -d' ' -f1)
+            local s; s=$(model_sha)
             if [[ $s == "$MODEL_SHA" ]]; then say "model sha256: same as at the start"; echo "model sha256 at end: ok" >> "$OUT_ABS/summary.txt"
             else say "model sha256: CHANGED ($s)"; echo "model sha256 at end: CHANGED $s" >> "$OUT_ABS/summary.txt"; fi
         fi
@@ -152,20 +155,23 @@ cleanup() {
 }
 
 # ---- preflight (check and run) -------------------------------------------------------------------
-read_switches() {  # fills SW_ID SW_ENV SW_KERN SW_GROUP SW_CONF SW_NOTE SW_ADD SW_EXPECT
-    SW_ID=(); SW_ENV=(); SW_KERN=(); SW_GROUP=(); SW_CONF=(); SW_NOTE=(); SW_ADD=(); SW_EXPECT=()
-    local ln id env kern grp conf note add expect
+read_switches() {  # fills SW_ID SW_ENV SW_KERN SW_GROUP SW_CONF SW_NOTE SW_ADD SW_EXPECT SW_FB
+    SW_ID=(); SW_ENV=(); SW_KERN=(); SW_GROUP=(); SW_CONF=(); SW_NOTE=(); SW_ADD=(); SW_EXPECT=(); SW_FB=()
+    local ln id env kern grp conf note add expect fb
     while IFS= read -r ln || [[ -n $ln ]]; do
         [[ $ln =~ ^[[:space:]]*(#|$) ]] && continue
-        IFS='|' read -r id env kern grp conf note add expect <<< "$ln"
+        IFS='|' read -r id env kern grp conf note add expect fb <<< "$ln"
         SW_ID+=("$(trim "$id")"); SW_ENV+=("$(trim "$env")"); SW_KERN+=("$(trim "${kern:-none}")")
         SW_GROUP+=("$(trim "${grp:-}")"); SW_CONF+=("$(trim "${conf:-}")"); SW_NOTE+=("$(trim "${note:-}")")
-        SW_ADD+=("$(trim "${add:-}")"); SW_EXPECT+=("$(trim "${expect:-}")")
+        SW_ADD+=("$(trim "${add:-}")"); SW_EXPECT+=("$(trim "${expect:-}")"); SW_FB+=("$(trim "${fb:-}")")
     done < "$SWITCHES"
     local i
     for i in "${!SW_ID[@]}"; do
         if ! is_todo "${SW_ENV[$i]}" && [[ ! ${SW_ENV[$i]} =~ ^(-e[[:space:]]+[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]*)+$ ]]; then
             echo "switches.conf: ${SW_ID[$i]}: env must be -e NAME=VALUE flags, got: ${SW_ENV[$i]}" >&2; exit 64
+        fi
+        if [[ -n ${SW_FB[$i]} && ! ${SW_FB[$i]} =~ ^(-e[[:space:]]+[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]*)+$ ]]; then
+            echo "switches.conf: ${SW_ID[$i]}: fallback must be -e NAME=VALUE flags, got: ${SW_FB[$i]}" >&2; exit 64
         fi
         if [[ -n ${SW_CONF[$i]} && ( ${SW_CONF[$i]} != build/g9/* || ${SW_CONF[$i]} == *..* ) ]]; then
             echo "switches.conf: ${SW_ID[$i]}: a config copy must sit under build/g9/, got ${SW_CONF[$i]}" >&2; exit 64
@@ -192,6 +198,14 @@ make_config_copies() {  # run/ref only: write each missing config copy as CONFIG
 
 # abs PATH: PATH made absolute from the repo root (every path handed to serve.sh or podman goes through this,
 # because podman reads a relative -v source as a named volume and refuses it)
+# model_sha: the model's sha256, read with O_DIRECT so the read doesn't fill the page cache and push out the n-gram
+# table (ngram-placement: disk) right before timing; a plain read if the file system refuses O_DIRECT. Sets SHA_HOW.
+model_sha() {
+    local h
+    if h=$(dd if="$MODEL" iflag=direct bs=16M status=none 2>/dev/null | sha256sum); then SHA_HOW="O_DIRECT, page cache untouched"
+    else h=$(sha256sum "$MODEL"); SHA_HOW="plain read (O_DIRECT refused; this read fills the page cache)"; fi
+    printf '%s' "${h%% *}"
+}
 abs() { case $1 in /*) printf '%s' "$1";; *) printf '%s' "$REPO/$1";; esac; }
 
 settle_paths() {
@@ -289,7 +303,8 @@ preflight() {  # $1 = check|ref|run
     ((bad)) && { echo "preflight failed"; exit 64; }
     if [[ $1 == check && $SKIP_SHA != 1 ]]; then
         echo "-- model sha256 (reads the whole file)"
-        if [[ $(sha256sum "$MODEL" | cut -d' ' -f1) == "$MODEL_SHA" ]]; then echo "  ok"; else echo "  DIFFERENT"; exit 65; fi
+        local s; s=$(model_sha)
+        if [[ $s == "$MODEL_SHA" ]]; then echo "  ok"; else echo "  DIFFERENT"; exit 65; fi
     fi
     echo "preflight ok"
 }
@@ -409,6 +424,30 @@ serve_run() {
     mkdir -p "$d"; rm -f "$d/mem.stop"
     CUR_LABEL=$label; SKIPPED=0
     say "$label: serve (Q4G_HOME=$home, env: $BASE_ENV $env, config $conf)"
+    if [[ $PRIME == 1 && ${PRIMED:-0} == 0 ]]; then   # once a run, before its first timed round
+        PRIMED=1
+        say "$label: throwaway round first (not timed, kept as prime-*): fills the page cache after the hash and the build"
+        serve_up "$label" 0 "$home" "$env" "$conf" "$model"
+        if [[ $WARMUP == 1 ]]; then
+            cmd=$(fill "$SWEEP_CMD" label "g9-$label-warm" round w out "$d/prime-warm.json")
+            rc=0; timeout -k 30 "$SWEEP_TIMEOUT" bash -c "$cmd" > "$d/prime-warm.txt" 2>&1 || rc=$?
+            ((rc == 124 || rc == 137)) && die "$label: throwaway round's warm-up timed out (hang)"
+            ((rc)) && { mem_check "$label"; die "$label: throwaway round's warm-up failed ($rc), see $d/prime-warm.txt"; }
+        fi
+        local nonce0=$NONCE; [[ $NONCE == round ]] && nonce0=0
+        cmd=$(fill "$SWEEP_CMD" label "g9-$label-prime" round "$nonce0" out "$d/prime-sweep.json")
+        rc=0; timeout -k 30 "$SWEEP_TIMEOUT" bash -c "$cmd" > "$d/prime-sweep.txt" 2>&1 || rc=$?
+        ((rc == 124 || rc == 137)) && die "$label: throwaway sweep timed out (hang)"
+        ((rc)) && { mem_check "$label"; die "$label: throwaway sweep failed ($rc), see $d/prime-sweep.txt"; }
+        cmd=$(fill "$BENCH_CMD" round 0 out "$d/prime-bench.json")
+        rc=0; timeout -k 30 "$BENCH_TIMEOUT" bash -c "$cmd" > "$d/prime-bench.txt" 2>&1 || rc=$?
+        ((rc == 124 || rc == 137)) && die "$label: throwaway mtp_bench timed out (hang)"
+        ((rc)) && { mem_check "$label"; die "$label: throwaway mtp_bench failed ($rc), see $d/prime-bench.txt"; }
+        g=$(gpu_errors "$d/serve-r0.log" "$d/prime-warm.txt" "$d/prime-sweep.txt" "$d/prime-bench.txt")
+        [[ -z $g ]] || die "$label: GPU error in the throwaway round: $g"
+        serve_down "$label" 0
+        say "$label: throwaway round done: tok/s code prose tool long geo = $($REPORT toks "$d/prime-toks.json" "$d/prime-sweep.json") (not counted)"
+    fi
     for r in $(seq 1 "$ROUNDS"); do
         if ((!up)); then
             serve_up "$label" "$r" "$home" "$env" "$conf" "$model"; up=$r
@@ -569,8 +608,12 @@ kernel_check() {  # kernel_check ID ENV SPEC -> sets KRES (same | DIFFERS | skip
 sha_start() {
     say "step 0: model sha256 at the start"
     if [[ $SKIP_SHA == 1 ]]; then say "  skipped (SKIP_SHA=1)"; else
-        [[ $(sha256sum "$MODEL" | cut -d' ' -f1) == "$MODEL_SHA" ]] || die "model sha256 differs from $MODEL_SHA"
-        SHA_START_OK=1; echo "model sha256 at start: ok" >> "$OUT/summary.txt"; say "  ok"
+        local s; s=$(model_sha)
+        [[ $s == "$MODEL_SHA" ]] || die "model sha256 differs from $MODEL_SHA"
+        # the subshell's SHA_HOW is lost, so test O_DIRECT again (reads one block)
+        local how="O_DIRECT, page cache untouched"
+        dd if="$MODEL" iflag=direct bs=16M count=1 status=none of=/dev/null 2>/dev/null || how="plain read (O_DIRECT refused; it fills the page cache, and the throwaway round refills it)"
+        SHA_START_OK=1; echo "model sha256 at start: ok ($how)" >> "$OUT/summary.txt"; say "  ok ($how)"
     fi
 }
 
@@ -598,6 +641,7 @@ h0_step() {
         fi
         mkdir -p "$REF_DIR"
         for r in $(seq 1 "$ROUNDS"); do cp "$OUT/h0-ref/sweep-r$r.json" "$OUT/h0-ref/bench-r$r.json" "$REF_DIR/"; done
+        for r in prime-sweep.json prime-bench.json; do [[ -e $OUT/h0-ref/$r ]] && cp "$OUT/h0-ref/$r" "$REF_DIR/"; done   # the throwaway round, for reading
         printf 'REF_HOME=%s\nCONFIG=%s\nBASE_ENV=%s\nROUNDS=%s\nRESTART_EACH_ROUND=%s\nSWEEP_CMD=%s\nmethod=%s\nrecorded=%s\n' "$REF_HOME" "$CONFIG" "$BASE_ENV" \
             "$ROUNDS" "$RESTART_EACH_ROUND" "$SWEEP_CMD" "$METHOD" "$(date -Is)" > "$REF_DIR/source.txt"
         echo "reference: recorded in $REF_DIR from $REF_HOME" >> "$OUT/summary.txt"
@@ -660,11 +704,21 @@ sitting() {
         fi
         if [[ ${KERN[$id]} == DIFFERS ]]; then row "$id" single "-" "-" DIFFERS "dropped" "kernel checksum"; continue; fi
         [[ ${KERN[$id]} == FAILED ]] && continue
-        serve_run "$id" "$NEW_HOME" "$env" "$conf" "$MODEL"
+        serve_run "$id" "$NEW_HOME" "$env" "$conf" "$MODEL" "${SW_EXPECT[$i]}"
+        if ((SKIPPED)); then row "$id" single "-" "-" "${KERN[$id]}" "not run" "$SKIP_WHY"; continue; fi
         same_as_ref "$id"
         if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then
             row "$id" single "$SWEEP_OK" "$BENCH_OK" "${KERN[$id]}" "dropped" "output differs"
-            mismatch "$id" "output differs from the reference"; continue
+            if [[ -z ${SW_FB[$i]} || $STOP_ON_MISMATCH == 1 ]]; then mismatch "$id" "output differs from the reference"; continue; fi
+            say "$id: output differs; serving it once more with its fallback (${SW_FB[$i]}) as $id.fb"
+            id="$id.fb"; env="$env ${SW_FB[$i]}"; KERN[$id]=${KERN[${SW_ID[$i]}]}
+            serve_run "$id" "$NEW_HOME" "$env" "$conf" "$MODEL" "${SW_EXPECT[$i]}"
+            if ((SKIPPED)); then row "$id" single "-" "-" "${KERN[$id]}" "not run" "$SKIP_WHY"; continue; fi
+            same_as_ref "$id"
+            if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then
+                row "$id" single "$SWEEP_OK" "$BENCH_OK" "${KERN[$id]}" "dropped" "output differs with the fallback too"
+                mismatch "$id" "output differs from the reference with the fallback too"; continue
+            fi
         fi
         if keep_check "$id"; then
             PASSED[$id]=$env; row "$id" single yes yes "${KERN[$id]}" "pass, kept" "$KEEP_WHY"
@@ -681,10 +735,12 @@ sitting() {
         best=${FAMBEST[$fam]:-}
         if [[ -z $best ]] || $REPORT better "$OUT/$k/toks.json" "$OUT/$best/toks.json" > /dev/null 2>&1; then FAMBEST[$fam]=$k; fi
     done
-    for i in "${!SW_ID[@]}"; do   # keep the switches.conf order
-        id=${SW_ID[$i]}; fam=${id%%.*}
-        [[ ${FAMBEST[$fam]:-} == "$id" ]] || continue
-        stack+=" ${PASSED[$id]}"; ids+="${ids:++}$id"
+    for i in "${!SW_ID[@]}"; do   # keep the switches.conf order; ID.fb is ID served with its fallback
+        for id in "${SW_ID[$i]}" "${SW_ID[$i]}.fb"; do
+            fam=${id%%.*}
+            [[ ${FAMBEST[$fam]:-} == "$id" ]] || continue
+            stack+=" ${PASSED[$id]}"; ids+="${ids:++}$id"
+        done
     done
     if [[ -z $ids ]]; then
         say "  no switch passed and was faster"; row stacked stack "-" "-" "-" "not run" "nothing to stack"
@@ -785,6 +841,7 @@ plan_out() {
     echo "The sitting, in order (host-runs.md S), from $REPO:"
     echo " 0. model sha256 (also again at the end, even after a stop)"
     echo " 1. build ${COMMIT:-$BRANCH} once: worktree ${WT:-build/g9/src-COMMIT}, $BUILD_CMD, home copied to ${NEW_HOME}"
+    echo " -. before the first timed round: one throwaway round (PRIME=$PRIME), and the model hash reads with O_DIRECT"
     echo " 2. H0 at depth 1 from REF_HOME=${REF_HOME:-?} unless ${REF_DIR:-build/ref/g9-d1-...} exists: $ROUNDS rounds of sweep + mtp_bench, rounds must match"
     echo " 3. all switches off: must match H0, no prompt more than $NOISE_PCT % below 90.0/81.0/87.1/77.4"
     echo " 4. kernel checks, off then on, $ROUNDS rounds, M=1 and M=2: checksums must match"

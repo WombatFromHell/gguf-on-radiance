@@ -39,7 +39,7 @@ env=open("$ST/env").read()
 f=1.0+0.01*sum(int(x) for x in re.findall(r"Q4G_FAST=(\d)",env))
 if "Q4G_HANG=1" in env: time.sleep(100)
 time.sleep(1.5 if "Q4G_MEMHOG=1" in env else 0)
-bad="Q4G_BAD=1" in env
+bad="Q4G_BAD=1" in env or ("Q4G_BADNL=1" in env and "Q4G_FOLD_TYPES=" not in env)
 base=(("code",90.1),("prose",81.2),("tool",87.0),("long",77.5))
 assert sys.argv[1]=="B", "label must be B"
 r=sys.argv[2]
@@ -89,6 +89,9 @@ B7.place    | -e Q4G_FAST=1  | none            | G4 | | form a
 B7.prefetch | -e Q4G_FAST=3  | none            | G4 | | form b, faster: the one stacked
 B9          | -e Q4G_NOOP=1  | none            | G5 | | same speed, no kernel bench: not kept
 B4          | -e Q4G_KNOISE=1 | moe:iq2_s      | G3 | | kernel median lower but inside its spread: not kept
+B3          | -e Q4G_BADNL=1 -e Q4G_FAST=1 | none | G3 | | differs, then matches with its fallback | | | -e Q4G_FOLD_TYPES=q4_K,iq4_xs
+B14         | -e Q4G_FOLDZ=1 | none            | G3 | | its build log line is missing: not run | | fold Z: one launch
+B15         | -e Q4G_FOLDX=1 | none            | G3 | | its build log line is there | | fold X: one launch
 B8          | -e Q4G_KFAIL=1 | moe:iq2_s       | G6 | | kernel bench fails: dropped
 B10         | -e Q4G_FAST=1  | args:iq2_s 1280 2560 1 10 table i8;iq2_s 1280 2560 64 640 table | G5 | | args lines
 B12         | -e G8_WINDOW=1 | none            | G8 | build/g9/b12.yaml | late item | draft-window: adaptive; draft-depth0: on | draft depth 0: a step drafts nothing; --draft-depth0 on: the adaptive window
@@ -109,9 +112,13 @@ grep -q '^| B2-1 | .*| pass, kept | kernel faster, ms a step faster |' build/g9/
   && grep -q '^| B2-1 | .* | +30.00 of 240.0 (0.00) |' build/g9/run-full/results.md \
   && grep -q 'B4: .*iq2_s M=1 E=10: 40.00 -> 39.50 us (+0.50, spread 7.00) no change' build/g9/run-full/sitting.log \
   && grep 'stacked: serve' build/g9/run-full/sitting.log | grep -q 'Q4G_GV_EARLY=1' || { echo "FAIL: keep rule rows"; exit 1; }
+grep -q '^| B3 | .*| dropped | output differs |' build/g9/run-full/results.md && grep -q '^| B3.fb | .*| yes | yes | .*| pass, kept |' build/g9/run-full/results.md \
+  && grep -q '^| B14 | .*| not run | settings not read (no: fold Z: one launch) |' build/g9/run-full/results.md \
+  && grep -q '^| B15 | .*| yes | yes | .*| pass, not kept |' build/g9/run-full/results.md \
+  && grep 'stacked: serve' build/g9/run-full/sitting.log | grep -q 'Q4G_BADNL=1 -e Q4G_FAST=1 -e Q4G_FOLD_TYPES=q4_K,iq4_xs' || { echo "FAIL: fallback or expect rows"; exit 1; }
 grep -q 'B8 | .*FAILED | .*dropped' build/g9/run-full/results.md && grep -q 'iq2_s+i8' build/g9/run-full/kernel/B10.md || { echo "FAIL: kernel args/fail"; exit 1; }
 ls build/ref/g9-d1-ab-i8/
-grep -q '^method=nonce=1 warmup=1$' build/ref/g9-d1-ab-i8/source.txt && ls build/g9/run-full/all-off/warm-r1.json >/dev/null \
+grep -q '^method=nonce=1 warmup=1 prime=1$' build/ref/g9-d1-ab-i8/source.txt && ls build/ref/g9-d1-ab-i8/prime-sweep.json build/g9/run-full/h0-ref/prime-bench.json >/dev/null && ! ls build/g9/run-full/all-off/prime-sweep.json 2>/dev/null && grep -q 'throwaway round done' build/g9/run-full/sitting.log && python3 -c 'import json,sys; sys.exit(len(json.load(open("build/g9/run-full/h0-ref/toks.json"))["geo_runs"]) != 2)' && ls build/g9/run-full/all-off/warm-r1.json >/dev/null \
   && grep -q 'sweep rounds match' build/g9/run-full/sitting.log && grep -q 'gain needs about' build/g9/run-full/sitting.log || { echo "FAIL: method stamp, warm-up, selfsweep or spread"; exit 1; }
 grep -q '"text": "code nonce1"' build/g9/run-full/all-off/sweep-r2.json && grep -q '"text": "code noncew"' build/g9/run-full/all-off/warm-r2.json \
   && grep -q '^| all-off | .* | [0-9.]*/[0-9.]*/[0-9.]*/[0-9.]* |  | 60/60/60/60 |' build/g9/run-full/results.md || { echo "FAIL: fixed nonce, warm-up nonce or ms/step and accept columns"; exit 1; }
@@ -143,7 +150,7 @@ sed -n '/^| Config/,/^$/p' build/g9/run-yolo/results.md
 grep -q '^| yolo | .* | +2.0 % | .* | yes | yes | .* | pass | B2-1+B10+B13.b4; not taken: fold Y: one launch; drafter |' build/g9/run-yolo/results.md \
   && grep -q 'vs H0' build/g9/run-yolo/results.md && grep -q 'left out: B5 B12(own config)' build/g9/run-yolo/sitting.log \
   && grep -q 'Q4G_FAST=2 -e Q4G_FOLDX=1 -e Q4G_FOLDY=1' build/g9/run-yolo/sitting.log && ! ls build/g9/run-yolo/all-off >/dev/null 2>&1 \
-  && ls build/g9/run-yolo/yolo/warm-r1.json > /dev/null || { echo "FAIL: yolo row, env, left-out list or drafter"; exit 1; }
+  && ls build/g9/run-yolo/yolo/warm-r1.json build/g9/run-yolo/yolo/prime-sweep.json > /dev/null || { echo "FAIL: yolo row, env, left-out list or drafter"; exit 1; }
 rm -rf build/g7
 echo "== yolo mismatch stops"; { YOLO_IDS="B2-1 B9" SWITCHES=$W/yolo.conf STAMP=yolobad bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep -E 'drafter skipped|STOP: with every switch on, the output DIFFERS' || { echo "FAIL: yolo mismatch"; exit 1; }
 grep -c 'STOP' build/g9/run-yolobad/sitting.log | grep -qx 1 && grep -q 'yolo | .* | FAIL' build/g9/run-yolobad/results.md || { echo "FAIL: yolo mismatch row"; exit 1; }
