@@ -4,6 +4,8 @@
     using Q = Gg<T>;
     constexpr int XK = XF & kXfKind;                /* the fold (gg_xf8) */
     constexpr bool NT = (XF & kXfNt) != 0;          /* B8: the hinted weight reads */
+    constexpr int XS = XK == kXfPair ? kXfNone : XK;  /* the staging (B13 stages plainly) */
+    static_assert(XK != kXfPair || !MOE, "B13: dense rows only");
     if (CH::on) r4d_chain_wait();
     extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
     __shared__ int s_nlive;
@@ -23,20 +25,24 @@
     bool have_pre = false, have_x = false;
     if constexpr ((PF & 1) != 0) {
         static_assert(!MOE, "B6: dense rows only");
-        const int rg0 = (int)blockIdx.x * A.rgpi, n0 = rg0 * RG + wave * RPW;
+        int pb = (int)blockIdx.x;                     /* the block's first work item */
+        const uint8_t* pw = A.w;
+        if constexpr (XK == kXfPair)
+            if (pb >= A.ipe) { pb -= A.ipe; pw = static_cast<const GgFoldArgs&>(A).w2; }
+        const int rg0 = pb * A.rgpi, n0 = rg0 * RG + wave * RPW;
         const int mc = min(A.XM, A.M);                /* the first pass: p0 = 0 */
         const bool whole = mc <= A.XLM;
         const int k1 = whole ? A.K : min(A.KC, A.K);  /* its staged values: all of K, or its first chunk */
-        const bool run = (int)blockIdx.x < n_items && rg0 < nrg;   /* block-uniform */
+        const bool run = pb < n_items && rg0 < nrg;   /* block-uniform */
         /* Every load issued (a row past N reads row 0), none behind a branch, so the stores below wait only for
          * the table and the activations, not for the weights. */
         const r4d_u32x4 tv = gg_table_ld<T>();
         uint32_t xq[kGgPreX][4];
-        gg_stage_ld<XK>(A, mc, k1, xq);
+        gg_stage_ld<XS>(A, mc, k1, xq);
         {
             bool ok[RPW];
             const uint8_t* wr[RPW];
-            gg_rowptr<T, RPW>(A, A.w, n0, ok, wr);
+            gg_rowptr<T, RPW>(A, pw, n0, ok, wr);
             gg_ldgrp_all<T, RPW, NT>(wr, lane, k1 / Q::QK * Q::UPB, pre);
         }
         have_pre = run && n0 < A.N;
@@ -66,12 +72,16 @@
     } else {
         __syncthreads();
     }
+    if constexpr (XK == kXfPair) n_items = 2 * A.ipe;
     int cur_e = -1, cur_p = -1;                       /* the rows the LDS buffer holds whole */
     if constexpr ((PF & 1) != 0)
         if (have_x && min(A.XM, A.M) <= A.XLM) { cur_e = 0; cur_p = 0; have_x = false; }
     for (int it = (int)blockIdx.x; it < n_items; it += (int)gridDim.x) {
         int e = 0, ri = it, rs = 0, re = A.M;
         const uint8_t* wb = A.w;
+        [[maybe_unused]] void* yb = A.y;
+        if constexpr (XK == kXfPair)
+            if (it >= A.ipe) { ri = it - A.ipe; wb = static_cast<const GgFoldArgs&>(A).w2; yb = static_cast<const GgFoldArgs&>(A).y2; }
         if constexpr (MOE) {
             e = live[it / A.ipe];
             ri = it - (it / A.ipe) * A.ipe;
@@ -84,7 +94,7 @@
             const bool whole = mc <= A.XLM;            /* block-uniform */
             if (whole && (cur_e != e || cur_p != p0)) {
                 lds_barrier();
-                gg_stage<MOE, XK>(A, xs, p0, mc, 0, A.K, A.XR);
+                gg_stage<MOE, XS>(A, xs, p0, mc, 0, A.K, A.XR);
                 lds_barrier();
                 cur_e = e;
                 cur_p = p0;
@@ -119,7 +129,7 @@
                         if constexpr (PF != 0) {
                             if (!have_x) {                 /* have_x: this chunk was staged before the loop */
                                 lds_barrier();
-                                gg_stage<MOE, XK>(A, xs, p0, mc, k0, k1, XRC);
+                                gg_stage<MOE, XS>(A, xs, p0, mc, k0, k1, XRC);
                                 lds_barrier();
                             }
                             have_x = false;
@@ -129,7 +139,7 @@
                             have_pre = false;
                         } else {
                             lds_barrier();
-                            gg_stage<MOE, XK>(A, xs, p0, mc, k0, k1, XRC);
+                            gg_stage<MOE, XS>(A, xs, p0, mc, k0, k1, XRC);
                             lds_barrier();
                             if (active)
                                 gg_row<T, RPW, NT>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
@@ -147,8 +157,13 @@
                     for (int m = 0; m < kGgXM; ++m) {
                         if (m >= mc) continue;
                         const float v = r4d_wave_sum(acc[r][m]);
-                        if (lane == 0)
-                            gg_put((OT*)A.y + (long long)(p0 + m) * A.y_ld + n, ((livem >> m) & 1u) ? v : 0.0f);
+                        if constexpr (XK == kXfPair) {
+                            if (lane == 0)
+                                gg_put((OT*)yb + (long long)(p0 + m) * A.y_ld + n, ((livem >> m) & 1u) ? v : 0.0f);
+                        } else {
+                            if (lane == 0)
+                                gg_put((OT*)A.y + (long long)(p0 + m) * A.y_ld + n, ((livem >> m) & 1u) ? v : 0.0f);
+                        }
                     }
                 }
             }

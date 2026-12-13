@@ -102,6 +102,14 @@ inline int shape_gemm_act(const RadParam* p, int n_p, int operand, RadOpdDesc* o
     const RadOpdDesc l[] = { opd(RAD_BF16, M, K), opd(RAD_F32, N, K), opd(RAD_BF16, M, K), opd(RAD_BF16, M, N) };
     return pick(out, operand, l);
 }
+inline int shape_gemm_pair(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
+    const int64_t blk = fold_block_of(pstr(p, n_p, "type"));
+    const int64_t M = pint(p, n_p, "M"), N = pint(p, n_p, "N"), K = pint(p, n_p, "K");
+    if (blk <= 0 || M <= 0 || N <= 0 || K <= 0 || K % blk) return RAD_E_UNSUPPORTED;
+    const RadOpdDesc l[] = { opd(RAD_BF16, M, K), opd(RAD_F32, N, K), opd(RAD_F32, N, K), opd(RAD_BF16, M, N),
+                             opd(RAD_BF16, M, N) };
+    return pick(out, operand, l);
+}
 inline int shape_moe_silu(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
     const int64_t blk = fold_block_of(pstr(p, n_p, "type"));
     const int64_t M = pint(p, n_p, "M"), N = pint(p, n_p, "N"), K = pint(p, n_p, "K");

@@ -56,3 +56,18 @@ static const RadOpSchema kQ4gMoeSiluSchema = {
     "q4g_moe_gemm_ggml_silu", kQ4gMoeSiluP, 8, kQ4gMoeSiluO, 5,
     "y[i] = silu_mul(a[row(i)]) . w[e(i)]^T over the expert-sorted rows; silu_mul as libr4d's, gate first",
 };
+
+/* B13: two gemm_nt_ggml over one x and one shape in one launch (the shared expert's gate and up). Both weights take the
+ * plugin's layout hook as operand 1 does (q4g_plugin.cpp: pair_layout), so they are joined as gemm_nt_ggml joins them. */
+static const RadParamSpec kQ4gGemmPairP[] = {
+    { "M", RAD_P_INT, RAD_REQUIRED, 0 },     { "N", RAD_P_INT, RAD_REQUIRED, 0 },
+    { "K", RAD_P_INT, RAD_REQUIRED, 0 },     { "type", RAD_P_STR, RAD_REQUIRED, 0 },
+    { "dtype", RAD_P_STR, RAD_REQUIRED, 0 },
+};
+static const RadOperandSpec kQ4gGemmPairO[] = {
+    { "x", RAD_OPD_IN, 0 }, { "w", RAD_OPD_WEIGHT, 0 }, { "w2", RAD_OPD_WEIGHT, 0 }, { "y", RAD_OPD_OUT, 0 },
+    { "y2", RAD_OPD_OUT, 0 } };
+static const RadOpSchema kQ4gGemmPairSchema = {
+    "q4g_gemm_nt_ggml_pair", kQ4gGemmPairP, 5, kQ4gGemmPairO, 5,
+    "y = x . w^T and y2 = x . w2^T over llama.cpp blocks of one type and shape, each as gemm_nt_ggml computes it",
+};

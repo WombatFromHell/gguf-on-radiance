@@ -353,6 +353,9 @@ __device__ __forceinline__ int gg_xphys(int kk) { return kk + ((kk >> 5) << 2); 
  * staging (gg_xf8): 0 is the plain read every base kernel keeps. The folded kernels take GgFoldArgs, which extends
  * GgGemvArgs, so the base kernels' arguments do not change. */
 constexpr int kXfNone = 0, kXfRegroup = 1, kXfSilu = 2, kXfAct = 3;
+/* B13: two dense GEMMs over the same x and shape in one launch (the shared expert's gate and up): work items
+ * [0, ipe) are the first's row groups, [ipe, 2 ipe) the second's, each computed exactly as its own launch would. */
+constexpr int kXfPair = 4;
 /* B8: a bit beside the fold, the weight reads hinted non-temporal (gg_u16 and the rest, NT). */
 constexpr int kXfKind = 7, kXfNt = 8;
 struct GgFoldArgs : GgGemvArgs {
@@ -360,6 +363,8 @@ struct GgFoldArgs : GgGemvArgs {
     const uint16_t* x2;                  /* B4: the up plane (x is the gate), its row pitch and 16-byte alignment */
     long long x2_ld;
     int x2_al;
+    const uint8_t* w2;                   /* B13: the second weight (same type, shape and row pitch) and its output */
+    void* y2;
 };
 
 /* B5: where column c of the regrouped row sits in the delta net's own order (q4g_ssm_regroup): head p = r * ng + k
@@ -1460,7 +1465,7 @@ inline bool gg_x_type(int ty) {
 template <int T, class CH, int XF>
 int gg_launch_x_t(RadStream s, int rpw, bool moe, const GgFoldArgs& A, unsigned grid, unsigned lds, int pf) {
     constexpr int XK = XF & kXfKind;
-    if constexpr ((T == GG_Q4_K || T == GG_IQ4_XS || T == GG_IQ4_NL) && (XK == kXfRegroup || XK == kXfNone)) {
+    if constexpr ((T == GG_Q4_K || T == GG_IQ4_XS || T == GG_IQ4_NL) && (XK == kXfRegroup || XK == kXfNone || XK == kXfPair)) {
         if (pf != 0 && rpw == 1 && !moe) {
 #define GG_PF_XF(P) R4D_EMIT(s, (gg_gemv_x_kernel<T, 1, false, uint16_t, CH, P, XF>), dim3(grid), dim3(kGgThreads), lds, A)
             switch (pf) {
@@ -1471,9 +1476,11 @@ int gg_launch_x_t(RadStream s, int rpw, bool moe, const GgFoldArgs& A, unsigned 
 #undef GG_PF_XF
         }
     }
-    if (moe) {
-        if (rpw == 2) return R4D_EMIT(s, (gg_gemv_x_kernel<T, 2, true, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
-        return R4D_EMIT(s, (gg_gemv_x_kernel<T, 1, true, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
+    if constexpr (XK != kXfPair) {   /* B13 is dense rows only */
+        if (moe) {
+            if (rpw == 2) return R4D_EMIT(s, (gg_gemv_x_kernel<T, 2, true, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
+            return R4D_EMIT(s, (gg_gemv_x_kernel<T, 1, true, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
+        }
     }
     if (rpw == 2) return R4D_EMIT(s, (gg_gemv_x_kernel<T, 2, false, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
     return R4D_EMIT(s, (gg_gemv_x_kernel<T, 1, false, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
@@ -1576,9 +1583,10 @@ int q4g_gv_pf_for(int ty) {
 
 /* gemm_nt_ggml: y[M, N] = x[M, K] . w[N, K]^T. `xf`: a folded op's staging (gg_xf8), decode band only. */
 int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool logits, bool gemv, int xf = kXfNone) {
-    /* B4's op (q4g_gemm_nt_ggml_act) has the up plane at operand 2 and y at 3. */
-    const int yi = xf == kXfAct ? 3 : 2;
-    if (!a || a->n_t < yi + 1) return R4D_NO(RAD_E_INVAL);
+    /* B4's op (q4g_gemm_nt_ggml_act) has the up plane at operand 2 and y at 3; B13's (q4g_gemm_nt_ggml_pair) the second
+     * weight at 2, y at 3 and the second y at 4. */
+    const int yi = (xf == kXfAct || xf == kXfPair) ? 3 : 2;
+    if (!a || a->n_t < yi + 1 + (xf == kXfPair ? 1 : 0)) return R4D_NO(RAD_E_INVAL);
     const RadTensor *x = r4d_opt(a, 0), *w = r4d_opt(a, 1), *y = r4d_opt(a, yi);
     if (!x || !w || !y || !x->data || !w->data || !y->data) return R4D_NO(RAD_E_INVAL);
     const GgType* gt = gg_type(r4d_gets(a, "type"));
@@ -1604,6 +1612,19 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
     const int rc = gg_weight2(w, gt, N, K, &ty, &w_ld);
     if (rc != RAD_OK) return rc;
     const long long x_ld = M > 1 ? xp : K, y_ld = M > 1 ? yp : N;
+    /* B13: the second weight and output, held to the first's type, row pitch and output pitch, so every row is
+     * computed as its own launch computes it. */
+    const RadTensor *w2 = nullptr, *y2 = nullptr;
+    if (xf == kXfPair) {
+        w2 = r4d_opt(a, 2); y2 = r4d_opt(a, 4);
+        if (logits || !w2 || !y2 || !w2->data || !y2->data || y2->dtype != RAD_BF16) return R4D_NO(RAD_E_INVAL);
+        int ty2 = 0;
+        long long w_ld2 = 0, My2 = 0;
+        const int rc2 = gg_weight2(w2, gt, N, K, &ty2, &w_ld2);
+        if (rc2 != RAD_OK) return rc2;
+        const long long yp2 = r4d_rows_pitch(y2, N, &My2);
+        if (ty2 != ty || w_ld2 != w_ld || yp2 < 0 || My2 < M || (M > 1 ? yp2 : N) != y_ld) return R4D_NO(RAD_E_SHAPE);
+    }
     const int x_al = gg_al16(x->data, x_ld) ? 1 : 0;
     const long long tb = gg_r16(gg_tab_bytes(ty));
     /* The row's `chain` parameter (RadKernelChainFn): the decode band's kernels in their chained forms. */
@@ -1658,6 +1679,14 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
             F.x2_al = gg_al16(u->data, F.x2_ld) ? 1 : 0;
             return q4g_nt_dense ? gg_launch_x<kXfAct | kXfNt>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, 0)
                                 : gg_launch_x<kXfAct>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, 0);
+        }
+        if (xf == kXfPair) {
+            /* B13: twice the work items, the second half over w2 into y2. */
+            GgFoldArgs F{};
+            static_cast<GgGemvArgs&>(F) = A;
+            F.w2 = (const uint8_t*)w2->data; F.y2 = y2->data;
+            return q4g_nt_dense ? gg_launch_x<kXfPair | kXfNt>(s, ty, rpw, false, F, 2 * grid, (unsigned)lds, chain, q4g_gv_pf_for(ty))
+                                : gg_launch_x<kXfPair>(s, ty, rpw, false, F, 2 * grid, (unsigned)lds, chain, q4g_gv_pf_for(ty));
         }
         if (q4g_nt_dense && !logits && gg_x_type(ty)) {
             /* B8: the same kernel with its weight reads hinted non-temporal. */
@@ -1858,6 +1887,11 @@ extern "C" int q4g_gemm_nt_ggml(const RadArgs* a, RadStream s) { return gg_gemm(
 extern "C" int q4g_moe_gemm_ggml(const RadArgs* a, RadStream s) { return gg_moe(a, s, true); }
 /* B5 (q4g_gemm_nt_ggml_regroup): ssm_out over the delta net's output as it stands, the regroup folded into the
  * staging. The same y, to the bit, as q4g_ssm_regroup then gemm_nt_ggml's decode rows. */
+/* B13 (q4g_gemm_nt_ggml_pair): y = x . w^T and y2 = x . w2^T in one launch, each the same bits as its own gemm_nt_ggml
+ * decode launch. */
+extern "C" int q4g_gemm_nt_ggml_pair(const RadArgs* a, RadStream s) {
+    return gg_gemm(a, s, "N", "K", false, true, kXfPair);
+}
 extern "C" int q4g_gemm_nt_ggml_regroup(const RadArgs* a, RadStream s) {
     return gg_gemm(a, s, "N", "K", false, true, kXfRegroup);
 }

@@ -502,6 +502,11 @@ struct MoeQ {
      * which computes act_mul's bf16 product (libr4d's formula) in the down GEMM's staging: the same bits. */
     rad_op     op_sh_fold = 0;
     int64_t    sh_fold_rows = 0;
+    /* B13 (plan item; Q4G_FOLD_SHGU=1, read at build, off by default): at up to `sh_gu_rows` rows the split shared
+     * arm's gate and up projections are one launch, the q4g_kernels plugin's q4g_gemm_nt_ggml_pair, whose two halves
+     * are each the gemm_nt_ggml decode kernel over its own weight: the same bits in the same order. */
+    rad_op     op_sh_gu = 0;
+    int64_t    sh_gu_rows = 0;
     rad_op op_router = 0, op_topk = 0, op_scatter = 0;
     /* `op_scatter` is moe_scatter_inv and `op_gather` moe_gather_inv: the sort writes `w.inv` and
      * the gather reads it (Wire::inv). */
@@ -2346,6 +2351,39 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                         op_sh_fold ? "computes act_mul in its staging (one launch)" : "keeps act_mul");
             }
         }
+        {
+            /* B13: the gate and up as one launch, where both are plain decode GEMMs over the bf16 normed input (no
+             * int8 pair, IQR, LoRA view or split) of one plugin-served type. */
+            const char* const fe = std::getenv("Q4G_FOLD_SHGU");
+            const bool fold = fe && std::atoi(fe) == 1;
+            auto plain = [](const LinearQ& q) { return q.w && !q.plain_bf16_view && !q.viewed && !q.iqr && !q.op_q &&
+                                                       !q.i8_rot; };
+            if (fold && c.split_shared && plain(sh_gate_up) && plain(sh_up) && !op_sh_gated && g.world == 1 &&
+                c.shared_lo == 0 && c.shared_hi == 0 && rad_op_declared(b, "q4g_gemm_nt_ggml_pair")) {
+                RadEncoding eg{}, eu{};
+                const char* const tg =
+                    weight_enc(b, nm.f("blk.%d.ffn_swiglu_gate_shexp.weight", l), &eg) ? ggml_type_of(eg) : nullptr;
+                const char* const tu =
+                    weight_enc(b, nm.f("blk.%d.ffn_up_shexp.weight", l), &eu) ? ggml_type_of(eu) : nullptr;
+                bool served = false;
+                for (const char* t : { "q4_K", "iq4_xs", "iq2_s", "iq3_s", "q2_0", "iq4_nl" })
+                    if (tg && !std::strcmp(tg, t)) served = true;
+                if (served && tu && !std::strcmp(tg, tu)) {
+                    const int64_t m_hi = c.rows < 16 ? c.rows : 16;
+                    const rad_op o = RAD_OP_OPT(
+                        b, "q4g_gemm_nt_ggml_pair",
+                        RAD_PARAMS(RAD_RANGE("M", 1, m_hi), RAD_INT("N", c.n_ff_shared), RAD_INT("K", g.n_embd),
+                                   RAD_STR("type", tg), RAD_STR("dtype", g.dtype)),
+                        RAD_WEIGHTS(sh_gate_up.w, sh_up.w));
+                    if (o && rad_op_resolved(b, o)) {
+                        op_sh_gu = rw(b, o, {w.h.x}, {w.sgu, w.sup});
+                        sh_gu_rows = m_hi;
+                    }
+                }
+                fprintf(stderr, "radiance: layer %d: Q4G_FOLD_SHGU: shared gate %s, up %s %s\n", l, tg ? tg : "?",
+                        tu ? tu : "?", op_sh_gu ? "run as one launch" : "keep two launches");
+            }
+        }
         /* The shared gate, replicated like the router so every rank computes the same gate. One
          * output column: the skinny GEMM kernel clamps its N tile rather than masking, so N = 1 is
          * legal. An ungated arm (shared_ungated) fills the gate with 1 instead. */
@@ -2577,7 +2615,12 @@ inline void MoeQ::shared_up(RadCtx* c_, int64_t T, int64_t r0, int64_t rows,
                     RAD_W(sh_gate_up.ws), brow_slice(w.sff.cq(), r0, rows, c.n_ff_shared),
                     brow_slice(w.sff.cs(), r0, rows, c.n_ff_shared / RAD_SCALE_GROUP),
                     gq_sh.want_x ? brow_slice(w.sff.x, r0, rows, c.n_ff_shared) : RAD_NONE);
-    else
+    else if (op_sh_gu && rows <= sh_gu_rows) {
+        /* B13: the gate and the up, one launch. */
+        RAD_ISSUE_N(c_, op_sh_gu, rows, brow_slice(w.h.x, r0, rows, g.n_embd), RAD_W(sh_gate_up.w), RAD_W(sh_up.w),
+                    brow_slice(w.sgu, r0, rows, c.n_ff_shared), brow_slice(w.sup, r0, rows, c.n_ff_shared));
+        return;
+    } else
         sh_gate_up.step(c_, w.h, w.sgu, T, r0, rows);
     if (c.split_shared) sh_up.step(c_, w.h, w.sup, T, r0, rows);
 }
