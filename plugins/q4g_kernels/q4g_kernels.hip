@@ -440,6 +440,7 @@ __device__ __forceinline__ void gg_row(const GgGemvArgs& A, const uint8_t* wb, c
  *   bit 0 (early): the block's first weight load group, the type's LDS table and the first pass's staged
  *     activations are all loaded before any of them is stored or decoded, then one barrier. Today the three wait
  *     one behind the other (table, barrier, staging, barrier, weights).
+ *   bit 1 (next): in gg_row_pf each load group after the first issues before the group in front of it decodes.
  * PF 0 is the kernel as it was. Every value is loaded from the same address as before, of memory no launch writes
  * during a decode step (weights) or that this launch only reads (x, the tables), and is decoded, widened and summed
  * by the same code in the same order, so the outputs are the same bits. The only other loads are in-bounds reads
@@ -524,10 +525,28 @@ __device__ __forceinline__ void gg_row_pf(const GgGemvArgs& A, const uint8_t* wb
     };
     for (;;) {
         const int Un = U + 32 * UF;
-        dec(U, raw);
-        if (Un >= U1) break;
-        U = Un;
-        gg_ldgrp<T, RPW>(wr, ok, U, U1, raw);
+        if constexpr ((PF & 2) != 0) {
+            if (Un < U1) {
+                uint32_t nx[UF][RPW][Q::NR];
+                gg_ldgrp_all<T, RPW>(wr, Un, U1, nx);   /* the next group in flight while this one decodes */
+                dec(U, raw);
+#pragma unroll
+                for (int f = 0; f < UF; ++f)
+#pragma unroll
+                    for (int r = 0; r < RPW; ++r)
+#pragma unroll
+                        for (int i = 0; i < Q::NR; ++i) raw[f][r][i] = nx[f][r][i];
+                U = Un;
+                continue;
+            }
+            dec(U, raw);
+            break;
+        } else {
+            dec(U, raw);
+            if (Un >= U1) break;
+            U = Un;
+            gg_ldgrp<T, RPW>(wr, ok, U, U1, raw);
+        }
     }
 }
 
@@ -1422,7 +1441,11 @@ int gg_launch_gemv_t(RadStream s, int rpw, bool moe, bool f32out, const GgGemvAr
     if constexpr (T == GG_Q4_K || T == GG_IQ4_XS || T == GG_IQ4_NL) {
         if (pf != 0 && rpw == 1 && !moe && !f32out) {
 #define GG_PF_X(P) R4D_EMIT(s, (gg_gemv_kernel<T, 1, false, uint16_t, CH, P>), dim3(grid), dim3(kGgThreads), lds, A)
-            return GG_PF_X(1);
+            switch (pf) {
+            case 1: return GG_PF_X(1);
+            case 2: return GG_PF_X(2);
+            default: return GG_PF_X(3);
+            }
 #undef GG_PF_X
         }
     }
@@ -1536,10 +1559,12 @@ int gg_weight2(const RadTensor* w, const GgType* gt, long long N, long long K, i
 
 /* B6 switches, read once at load as Q4G_I8 is (off by default):
  *   Q4G_GV_EARLY=1  bit 0: each dense row block's first loads (weights, table, activations) issue together
+ *   Q4G_GV_NEXT=1   bit 1: each weight load group after the first issues before the one in front of it decodes
  *   Q4G_GV_TYPES=q4_K,iq4_xs,iq4_nl (default all three): which types take them.
- * q4g_gv_pf (the bits) is exported so tests/gemv_bench can switch it at run time. */
+ * q4g_gv_pf (the two bits) is exported so tests/gemv_bench can switch it at run time. */
 }  /* namespace */
-int q4g_gv_pf = std::getenv("Q4G_GV_EARLY") && std::atoi(std::getenv("Q4G_GV_EARLY")) ? 1 : 0;
+int q4g_gv_pf = (std::getenv("Q4G_GV_EARLY") && std::atoi(std::getenv("Q4G_GV_EARLY")) ? 1 : 0) |
+                (std::getenv("Q4G_GV_NEXT") && std::atoi(std::getenv("Q4G_GV_NEXT")) ? 2 : 0);
 namespace {
 int q4g_gv_pf_for(int ty) {
     if (!q4g_gv_pf || !(ty == GG_Q4_K || ty == GG_IQ4_XS || ty == GG_IQ4_NL)) return 0;
