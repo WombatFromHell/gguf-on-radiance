@@ -25,6 +25,7 @@ Texts kept in this repository:
 | `plugins/q4g_kernels/r4d.h`, `r4d_args.h`, `r4d_common.h`, `r4d_emit.h`, `r4d_plugin.h` | `libr4d/` same names | |
 | `plugins/q4g_kernels/r4d_ds41_elem.h`, `r4d_ds41_ggml.h`, `r4d_ds41_ggml.hip`, `r4d_ds41_ggml_layout.cpp`, `r4d_ds41_sparse.h`, `r4d_ds41_gg_mr_forms.h`, `r4d_ggml_wmma.hip` | `libr4d/` same names | block layouts and decoders follow llama.cpp's (MIT) |
 | `plugins/q4g_kernels/r4d_ds41_ggml_mr.h`, `r4d_ds41_ggml_mr.hip`, `r4d_ds41_walk.h` | `libr4d/` same names | per Radiance's NOTICE, parts of these are ported from **mikoskinen/r9700-exact-serving** (Apache-2.0, Copyright 2026 Mikael Koskinen) |
+| `plugins/q4g_kernels/r4d_q8.h`, `r4d_fwht.h` | `libr4d/` same names | the int8 and E4M3 row quantisers (and the rotation) that `q4g_hc.hip`'s up-mix writes with |
 | `vendor/libquant/lq_ggml_planes.h`, `lq_ggml_port.h`, `lq_ggml_tables.cpp` | `libquant/` same names | llama.cpp / ggml code (MIT, notice in the files and in `LICENSE.llama-cpp`) |
 
 ## Files adapted from Radiance 2.9.0 (changed; each carries a "MODIFIED" line at the top)
@@ -40,6 +41,7 @@ Texts kept in this repository:
 | `plugins/q4g_kernels/r4d_chain.h` | `libr4d/r4d_chain.h` | `r4d_chain_wait_impl` empties the scalar data cache before it reads the record (matches upstream Radiance PR 1104); otherwise unchanged (says so in its header) |
 | `plugins/q4g_kernels/q4g_layout.cpp` | `libr4d/r4d_ds41_ggml_layout.cpp` | includes, names, type list (says so in its header) |
 | `plugins/q4g_kernels/q4g_kernels.hip` | `libr4d/r4d_ds41_ggml.hip` | cut-down copy: other block types and decoders; `q4g_ssm_regroup` is new (says so in its header) |
+| `plugins/q4g_kernels/q4g_hc.hip` | `libr4d/r4d_hc_bf16.hip`, with a few helpers from `libr4d/r4d_gdn_wmma.h` and `r4d_gdn_args.h` | the bf16 decode path of `hc_read` and `hc_write_read` only (E4M3, tiled, prefill and G/S forms left out), `q4g_` names, and two new forms behind `Q4G_HC`: a preloaded prologue for bf16 and kernels A and B as one grid (says so in its header) |
 | `plugins/q4g_kernels/q4g_wmma.hip` | `libr4d/r4d_ds41_ggml.hip` (WMMA kernel) | kernel unchanged but for an odd slab count; the per-type decoders are new (says so in its header) |
 
 The lookup grids in `plugins/q4g_kernels/q4g_dev.h` (including the iq3_xxs grid used by the int8 kernels) are

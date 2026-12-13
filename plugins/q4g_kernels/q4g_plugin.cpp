@@ -25,6 +25,10 @@ int q4g_ggml_relayout(const RadParam*, int, int, const RadEncoding*, const int*,
                       int, void*, int64_t);
 int q4g_ggml_unrelayout(const RadParam*, int, int, const RadEncoding*, const int*, const void*,
                         int64_t, const RadTensor*, int);
+int q4g_hc_read(const RadArgs*, RadStream);
+int q4g_hc_write_read(const RadArgs*, RadStream);
+int64_t q4g_hc_read_scratch(const RadArgs*);
+int q4g_hc_level(void);
 }
 
 namespace {
@@ -211,6 +215,22 @@ const RadKernelInfo kFold[] = {
 constexpr int kNF = N_OF(kFold);
 const RadOpSchema* const kFoldSchemas[] = { &kQ4gGemmRegroupSchema, &kQ4gGemmActSchema, &kQ4gMoeSiluSchema, &kQ4gGemmPairSchema };
 constexpr int kNFS = N_OF(kFoldSchemas);
+/* hc_read / hc_write_read at decode (Q4G_HC=1..3, q4g_hc.hip): stock's bf16 constraints, the
+ * decode band only (M <= 8; stock's rows serve M >= 9). Off (no rows) unless Q4G_HC is set. */
+const RadConstraint cHcRead[] = { RAD_CGE("M", 1), RAD_CLE("M", 8), RAD_CDIV("n", 128), RAD_CLE("n", 7552),
+                                  RAD_CGE("hc", 2), RAD_CLE("hc", 4), RAD_CGE("lowrank", 1),
+                                  RAD_CLE("group", 128), RAD_CLE("inject", 1), RAD_CIN("dtype", "bf16"),
+                                  RAD_CIN("mix", "bf16") };
+#define HC_ROW(nm, opname, fn)                                                                        \
+    { .name = nm, .op = opname, .family = "norm", .computes = "libr4d's hc kernels, decode forms",      \
+      .shape = "M 1..8, hc 2..4", .dtypes = "bf16", .domain = RAD_DOMAIN_DEVICE, .priority = 50,       \
+      .constraints = cHcRead, .n_constraints = N_OF(cHcRead), .launch = fn,                           \
+      .scratch = q4g_hc_read_scratch }
+const RadKernelInfo kHc[] = {
+    HC_ROW("q4g_hc_read", "hc_read", q4g_hc_read),
+    HC_ROW("q4g_hc_write_read", "hc_write_read", q4g_hc_write_read),
+};
+constexpr int kNH = N_OF(kHc);
 const RadPluginInfo kInfo = { RAD_PLUGIN_KERNEL, "q4g_kernels", "0.1.0",
                               "GGUF q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 blocks", "gfx1201" };
 }  // namespace
@@ -227,17 +247,30 @@ extern "C" int rad_kernel_chain(int) {
     static const int v = [] { const char* e = std::getenv("Q4G_NO_CHAIN"); return (e && *e && std::strcmp(e, "0")) ? 0 : 2; }();
     return v;
 }
-extern "C" int rad_kernel_count(void) { return kN + 1 + kNF; }
+/* The hc rows are there only when Q4G_HC asks for them, so with it unset the plugin's tables are
+ * exactly what they were. Read once. */
+static int nh() {
+    static const int v = q4g_hc_level() >= 1 ? kNH : 0;
+    return v;
+}
+extern "C" int rad_kernel_count(void) { return kN + 1 + kNF + nh(); }
 extern "C" const RadKernelInfo* rad_kernel_at(int i) {
-    return i < 0 || i > kN + kNF ? nullptr : i < kN ? &kStandard[i] : i == kN ? &kRegroup : &kFold[i - kN - 1];
+    if (i < 0 || i >= kN + 1 + kNF + nh()) return nullptr;
+    return i < kN ? &kStandard[i] : i == kN ? &kRegroup : i <= kN + kNF ? &kFold[i - kN - 1] : &kHc[i - kN - 1 - kNF];
 }
 static const RadKernelSchemaSubset& subset() {
     static const RadKernelSchemaSubset s = rad_build_kernel_schema_subset(kStandard, kN);
     return s;
 }
-extern "C" int rad_kernel_schema_count(void) { return subset().count + 1 + kNFS; }
+static const RadKernelSchemaSubset& hc_subset() {
+    static const RadKernelSchemaSubset s = rad_build_kernel_schema_subset(kHc, kNH);
+    return s;
+}
+static int nhs() { return nh() ? hc_subset().count : 0; }
+extern "C" int rad_kernel_schema_count(void) { return subset().count + 1 + kNFS + nhs(); }
 extern "C" const RadOpSchema* rad_kernel_schema_at(int i) {
     const int n = subset().count;
-    return i < 0 || i > n + kNFS ? nullptr : i < n ? subset().items[i] : i == n ? &kQ4gRegroupSchema
-                                                                                : kFoldSchemas[i - n - 1];
+    if (i < 0 || i >= n + 1 + kNFS + nhs()) return nullptr;
+    return i < n ? subset().items[i] : i == n ? &kQ4gRegroupSchema : i <= n + kNFS ? kFoldSchemas[i - n - 1]
+                                                                                 : hc_subset().items[i - n - 1 - kNFS];
 }
