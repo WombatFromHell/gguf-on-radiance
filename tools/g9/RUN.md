@@ -78,7 +78,7 @@ DRAFTER_MODEL=build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad BRANCH=g9-stack bas
 | 7 | B11's drafter, if `DRAFTER_MODEL` is set | Same as H0, and faster |
 | 8 | B12, optional (`RUN_LATE=0` skips it): the adaptive window on a config copy, never stacked | Its two startup lines in the serve log; same as H0; a prompt 0.5 % faster and none slower |
 
-Every served run must log `chained launches: on`. Lines still marked TODO in `switches.conf` (B3 to B6, B8) are
+Every served run must log `chained launches: on`. Lines still marked TODO in `switches.conf` (B3 to B5, B8) are
 listed as "not run". PIPE and WIDE are commented out: the expert README keeps them off.
 
 **It stops the sitting, with no retry,** on a timeout (hang), a GPU error (serve log, bench output or amdgpu lines
@@ -105,7 +105,8 @@ section S says. `STOP_ON_MISMATCH=1` stops instead. On any exit it stops only it
 - **The worktree build.** If `tests/build_variants.sh` needs untracked files from the main checkout, step 1 stops.
 - **G5's bench lines** end in `table i8`, as its README writes them for `moe_bench.sh`. If the binary refuses that,
   B10 is dropped with "kernel bench failed", and the sitting goes on.
-- **The dense bench (B6).** G2 adds it; set `DENSE_BUILD` and `DENSE_BENCH` once its README says how.
+- **The dense bench (B6)** is `tests/gemv_bench.sh` (built in step 1) run in its `env` mode; B6's three forms
+  (early, next, both) are dot forms of one switch, so only the fastest passing one is stacked.
 - **Timeouts:** server start 25 min, sweep round 30 min, bench round 15 min, each kernel bench 10 min. Change them
   with `START_TIMEOUT`, `SWEEP_TIMEOUT`, `BENCH_TIMEOUT`, `KBENCH_TIMEOUT`.
 - **tok/s** is read from `prompts.<name>.decode_tps` in the sweep JSON. If that fails, step 3 stops; set

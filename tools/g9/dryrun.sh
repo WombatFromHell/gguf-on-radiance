@@ -56,6 +56,11 @@ mkdir -p build; printf '#!/bin/sh\n[ "$Q4G_KFAIL" = 1 ] && exit 2\nck=abc; [ "$Q
 chmod +x build/moe_bench_DQ4G_I8
 EOF
 printf '#!/bin/sh\nmkdir -p build/serve-i8-5/radiance_home\n' > tests/build_variants.sh
+cat > tests/gemv_bench.sh <<'EOF'
+#!/bin/sh
+mkdir -p build; printf '#!/bin/sh\nck=0123abcd; [ "$Q4G_GV_KBAD" = 1 ] && ck=feed0000\nus=20; [ -n "$Q4G_GV_EARLY" ] && us=18\necho "checksum $ck PF=${Q4G_GV_EARLY:-0}"; echo "$1 N=$2 K=$3 M=$4 PF=0  median $us us  min 1  max 2"\n' > build/gemv_bench_DQ4G_I8
+chmod +x build/gemv_bench_DQ4G_I8
+EOF
 chmod +x tools/serve.sh tests/*.sh; printf 'build/\n' > .gitignore
 git init -q; git add -A; git -c user.email=d@d -c user.name=d commit -qm base; git tag base0
 echo p > p.txt; git add p.txt; git -c user.email=d@d -c user.name=d commit -qm patches; git branch g-stack
@@ -76,7 +81,9 @@ cat > "$W/sw.conf" <<'EOF'
 B2-1        | -e Q4G_FAST=2  | moe:iq2_s,iq3_s | G1 | | faster, same output
 B2-2        | -e Q4G_BAD=1   | moe:iq2_s       | G1 | | output differs: dropped
 B1          | -e Q4G_KBAD=1  | moe:iq4_nl      | G1 | | kernel checksum differs: dropped
-B6          | TODO(G2)       | none            | G2 | | not written: skipped
+B6.early    | -e Q4G_GV_EARLY=1 | dense:q4_K:640:2560,iq4_nl:2560:640 | G2 | | dense bench, same checksum
+B6.next     | -e Q4G_GV_KBAD=1 | dense:q4_K:640:2560 | G2 | | dense checksum differs: dropped
+B5          | TODO(G3)       | none            | G3 | | not written: skipped
 B7.place    | -e Q4G_FAST=1  | none            | G4 | | form a
 B7.prefetch | -e Q4G_FAST=3  | none            | G4 | | form b, faster: the one stacked
 B9          | -e Q4G_NOOP=1  | none            | G5 | | same speed: not stacked
@@ -92,6 +99,7 @@ sed -n '/^| Config/,/^$/p' build/g9/run-full/results.md
 echo "== B12 config copy"; tail -3 build/g9/b12.yaml; git status --short serve/ | grep . && { echo "FAIL: serve/ changed"; exit 1; }
 grep -q 'B12 | .*pass' build/g9/run-full/results.md && grep -q 'B13 | .*settings not read' build/g9/run-full/results.md || { echo "FAIL: B12/B13 rows"; exit 1; }
 grep -q 'Q4G_FAST=3' build/g9/run-full/stacked/../sitting.log && ! grep -q 'G8_WINDOW' <(grep 'stacked: serve' build/g9/run-full/sitting.log) || { echo "FAIL: stack"; exit 1; }
+grep -q 'q4_K | 1 | 0 | same' build/g9/run-full/kernel/B6.early.md && grep -q 'DIFFERS' build/g9/run-full/kernel/B6.next.md || { echo "FAIL: dense bench rows"; exit 1; }
 grep -q 'B8 | .*FAILED | .*dropped' build/g9/run-full/results.md && grep -q 'iq2_s+i8' build/g9/run-full/kernel/B10.md || { echo "FAIL: kernel args/fail"; exit 1; }
 ls build/ref/g9-d1-ab-i8/
 printf 'B2-1 | -e Q4G_GPUERR=1 | none | G1 | | x\n' > "$W/gpu.conf"
