@@ -418,11 +418,11 @@ __device__ __forceinline__ const uint16_t* gg_xrow(const GgGemvArgs& A, int i) {
 }
 
 /* Values [k0, k1) of rows p0 .. p0 + mc - 1 widened into LDS by the block, `xr` floats a row. */
-template <bool MOE, int XF = kXfNone>
+template <bool MOE, int XF = kXfNone, int NTH = kGgThreads>
 __device__ __forceinline__ void gg_stage(const GgGemvArgs& A, float* xs, int p0, int mc, int k0,
                                          int k1, int xr) {
     const int c8n = (k1 - k0) >> 3;
-    for (int idx = (int)threadIdx.x; idx < mc * c8n; idx += kGgThreads) {
+    for (int idx = (int)threadIdx.x; idx < mc * c8n; idx += NTH) {
         const int m = idx / c8n, kk = (idx - m * c8n) << 3;
         const uint16_t* xrow = gg_xrow<MOE>(A, p0 + m);
         float v[8];
@@ -701,12 +701,25 @@ __device__ __forceinline__ void gg_table_st(uint8_t* lds, r4d_u32x4 v) {
 template <int T, int RPW, bool MOE, typename OT, class CH = R4dUnchained, int PF = 0>
 __global__ __launch_bounds__(kGgThreads) void gg_gemv_kernel(GgGemvArgs A) {
     constexpr int XF = kXfNone;
+    constexpr int GW = kGgWaves;                    /* waves a block (B18's kernel below has 4) */
+#include "q4g_gemv_body.inc"
+}
+
+/* B18 (Q4G_GV_W4): the plain dense rows, one row a wave, in four-wave blocks (launched with 128 threads). Its own
+ * kernel, so gg_gemv_kernel's instantiations keep their names and code. Each row keeps its one wave, its lanes and
+ * its unit order, so its sums are the same bits. */
+template <int T, class CH>
+__global__ __launch_bounds__(4 * 32) void gg_gemv_w4_kernel(GgGemvArgs A) {
+    constexpr int RPW = 1, PF = 0, XF = kXfNone, GW = 4;
+    constexpr bool MOE = false;
+    using OT = uint16_t;
 #include "q4g_gemv_body.inc"
 }
 
 /* The folded forms (XF above): the same body over GgFoldArgs. */
 template <int T, int RPW, bool MOE, typename OT, class CH, int PF, int XF>
 __global__ __launch_bounds__(kGgThreads) void gg_gemv_x_kernel(GgFoldArgs A) {
+    constexpr int GW = kGgWaves;
 #include "q4g_gemv_body.inc"
 }
 
@@ -1607,6 +1620,19 @@ static int q4g_gv_rows_env() {
     return r;
 }
 int q4g_gv_rows = q4g_gv_rows_env();
+/* B18 (Q4G_GV_W4=1, plan 0m item 11; off by default, read once at load): the plain dense decode rows (M = 1, 2) of q4_K,
+ * iq4_xs and iq4_nl with N <= 1024 (the shared expert's N = 640 gate and up: 80 eight-wave blocks on 64 compute units)
+ * launch four-wave blocks instead, 160 of them, so the load spreads more evenly. Each row keeps its wave, its lanes,
+ * its units in the same order through the same gg_unit and the same r4d_wave_sum, so its outputs are the same bits.
+ * One row a wave only, with B6 (Q4G_GV_EARLY / NEXT) off for the type, and not for B4, B5, B13 or B8's forms.
+ * Exported so tests/gemv_bench can set it. */
+static int q4g_gv_w4_env() {
+    const char* e = std::getenv("Q4G_GV_W4");
+    if (!e || std::atoi(e) != 1) return 0;
+    std::fprintf(stderr, "q4g: Q4G_GV_W4=1: dense decode rows at N <= 1024 in four-wave blocks\n");
+    return 1;
+}
+int q4g_gv_w4 = q4g_gv_w4_env();
 namespace {
 int q4g_gv_pf_for(int ty) {
     if (!q4g_gv_pf || !(ty == GG_Q4_K || ty == GG_IQ4_XS || ty == GG_IQ4_NL)) return 0;
@@ -1680,7 +1706,11 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
         /* B14: Q4G_GV_ROWS rows a wave for the plain iq4_nl rows of 32 units or fewer (see q4g_gv_rows). */
         if (rpw == 1 && q4g_gv_rows > 1 && ty == GG_IQ4_NL && xf == kXfNone && !logits && !q4g_nt_dense && K <= 1024)
             rpw = q4g_gv_rows;
-        const long long nrg = (N + 8 * rpw - 1) / (8 * rpw);
+        /* B18: four-wave blocks (see q4g_gv_w4). */
+        const bool w4 = q4g_gv_w4 && rpw == 1 && xf == kXfNone && !logits && !q4g_nt_dense && N <= 1024 &&
+                        (ty == GG_Q4_K || ty == GG_IQ4_XS || ty == GG_IQ4_NL) && q4g_gv_pf_for(ty) == 0;
+        const int gw = w4 ? 4 : 8;
+        const long long nrg = (N + gw * rpw - 1) / (gw * rpw);
         A.rgpi = 1; A.ipe = (int)nrg;
         A.x_al = x_al;
         A.live_off = (int)tb; A.x_off = (int)tb;
@@ -1730,6 +1760,14 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
             GgFoldArgs F{};
             static_cast<GgGemvArgs&>(F) = A;
             return gg_launch_x<kXfNt>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, q4g_gv_pf_for(ty));
+        }
+        if (w4) {
+#define GG_W4(T) (chain ? R4D_EMIT(s, (gg_gemv_w4_kernel<T, r4dchain>), dim3(grid), dim3(128), (unsigned)lds, A) \
+                        : R4D_EMIT(s, (gg_gemv_w4_kernel<T, R4dUnchained>), dim3(grid), dim3(128), (unsigned)lds, A))
+            if (ty == GG_Q4_K) return GG_W4(GG_Q4_K);
+            if (ty == GG_IQ4_XS) return GG_W4(GG_IQ4_XS);
+            return GG_W4(GG_IQ4_NL);
+#undef GG_W4
         }
         return gg_launch_gemv(s, ty, rpw, false, logits, A, grid, (unsigned)lds, chain, logits ? 0 : q4g_gv_pf_for(ty));
     }

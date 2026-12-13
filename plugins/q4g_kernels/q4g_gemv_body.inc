@@ -14,7 +14,7 @@
     const void* tab = gg_smem;
     int* live = (int*)(gg_smem + A.live_off);
     float* xs = (float*)(gg_smem + A.x_off);
-    constexpr int RG = kGgWaves * RPW;
+    constexpr int RG = GW * RPW;                    /* GW: the kernel's waves a block (B18) */
     const int nrg = (A.N + RG - 1) / RG;
     const int UK = A.K / Q::QK * Q::UPB;              /* units a row */
     const int XRC = A.KC + A.KC / 8;                  /* floats a chunked row */
@@ -94,7 +94,7 @@
             const bool whole = mc <= A.XLM;            /* block-uniform */
             if (whole && (cur_e != e || cur_p != p0)) {
                 lds_barrier();
-                gg_stage<MOE, XS>(A, xs, p0, mc, 0, A.K, A.XR);
+                gg_stage<MOE, XS, GW * 32>(A, xs, p0, mc, 0, A.K, A.XR);
                 lds_barrier();
                 cur_e = e;
                 cur_p = p0;
@@ -129,7 +129,7 @@
                         if constexpr (PF != 0) {
                             if (!have_x) {                 /* have_x: this chunk was staged before the loop */
                                 lds_barrier();
-                                gg_stage<MOE, XS>(A, xs, p0, mc, k0, k1, XRC);
+                                gg_stage<MOE, XS, GW * 32>(A, xs, p0, mc, k0, k1, XRC);
                                 lds_barrier();
                             }
                             have_x = false;
@@ -139,7 +139,7 @@
                             have_pre = false;
                         } else {
                             lds_barrier();
-                            gg_stage<MOE, XS>(A, xs, p0, mc, k0, k1, XRC);
+                            gg_stage<MOE, XS, GW * 32>(A, xs, p0, mc, k0, k1, XRC);
                             lds_barrier();
                             if (active)
                                 gg_row<T, RPW, NT>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
