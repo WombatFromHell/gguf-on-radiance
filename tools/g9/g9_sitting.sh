@@ -24,7 +24,7 @@ G9_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPORT="python3 -I $G9_DIR/g9_report.py"
 
 # ---- settings (override by env) ------------------------------------------------------------------
-REPO=${REPO:-$PWD}
+REPO=$(cd "${REPO:-$PWD}" && pwd)           # absolute: podman takes a relative -v source for a volume name
 BRANCH=${BRANCH:-}
 REF_HOME=${REF_HOME:-build/ab-i8/radiance_home}   # built 13 Dec 07:03 from b4fdbf7, no local edits; the sweep's source
 BASE_COMMIT=${BASE_COMMIT:-b4fdbf7}
@@ -177,9 +177,14 @@ make_config_copies() {  # run/ref only: write each missing config copy as CONFIG
     done
 }
 
+# abs PATH: PATH made absolute from the repo root (every path handed to serve.sh or podman goes through this,
+# because podman reads a relative -v source as a named volume and refuses it)
+abs() { case $1 in /*) printf '%s' "$1";; *) printf '%s' "$REPO/$1";; esac; }
+
 settle_paths() {
     if [[ -z $REF_DIR && -n $REF_HOME ]]; then
-        local b=${REF_HOME%/radiance_home}; b=${b#build/}; REF_DIR=build/ref/g9-d1-${b//\//-}
+        # repo-relative form first, so REF_HOME=$PWD/build/ab-i8/radiance_home names the same build/ref/g9-d1-ab-i8
+        local b=${REF_HOME#"$REPO"/}; b=${b%/radiance_home}; b=${b#build/}; REF_DIR=build/ref/g9-d1-${b//\//-}
     fi
     if [[ -n $BRANCH ]] && git -C "$REPO" rev-parse -q --verify "$BRANCH^{commit}" > /dev/null; then
         COMMIT=$(git -C "$REPO" rev-parse "$BRANCH^{commit}")
@@ -336,7 +341,8 @@ mem_check() { [[ -e $OUT/$1/mem.stop ]] && die "$1: $(cat "$OUT/$1/mem.stop")"; 
 # ---- one served configuration --------------------------------------------------------------------
 # serve_up LABEL ROUND HOME ENV CONFIG MODEL: start the server, log to OUT/LABEL/serve-rROUND.log; dies on a failed start.
 serve_up() {
-    local label=$1 r=$2 home=$3 env=$4 conf=$5 model=$6 d="$OUT/$1" cmd sl
+    local label=$1 r=$2 home env=$4 conf model d="$OUT/$1" cmd sl
+    home=$(abs "$3"); conf=$(abs "$5"); model=$(abs "$6")
     sl="$d/serve-r$r.log"
     running "$SERVE_NAME" && die "$SERVE_NAME is already running before $label"
     cmd=$(fill "$SERVE_CMD" model "$model" config "$conf")

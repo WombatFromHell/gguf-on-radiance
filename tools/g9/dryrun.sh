@@ -13,6 +13,8 @@ printf 'tp: 1\nnum-speculative-tokens: 1\n' > serve/coder-mtp.yaml
 printf '#!/bin/sh\nQ4G_ENV="-e Q4G_I8=1" tools/serve.sh "$@"\n' > tests/serve_i8_five.sh
 cat > tools/serve.sh <<EOF
 #!/bin/bash
+# like the real serve.sh, Q4G_HOME goes to podman -v as it is: podman takes a relative source for a volume name
+case "\${Q4G_HOME:-/}" in /*) ;; *) echo "Error: creating named volume \"\$Q4G_HOME\": names must match [a-zA-Z0-9][a-zA-Z0-9_.-]* (fake)"; exit 125;; esac
 echo "Q4G_ENV=\$Q4G_ENV" > $ST/env
 case "\$Q4G_ENV" in *RADIANCE_AQL_HOST_CHAIN=1*) echo "chained launches: on -- (fake)";; *) echo "chained launches: off";; esac
 case "\$Q4G_ENV" in *Q4G_GPUERR=1*) echo "gpu errors: 2";; esac
@@ -65,7 +67,7 @@ ps) [ -f \$st/q4g-serve.pid ] && kill -0 "\$(cat \$st/q4g-serve.pid)" 2>/dev/nul
 image) exit 0;;
 inspect) [ "\$3" = "{{.State.CgroupPath}}" ] && echo /fake; exit 0;;
 stop|rm) [ -f \$st/q4g-serve.pid ] && kill "\$(cat \$st/q4g-serve.pid)" 2>/dev/null; rm -f \$st/q4g-serve.pid; exit 0;;
-run) shift; envs=(); while ((\$#)); do case \$1 in -e) envs+=("\$2"); shift 2;; -v) src=\${2%%:/p}; shift 2;; sh) cmd=\$3; break;; *) shift;; esac; done
+run) shift; envs=(); while ((\$#)); do case \$1 in -e) envs+=("\$2"); shift 2;; -v) case \$2 in /*) ;; *) echo "Error: creating named volume \"\${2%%:*}\": relative -v source (fake)"; exit 125;; esac; src=\${2%%:/p}; shift 2;; sh) cmd=\$3; break;; *) shift;; esac; done
      cmd=\${cmd//\/p\//\$src/}; exec env "\${envs[@]}" sh -c "\$cmd";;
 esac
 EOF
@@ -94,6 +96,7 @@ grep -q 'B8 | .*FAILED | .*dropped' build/g9/run-full/results.md && grep -q 'iq2
 ls build/ref/g9-d1-ab-i8/
 printf 'B2-1 | -e Q4G_GPUERR=1 | none | G1 | | x\n' > "$W/gpu.conf"
 echo "== check without BRANCH"; { BRANCH='' bash "$G9/g9_sitting.sh" check || true; } 2>&1 | grep -E 'no BRANCH|preflight' || exit 1
+echo "== ref mode, REF_HOME given absolute (as llama reran it)"; { REF_HOME=$PWD/build/ab-i8/radiance_home STAMP=refabs bash "$G9/g9_sitting.sh" check || true; } 2>&1 | grep -E 'saved under build/ref/g9-d1-ab-i8$' || { echo "FAIL: absolute REF_HOME does not map to build/ref/g9-d1-ab-i8"; exit 1; }
 echo "== ref mode"; { REF_DIR=build/ref/fresh STAMP=ref bash "$G9/g9_sitting.sh" ref || true; } 2>&1 | grep -E 'STOP|reference done|code:' || exit 1
 echo "== ref mode refuses an existing reference"; { REF_DIR=build/ref/fresh STAMP=ref2 bash "$G9/g9_sitting.sh" ref || true; } 2>&1 | grep STOP
 echo "== GPU error stops"; { SWITCHES=$W/gpu.conf STAMP=gpu bash "$G9/g9_sitting.sh" run || true; } 2>&1 | grep STOP
