@@ -58,16 +58,16 @@ tools/bench_default.sh final           # BetterBench, no concurrency phase, into
 
 ## Results
 
-<!-- FINAL-RESULTS: fill from benchmark/final/summary.md once tools/bench_default.sh final has run (docs/RELEASE.md). -->
-
-BetterBench, no concurrency phase, the default setup (`benchmark/final/`, date to come):
+BetterBench, no concurrency phase, the default setup (`benchmark/final/`, 13 Dec 2026, build `38d2f73`, temp 0.7, 20 passes a category):
 
 | | value |
 |---|---|
-| weighted decode, tok/s | _pending_ |
-| time to first token, p50 | _pending_ |
-| update gap, p99 | _pending_ |
-| prefill 2K / 8K / 16K / 32K / 64K, tok/s | _pending_ |
+| weighted decode, tok/s | 79.6 |
+| time to first token, p50 | 125 ms |
+| update gap, p99 | 29.3 ms |
+| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 2,883 / 3,060 / 3,069 / 3,109 / 3,126 |
+
+120 of the 160 decode runs stopped at the token limit, most of them still in the thinking phase, so the decode figure mostly measures thinking. The prefill targets are nominal; the median prompts were 1.6K, 6.0K, 11.9K, 23.6K and 47.1K tokens. These figures come from BetterBench's prompts and sampling and are not comparable with the 86.97 below.
 
 Greedy decode at MTP depth 1 with forced chaining and B1 with B2-W, 13 Dec 2026 (`tests/mtp_sweep.py`,
 vision tower in VRAM): code 90.9, prose 82.1, tool calls 88.2, a 44K-token prompt 77.9 tok/s, geomean 86.97.

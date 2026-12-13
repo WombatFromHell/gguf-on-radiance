@@ -4,7 +4,7 @@ BetterBench (<https://github.com/GGZ14/BetterBench>) runs against the default se
 
 | folder | run |
 |---|---|
-| `final/` | _pending_: the release run, `tools/bench_default.sh final` <!-- FINAL-BENCH: headline line here --> |
+| `final/` | the release run, 13 Dec 2026 on `38d2f73`: 79.6 tok/s weighted decode, 125 ms TTFT p50, prefill 2,883 to 3,126 tok/s; 120 of 160 runs hit the token limit |
 | `archive/` | earlier runs (12 Dec 2026, MTP depth 1, before forced chaining and B1) |
 
 ## Running it
