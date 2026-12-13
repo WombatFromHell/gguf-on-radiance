@@ -10,7 +10,9 @@ change has to match H0's depth-1 output byte for byte. The keep rule (Patrick, 1
 is kept when its kernel bench is faster beyond that bench's own spread and ms a step is not slower than H0 beyond
 H0's spread. With no kernel bench, ms a step must drop beyond the spread.
 
-Kept, so not listed here: B1 (three down rows a wave, `Q4G_I8_TRI`, 86.61, +0.7 %).
+Kept, so not listed here: B1 (three down rows a wave, `Q4G_I8_TRI`, 86.61, +0.7 %) and B2-W (gate_up row loads
+issued together, `Q4G_I8_WIDE`, 86.32, +0.3 %); together 86.97, the release default. B14.r2 (`Q4G_GV_ROWS=2`) is
+neither kept nor dropped yet: see `docs/RELEASE.md`.
 
 Where things live: switch commits are on the `g9-stack` branch (hashes below), each behind a runtime switch that is
 off by default. Patches that never reached a branch are copied into `patches/` here. The cloud write-ups named in
@@ -18,30 +20,40 @@ the last column sit in the project's shared folder, not in this repo.
 
 ## The 13 Dec sitting (build 6d6a9b2, each switch served alone against H0)
 
-All of these were byte-identical to H0. Kernel-bench numbers (`g9_sitting.sh kbench`) are **pending**: llama had
-not reported them when this was written.
+All of these were byte-identical to H0. The kernel benches ran afterwards (second round, below); B2-1's and B10's
+bench numbers aren't recorded here, and both stay off in the release.
 
 | Idea | Switch (env) | Served result | Why dropped | Code |
 |---|---|---|---|---|
 | Every switch on at once (yolo) | all below, B1 included, drafter left out | 82.23 (-4.4 %), 0.7-0.96 ms a step slower; acceptance unchanged | All switches off on the same build gave 85.92, matching H0, so the switches cost the time, not the build | `tools/g9` yolo mode |
-| B2-1, gate_up first-row loads issued early | `Q4G_I8_EARLY=1` | 85.89 (-0.2 %), within spread, so level; VGPRs unchanged (95 / 106 / 95) | Not proven either way; stays off unless its kernel bench wins (**pending**) | `b0d8178` |
-| B2-2 and WIDE, next-row loads (double buffer) and clamped-address row loads | `Q4G_I8_PIPE=1`, `Q4G_I8_WIDE=1` | Not run | Over the register budget: 123-127 VGPRs (PIPE), 125 for iq3_s (WIDE); the older Q4G_PIPE was slower on the same kernel | `b0d8178` |
+| B2-1, gate_up first-row loads issued early | `Q4G_I8_EARLY=1` | 85.89 (-0.2 %), within spread, so level; VGPRs unchanged (95 / 106 / 95) | Not proven either way; stays off | `b0d8178` |
+| B2-2, next-row loads (double buffer) | `Q4G_I8_PIPE=1` | Not served: its kernel bench was slower (second round, below) | Over the register budget, 123-127 VGPRs; the older Q4G_PIPE was slower on the same kernel | `b0d8178` |
 | B3, routed silu_mul folded into the expert down's staging | `Q4G_FOLD_SILU=1` | 85.38 (-0.8 %), 0.11-0.17 ms slower | int8 down kernel +20 VGPRs (75-86 to 96-106), so fewer waves; a fold saves about 0.04 ms with chaining on | `39ce125` |
 | B4, shared act_mul folded into its down's staging | `Q4G_FOLD_SHACT=1` | Not run alone; on only inside B13.b4 and the yolo run | Went with B13.b4 | `a1c4aba` |
 | B5, regroup read folded into ssm_out | `Q4G_FOLD_REGROUP=1` | 85.75 (-0.3 %), 0.06-0.08 ms slower | Up to +25 VGPRs (iq2_s); costs more than the launch it removes | `3943529` |
-| B6.early on q4_K, dense first loads issued together | `Q4G_GV_EARLY=1` | 85.78 (-0.3 %), 0.04-0.06 ms slower; q4_K 64 to 83 VGPRs | Slower; the iq4_xs, iq4_nl-only form (`Q4G_GV_TYPES`) is still to run, kernel bench **pending** | `3443844` |
-| B6.next on q4_K, next weight group loaded before the current one decodes | `Q4G_GV_NEXT=1` | 83.17 (-3.3 %), about 0.6-0.7 ms slower; q4_K 64 to 83-99 VGPRs | Largest single loss: registers cut waves, and decode is already bandwidth-bound; iq4_xs, iq4_nl-only form still to run | `9b84f18` |
+| B6.early on q4_K, dense first loads issued together | `Q4G_GV_EARLY=1` | 85.78 (-0.3 %), 0.04-0.06 ms slower; q4_K 64 to 83 VGPRs | Slower; the iq4-only form lost too (second round, below) | `3443844` |
+| B6.next on q4_K, next weight group loaded before the current one decodes | `Q4G_GV_NEXT=1` | 83.17 (-3.3 %), about 0.6-0.7 ms slower; q4_K 64 to 83-99 VGPRs | Largest single loss: registers cut waves, and decode is already bandwidth-bound; the iq4-only form lost too (below) | `9b84f18` |
 | B7.ahead, n-gram rows fetched a step ahead | `Q4G_NGRAM=ahead` | 84.69 (-1.6 %), 0.29-0.34 ms slower on code, prose and tool, 0.05 ms on long | The look-ahead sits on the step's path | `6643587` |
 | B7.lock, n-gram table locked in page cache | `Q4G_NGRAM=lock` | Not measured: stopped with `mlock error: Cannot allocate memory` after 0.25 of 23.84 GiB | Needs a higher container memory-lock limit, a host setting; dropped by Patrick on 13 Dec | `af1e12b` |
 | B8.moe, non-temporal expert weight reads | `Q4G_NT_MOE=1` | 85.66 (-0.4 %) | At depth 1 two token rows read the same weights; non-temporal reads throw that reuse out of L2 and the Infinity Cache | `0828531` |
 | B8.dense, non-temporal dense weight reads | `Q4G_NT_DENSE=1` | 85.75 (-0.3 %), 0.05-0.07 ms slower | As B8.moe | `0828531` |
 | B9, host pool and VRAM placement | serve options only (expert stats and profile, vision tower to RAM, smaller pool) | Not run | Dropped untested by Patrick; placement is Radiance's, so no plugin patch was written | shared folder `coder-builds/g5-placement/README.md` |
-| B10, iq2_s experts stored as two-block super-blocks at load | `Q4G_IQ2S_SB2=1` | 85.88 (-0.2 %), level; int8 kernel 96 to 105 VGPRs (16 to 12 waves a SIMD) | Occupancy cost larger than the layout gain; stays off unless its kernel bench wins (**pending**) | `16bedf9` |
+| B10, iq2_s experts stored as two-block super-blocks at load | `Q4G_IQ2S_SB2=1` | 85.88 (-0.2 %), level; int8 kernel 96 to 105 VGPRs (16 to 12 waves a SIMD) | Occupancy cost larger than the layout gain; stays off | `16bedf9` |
 | B13.b4, shared gate and up in one launch, with B4 | `Q4G_FOLD_SHGU=1 Q4G_FOLD_SHACT=1` | 85.66 (-0.4 %) | Slower; B13 alone and B4 alone were optional and not run | `5e85b67` (+ `a1c4aba`) |
 
 The singles' losses overlap: on code they add up to 1.43 ms, but the all-on run lost 0.96 ms. The lesson from B1
 against the rest: fitting a kernel to its shape (filling idle lanes) won, while prefetch and folds that add
 registers lost.
+
+## The 13 Dec second round (kernel benches, then the winners served)
+
+| Idea | Switch (env) | Result | Why dropped | Code |
+|---|---|---|---|---|
+| B6 on the iq4 types only (iq4_xs, iq4_nl), early loads | `Q4G_GV_EARLY=1 Q4G_GV_TYPES=iq4_xs,iq4_nl` | Served 85.97, level with H0 | No gain | `g9-stack` |
+| B6 on the iq4 types only, next-group loads, and both together | `Q4G_GV_NEXT=1` (with or without `Q4G_GV_EARLY=1`), `Q4G_GV_TYPES=iq4_xs,iq4_nl` | Kernel bench slower; not served | Slower | `g9-stack` |
+| B14.r3, dense iq4_nl rows three a wave | `Q4G_GV_ROWS=3` | Kernel bench slower; not served | Slower (B14.r2, two a wave, is still open) | `g9-stack` |
+| B16, token rows quantised to int8 once a layer instead of once a launch | bench only (`Q4G_I8_SKIPQ` sized it) | 0.3 µs a step saved, inside the 0.6-1.9 µs run spread (`tools/g9/quant_cost.sh`) | Too small to measure, so no patch | `tools/g9/quant_cost.sh` |
+| B17, cheaper unpack instructions in the int8 kernels | not written | The trace showed the unpack isn't where the time goes | Nothing to gain | |
 
 ## Earlier write-offs
 

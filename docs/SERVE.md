@@ -43,6 +43,7 @@ passed to the container with `podman --env-file`.
 | `Q4G_I8=1` | the int8 expert decode kernels (needs the `-DQ4G_I8` build) |
 | `RADIANCE_AQL_HOST_CHAIN=1` | chained launches. With a 256 MiB BAR the engine keeps kernel arguments in host memory and leaves chaining off unless this forces it on |
 | `Q4G_I8_TRI=1` | the int8 down kernels take three rows a wave (B1) |
+| `Q4G_I8_WIDE=1` | the int8 gate_up kernels issue their row loads together (B2-W) |
 
 ### Memory
 

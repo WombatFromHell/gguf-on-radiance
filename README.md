@@ -31,6 +31,7 @@ Built and measured on one machine. Every number here is for this quant on that m
 | expert decode | int8 kernels | `Q4G_I8=1` in `serve/coder-default.env`, with the `-DQ4G_I8` build |
 | launches | chained, forced on | `RADIANCE_AQL_HOST_CHAIN=1` |
 | down kernels | three rows a wave (B1) | `Q4G_I8_TRI=1` |
+| gate_up kernels | row loads issued together (B2-W) | `Q4G_I8_WIDE=1` |
 
 [docs/SERVE.md](docs/SERVE.md) explains each setting and the memory it takes.
 
@@ -68,9 +69,9 @@ BetterBench, no concurrency phase, the default setup (`benchmark/final/`, date t
 | update gap, p99 | _pending_ |
 | prefill 2K / 8K / 16K / 32K / 64K, tok/s | _pending_ |
 
-Greedy decode at MTP depth 1 with forced chaining, 13 Dec 2026, `tests/mtp_sweep.py` (median of 3 rounds,
-vision tower in VRAM, before B1): code 89.9, prose 81.1, tool calls 87.3, a 44K-token prompt 77.1 tok/s,
-about 20.2 ms a step. B1 raised the geomean from 86.03 to 86.61 tok/s.
+Greedy decode at MTP depth 1 with forced chaining and B1 with B2-W, 13 Dec 2026 (`tests/mtp_sweep.py`,
+vision tower in VRAM): code 90.9, prose 82.1, tool calls 88.2, a 44K-token prompt 77.9 tok/s, geomean 86.97.
+Without B1 and B2-W the geomean is 86.03; the output is byte-identical.
 
 ## Tested on
 
@@ -94,6 +95,11 @@ about 20.2 ms a step. B1 raised the geomean from 86.03 to 86.61 tok/s.
 The unpruned Flash-Next's IQ3_S build uses exactly the Coder's block types, with 512 experts a layer instead
 of 256, so it may be an easy next model. It needs about 30 GiB of pinned host RAM beside one 32 GB card
 (an estimate). [docs/UNPRUNED.md](docs/UNPRUNED.md) has the figures.
+
+On the kernels, B19 is next: the int8 gate_up kernels would hold their activations, sums and scales in
+registers instead of reading them from LDS for every weight row. It's byte-identical by design, and a guess
+puts it at 0.2-0.6 ms a step. B18 (smaller blocks for the small dense rows, 0-0.05 ms) comes after it.
+Beyond those, most of a step's time is in Radiance's own code.
 
 ## Repository layout
 

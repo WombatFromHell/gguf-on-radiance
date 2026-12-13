@@ -10,16 +10,19 @@ A switch joins `serve/coder-default.env` only if it is kept under the keep rule:
 reference, its own kernel bench faster beyond that bench's spread, and ms a step not slower than the reference
 beyond the reference's spread. A dropped switch gets its row in [attempts/README.md](attempts/README.md).
 
-| item | switch | result | in the default |
-|---|---|---|---|
-| B1, int8 down kernels three rows a wave | `Q4G_I8_TRI=1` | kept: geomean 86.03 to 86.61 tok/s (+0.7 %) | yes |
-| B15, more gate_up rows in flight | `Q4G_I8_PIPE=1` or `Q4G_I8_WIDE=1` | _pending: kernel bench_ | _pending_ |
-| B14, dense iq4_nl rows two or three a wave | `Q4G_GV_ROWS=2` or `3` | _pending: kernel bench, then one served run_ | _pending_ |
-| B16, token rows quantised once a layer (convert-once) | _set by its patch_ | _pending: cost bench (`tools/g9/quant_cost.sh`), then the patch_ | _pending_ |
-| B6 on the iq4 types only (dense early or next loads) | `Q4G_GV_EARLY=1` and/or `Q4G_GV_NEXT=1`, with `Q4G_GV_TYPES=iq4_xs,iq4_nl` | _pending: kernel bench_ | _pending_ |
-| traces: own time per kernel, instruction counters, one thread trace | none | _pending: sizes B17 and the hyper-connection decision_ | |
+Served results on build 6d6a9b2, MTP depth 1, forced chaining, against the reference with every switch off
+(geomean 86.03 tok/s). All byte-identical.
 
-<!-- FINAL-SWITCHES: when a row above is settled, write its result here, then edit serve/coder-default.env. -->
+| item | switch | geomean tok/s | in the default |
+|---|---|---|---|
+| B1, int8 down kernels three rows a wave | `Q4G_I8_TRI=1` | 86.61 (+0.7 %) | yes |
+| B2-W, int8 gate_up row loads issued together | `Q4G_I8_WIDE=1` | 86.32 (+0.3 %); kernel bench 14.6 µs saved | yes |
+| **B1 with B2-W** | both | **86.97 (+1.1 %)**: code 90.9, prose 82.1, tool 88.2, long 77.9 | **the release default** |
+| B14.r2, dense iq4_nl rows two a wave | `Q4G_GV_ROWS=2` | 86.34 alone, 86.74 with B1 (build aed6407) | not yet: aed6407 has never been served with every switch off, so part of the gain may be the build's |
+
+Dropped (B16, B17, B2-2, B14.r3, B6 on the iq4 types) are in [attempts/README.md](attempts/README.md).
+
+<!-- FINAL-SWITCHES: B14.r2 joins serve/coder-default.env only if an all-off run on its build shows the gain is the switch's. -->
 
 ## 2. Build, pack and check on the test host
 
