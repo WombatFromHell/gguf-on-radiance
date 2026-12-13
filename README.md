@@ -89,6 +89,12 @@ about 20.2 ms a step. B1 raised the geomean from 86.03 to 86.61 tok/s.
 - On long prompts (44K tokens) the greedy text at MTP depth 1 differs from depth 0 after a few hundred
   characters; short prompts match byte for byte.
 
+## Future work
+
+The unpruned Flash-Next's IQ3_S build uses exactly the Coder's block types, with 512 experts a layer instead
+of 256, so it may be an easy next model. It needs about 30 GiB of pinned host RAM beside one 32 GB card
+(an estimate). [docs/UNPRUNED.md](docs/UNPRUNED.md) has the figures.
+
 ## Repository layout
 
 | path | holds |
