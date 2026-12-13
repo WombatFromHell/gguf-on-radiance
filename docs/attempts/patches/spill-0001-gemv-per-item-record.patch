@@ -1,0 +1,145 @@
+From 9c96d55a79a64a60dfe3cf5b090f01c9b9e6eeb1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 06:01:22 +0000
+Subject: [PATCH 1/2] q4g_gemv: routed gemv reads its per-item setup from the
+ argument segment
+
+The MOE=true gg_gemv_kernel forms kept the routing arguments (off, sorted,
+wtab, w, w_es, n_expert, M, top_k, a_sorted, AR, ipe, rgpi, x, x_ld, x_al)
+in scalar registers across the whole item loop, so the compiler spilled
+dozens of SGPRs into VGPR lanes, many of them inside the weight loop.
+
+Each work item now resolves once, at item start, into a small record
+(gg_item: expert, its rows, weight base, row groups), and the per-pass
+staging and live mask read the sorted order and activations again from the
+kernel's argument segment (gg_kargs, an opaque pointer so the scalar loads
+stay where they are used). The values read are the same, so outputs are
+unchanged. MOE=false forms compile to the same code.
+
+Device-only cloud compile for gfx1201 (Ubuntu clang 20, not the SDK
+compiler; indicative): routed gemv kernels' mean SGPR spills 69.3 -> 31.7,
+v_readlane/v_writelane 229 -> 71, and in the inner weight loop 49-209 -> 0-6
+a kernel.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/q4g_kernels/q4g_kernels.hip | 72 +++++++++++++++++++++++------
+ 1 file changed, 59 insertions(+), 13 deletions(-)
+
+diff --git a/plugins/q4g_kernels/q4g_kernels.hip b/plugins/q4g_kernels/q4g_kernels.hip
+index 316f56c..292a231 100644
+--- a/plugins/q4g_kernels/q4g_kernels.hip
++++ b/plugins/q4g_kernels/q4g_kernels.hip
+@@ -316,6 +316,41 @@ struct GgGemvArgs {
+     int live_off, x_off;                 /* LDS byte offsets of the live list and the rows */
+ };
+ 
++/* The routed kernels' setup, read again from the kernel's argument segment where it is used (once
++ * a work item, once a pass) instead of held in scalar registers across the weight loop: the
++ * offsets, sorted order, expert table and routing scalars are dead inside the row-group loop, and
++ * keeping them live there spilled dozens of SGPRs into VGPR lanes in every MOE=true kernel, inside
++ * the weight loop. The empty asm makes the pointer opaque
++ * where it is taken, so its loads stay in place (scalar loads from the constant segment, not
++ * hoisted to the kernel's start). The values read are the same, so the outputs are unchanged.
++ * The kernel's one explicit argument is the GgGemvArgs, at offset 0 of the segment. */
++typedef const __attribute__((address_space(4))) GgGemvArgs* GgKargs;
++__device__ __forceinline__ const GgGemvArgs& gg_kargs() {
++    GgKargs p = (GgKargs)__builtin_amdgcn_kernarg_segment_ptr();
++    asm volatile("" : "+s"(p));
++    return *(const GgGemvArgs*)p;
++}
++
++/* A routed work item: its expert, that expert's rows [rs, re), its weight and row groups (RG rows a
++ * group). */
++struct GgItem {
++    const uint8_t* wb;
++    int e, rs, re, rg0, rg1;
++};
++template <int RG>
++__device__ __forceinline__ GgItem gg_item(const int* live, int it) {
++    const GgGemvArgs& P = gg_kargs();
++    GgItem I;
++    const int ipe = P.ipe, li = it / ipe;
++    I.e = live[li];
++    gg_range(P.off, I.e, P.n_expert, P.M, &I.rs, &I.re);
++    I.wb = P.wtab ? P.wtab[I.e] : P.w + (long long)I.e * P.w_es;
++    const int nrg = (P.N + RG - 1) / RG;
++    I.rg0 = (it - li * ipe) * P.rgpi;
++    I.rg1 = min(I.rg0 + P.rgpi, nrg);
++    return I;
++}
++
+ /* A staged row: its values with 4 floats of pad after every 32, so the eight lanes of a block's
+  * sub-blocks read different banks. */
+ __device__ __forceinline__ int gg_xphys(int kk) { return kk + ((kk >> 5) << 2); }
+@@ -331,8 +366,8 @@ __device__ __forceinline__ const uint16_t* gg_xrow(const GgGemvArgs& A, int i) {
+ 
+ /* Values [k0, k1) of rows p0 .. p0 + mc - 1 widened into LDS by the block, `xr` floats a row. */
+ template <bool MOE>
+-__device__ __forceinline__ void gg_stage(const GgGemvArgs& A, float* xs, int p0, int mc, int k0,
+-                                         int k1, int xr) {
++__device__ __forceinline__ void gg_stage_rows(const GgGemvArgs& A, float* xs, int p0, int mc, int k0,
++                                              int k1, int xr) {
+     const int c8n = (k1 - k0) >> 3;
+     for (int idx = (int)threadIdx.x; idx < mc * c8n; idx += kGgThreads) {
+         const int m = idx / c8n, kk = (idx - m * c8n) << 3;
+@@ -350,6 +385,24 @@ __device__ __forceinline__ void gg_stage(const GgGemvArgs& A, float* xs, int p0,
+     }
+ }
+ 
++/* The routed form reads the sorted order and the activations' pointer from the argument segment
++ * here, at each pass (gg_kargs). */
++template <bool MOE>
++__device__ __forceinline__ void gg_stage(const GgGemvArgs& A, float* xs, int p0, int mc, int k0,
++                                         int k1, int xr) {
++    if constexpr (MOE) gg_stage_rows<true>(gg_kargs(), xs, p0, mc, k0, k1, xr);
++    else gg_stage_rows<false>(A, xs, p0, mc, k0, k1, xr);
++}
++
++/* The pass's live rows (a dropped slot writes zeros), routed form, from the argument segment. */
++__device__ __forceinline__ uint32_t gg_livem(int p0, int mc) {
++    const GgGemvArgs& P = gg_kargs();
++    uint32_t livem = 0;
++    for (int m = 0; m < mc; ++m)
++        if (gg_moe_tok(P.sorted, p0 + m, P.top_k, P.a_sorted, P.AR) >= 0) livem |= 1u << m;
++    return livem;
++}
++
+ /* One unit of RPW rows into the sums; the staged rows hold values from kb on, xr floats a row. */
+ template <int T, int RPW>
+ __device__ __forceinline__ void gg_unit(const uint32_t (&raw)[RPW][Gg<T>::NR], int U,
+@@ -458,15 +511,12 @@ __global__ __launch_bounds__(kGgThreads) void gg_gemv_kernel(GgGemvArgs A) {
+     }
+     int cur_e = -1, cur_p = -1;                       /* the rows the LDS buffer holds whole */
+     for (int it = (int)blockIdx.x; it < n_items; it += (int)gridDim.x) {
+-        int e = 0, ri = it, rs = 0, re = A.M;
++        int e = 0, rs = 0, re = A.M, rg0 = it * A.rgpi, rg1 = min(rg0 + A.rgpi, nrg);
+         const uint8_t* wb = A.w;
+         if constexpr (MOE) {
+-            e = live[it / A.ipe];
+-            ri = it - (it / A.ipe) * A.ipe;
+-            gg_range(A.off, e, A.n_expert, A.M, &rs, &re);
+-            wb = A.wtab ? A.wtab[e] : A.w + (long long)e * A.w_es;
++            const GgItem I = gg_item<RG>(live, it);
++            e = I.e; rs = I.rs; re = I.re; rg0 = I.rg0; rg1 = I.rg1; wb = I.wb;
+         }
+-        const int rg0 = ri * A.rgpi, rg1 = min(rg0 + A.rgpi, nrg);
+         for (int p0 = rs; p0 < re; p0 += A.XM) {
+             const int mc = min(A.XM, re - p0);
+             const bool whole = mc <= A.XLM;            /* block-uniform */
+@@ -479,11 +529,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_gemv_kernel(GgGemvArgs A) {
+             }
+             /* The pass's live rows (a dropped slot writes zeros), read once, not a row group. */
+             uint32_t livem = (1u << mc) - 1u;
+-            if constexpr (MOE) {
+-                livem = 0;
+-                for (int m = 0; m < mc; ++m)
+-                    if (gg_moe_tok(A.sorted, p0 + m, A.top_k, A.a_sorted, A.AR) >= 0) livem |= 1u << m;
+-            }
++            if constexpr (MOE) livem = gg_livem(p0, mc);
+             for (int rg = rg0; rg < rg1; ++rg) {
+                 const int n0 = rg * RG + wave * RPW;
+                 const bool active = n0 < A.N;          /* wave-uniform */
+-- 
+2.43.0
+

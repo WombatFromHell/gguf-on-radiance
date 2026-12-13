@@ -1,0 +1,74 @@
+# Tried and dropped: tests and code attempts on the Coder
+
+A record of the speedup ideas that were tried, or written and then set aside, so they aren't tried again by
+accident. Every result is for Qwen3.8 Flash-Next Coder on one R9700, Radiance 2.9.0, dev at `b4fdbf7`, served at
+MTP depth 1 with forced chaining (`RADIANCE_AQL_HOST_CHAIN=1`) and `Q4G_I8=1`, unless the entry says otherwise.
+
+**Reference (H0, 13 Dec 2026):** `build/ab-i8` (b4fdbf7), code 89.9 / prose 81.1 / tool 87.3 / long 77.1 tok/s,
+**geomean 86.03**, about 20.2-21.4 ms a step, round spread 0.13 % (3 rounds resolve about 0.29 %). Every
+change has to match H0's depth-1 output byte for byte. The keep rule (Patrick, 13 Dec) has no minimum gain: a switch
+is kept when its kernel bench is faster beyond that bench's own spread and ms a step is not slower than H0 beyond
+H0's spread. With no kernel bench, ms a step must drop beyond the spread.
+
+Kept, so not listed here: B1 (three down rows a wave, `Q4G_I8_TRI`, 86.61, +0.7 %).
+
+Where things live: switch commits are on the `g9-stack` branch (hashes below), each behind a runtime switch that is
+off by default. Patches that never reached a branch are copied into `patches/` here. The cloud write-ups named in
+the last column sit in the project's shared folder, not in this repo.
+
+## The 13 Dec sitting (build 6d6a9b2, each switch served alone against H0)
+
+All of these were byte-identical to H0. Kernel-bench numbers (`g9_sitting.sh kbench`) are **pending**: llama had
+not reported them when this was written.
+
+| Idea | Switch (env) | Served result | Why dropped | Code |
+|---|---|---|---|---|
+| Every switch on at once (yolo) | all below, B1 included, drafter left out | 82.23 (-4.4 %), 0.7-0.96 ms a step slower; acceptance unchanged | All switches off on the same build gave 85.92, matching H0, so the switches cost the time, not the build | `tools/g9` yolo mode |
+| B2-1, gate_up first-row loads issued early | `Q4G_I8_EARLY=1` | 85.89 (-0.2 %), within spread, so level; VGPRs unchanged (95 / 106 / 95) | Not proven either way; stays off unless its kernel bench wins (**pending**) | `b0d8178` |
+| B2-2 and WIDE, next-row loads (double buffer) and clamped-address row loads | `Q4G_I8_PIPE=1`, `Q4G_I8_WIDE=1` | Not run | Over the register budget: 123-127 VGPRs (PIPE), 125 for iq3_s (WIDE); the older Q4G_PIPE was slower on the same kernel | `b0d8178` |
+| B3, routed silu_mul folded into the expert down's staging | `Q4G_FOLD_SILU=1` | 85.38 (-0.8 %), 0.11-0.17 ms slower | int8 down kernel +20 VGPRs (75-86 to 96-106), so fewer waves; a fold saves about 0.04 ms with chaining on | `39ce125` |
+| B4, shared act_mul folded into its down's staging | `Q4G_FOLD_SHACT=1` | Not run alone; on only inside B13.b4 and the yolo run | Went with B13.b4 | `a1c4aba` |
+| B5, regroup read folded into ssm_out | `Q4G_FOLD_REGROUP=1` | 85.75 (-0.3 %), 0.06-0.08 ms slower | Up to +25 VGPRs (iq2_s); costs more than the launch it removes | `3943529` |
+| B6.early on q4_K, dense first loads issued together | `Q4G_GV_EARLY=1` | 85.78 (-0.3 %), 0.04-0.06 ms slower; q4_K 64 to 83 VGPRs | Slower; the iq4_xs, iq4_nl-only form (`Q4G_GV_TYPES`) is still to run, kernel bench **pending** | `3443844` |
+| B6.next on q4_K, next weight group loaded before the current one decodes | `Q4G_GV_NEXT=1` | 83.17 (-3.3 %), about 0.6-0.7 ms slower; q4_K 64 to 83-99 VGPRs | Largest single loss: registers cut waves, and decode is already bandwidth-bound; iq4_xs, iq4_nl-only form still to run | `9b84f18` |
+| B7.ahead, n-gram rows fetched a step ahead | `Q4G_NGRAM=ahead` | 84.69 (-1.6 %), 0.29-0.34 ms slower on code, prose and tool, 0.05 ms on long | The look-ahead sits on the step's path | `6643587` |
+| B7.lock, n-gram table locked in page cache | `Q4G_NGRAM=lock` | Not measured: stopped with `mlock error: Cannot allocate memory` after 0.25 of 23.84 GiB | Needs a higher container memory-lock limit, a host setting; dropped by Patrick on 13 Dec | `af1e12b` |
+| B8.moe, non-temporal expert weight reads | `Q4G_NT_MOE=1` | 85.66 (-0.4 %) | At depth 1 two token rows read the same weights; non-temporal reads throw that reuse out of L2 and the Infinity Cache | `0828531` |
+| B8.dense, non-temporal dense weight reads | `Q4G_NT_DENSE=1` | 85.75 (-0.3 %), 0.05-0.07 ms slower | As B8.moe | `0828531` |
+| B9, host pool and VRAM placement | serve options only (expert stats and profile, vision tower to RAM, smaller pool) | Not run | Dropped untested by Patrick; placement is Radiance's, so no plugin patch was written | shared folder `coder-builds/g5-placement/README.md` |
+| B10, iq2_s experts stored as two-block super-blocks at load | `Q4G_IQ2S_SB2=1` | 85.88 (-0.2 %), level; int8 kernel 96 to 105 VGPRs (16 to 12 waves a SIMD) | Occupancy cost larger than the layout gain; stays off unless its kernel bench wins (**pending**) | `16bedf9` |
+| B13.b4, shared gate and up in one launch, with B4 | `Q4G_FOLD_SHGU=1 Q4G_FOLD_SHACT=1` | 85.66 (-0.4 %) | Slower; B13 alone and B4 alone were optional and not run | `5e85b67` (+ `a1c4aba`) |
+
+The singles' losses overlap: on code they add up to 1.43 ms, but the all-on run lost 0.96 ms. The lesson from B1
+against the rest: fitting a kernel to its shape (filling idle lanes) won, while prefetch and folds that add
+registers lost.
+
+## Earlier write-offs
+
+| Idea | Result | Why dropped | Code |
+|---|---|---|---|
+| B11, smaller MTP drafter (the head's 512 routed experts re-encoded) | Not run; expected about 0.2 % [guess] | Patrick kept the current drafter (13 Dec) | `d62de23`, `93cbfb2` (`tools/g7`); shared folder `coder-builds/g7-drafter` |
+| DFlash2 drafter, 3 and 7 tokens | 55.9 and 33.1 tok/s (12 Dec, unchained), well below MTP | Patrick stays with MTP (13 Dec). The tap fix (layer output averaged over the hc streams) was written but never run | `patches/dflash2-tap-mean.patch` (applies at b4fdbf7, `RADIANCE_DF2_TAP=mean`) |
+| B12, adaptive MTP depth | Not run. Radiance 2.9.0 has it as settings; `draft-depth: adaptive` does nothing adaptive at temperature 0, and `draft-window: adaptive` could only choose depth 0 or 1 | Depth 2-3 and depth 0 both change the text against the depth-1 reference; likely gain 0 on code and tool, 0-3 % on prose [guess] | settings only; shared folder `coder-builds/g8-adaptive/README.md` |
+| MTP depth 2 and 3 | 66.0 and 65.2 tok/s unchained against 82.5 at depth 1; 81.7 and 80.8 with the int8 cap at 4 | Slower, and the output differs from depth 1 | settings only |
+| int8 token cap 4 | Built, not served: depth 2 and 3 only tie depth 1 | No gain; out under the no-accuracy-loss rule | |
+| Fused MoE step B (one quantise a token, SwiGLU in the gate_up epilogue) | Bit-identical, about 1 % slower unchained; tested again 12 Dec | Not kept (run R5 dropped) | `patches/moe-fuse-0001-step-B.patch` (`Q4G_MOE_FUSE=b`) |
+| Fused MoE step A (shared expert folded into the routed launches) | Runs the shared expert in int8 | Failed the accuracy gate | `patches/moe-fuse-0002-step-A.patch` (needs step B) |
+| Occupancy hint for the fused kernels | Spilled the step B kernels to scratch in the cloud compile | Not worth a run | `-DQ4G_I8F_WAVES=1` in step B's patch |
+| Software-pipelined row loads on the exact kernel (Q4G_PIPE) | Slower | Register pressure | earlier work, not kept |
+| Expert kernel grid cap 256 to 1024 or 4096 | No change, or slower | No gain | earlier work, not kept |
+| Spill fix by volatile kernarg reload | 20 % slower | Rejected | earlier work, not kept |
+| Spill fix by a per-item record | Spills halved, no speed change | Dropped as a build of its own; 0002 only if the SDK compiler shows spills in `gg_i8_kernel` | `patches/spill-0001-gemv-per-item-record.patch`, `patches/spill-0002-i8-per-item-record.patch` |
+| LDS swizzle | Not built | Cannot raise resident rows at these shapes | |
+| Regroup fusion (first try) | Sized at 0.4-1.5 % of a step | Dropped as small; came back as B5, which lost (above) | `3943529` |
+| Chained matrix-core (wmma) prefill kernels | Not built | Prefill kernels never launch at chain heights | |
+| 20 GiB host pool | Prompts 10-20 % slower | Pool set back to 4 GiB | settings only |
+| Host pool A/B for a longer context (run R4) | Not run | The context stays at 262,144 (Patrick, 13 Dec) | |
+| Prefill profile, chained (run R6) | Not run | Prefill comes later | |
+| Resizable BAR | Not possible | The BAR stays at 256 MiB on this host | |
+| int8 activations on dense rows, int8 matrix cores for prefill, expert kernels that reorder sums | Not tried | Out under the no-accuracy-loss rule (output must stay byte-identical) | |
+
+## Adding an entry
+
+One row for each idea: what it was, its switch, the measured result against the reference of the day (say which),
+why it was dropped, and where the code lives. Copy a patch into `patches/` when it isn't on any branch.
