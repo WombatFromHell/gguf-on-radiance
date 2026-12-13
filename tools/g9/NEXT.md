@@ -74,7 +74,7 @@ The hc forms are built from the hc-src branch's 2.9.0 text and are on the workin
 g9-stack waits for Patrick's yes). Fetch the branch head; don't merge it into g9-stack:
 
 ```
-git fetch github claude/project-thread-n0ttck && HCC=$(git rev-parse FETCH_HEAD) && echo $HCC   # expect c8cacd0 or later
+git fetch github claude/project-thread-n0ttck && HCC=$(git rev-parse FETCH_HEAD) && echo $HCC   # expect 01c37e5 or later (the kernels are 3c1eae9)
 ```
 
 What it adds (`plugins/q4g_kernels/q4g_hc.hip`, the rows in `q4g_plugin.cpp`): `hc_read` and `hc_write_read` rows for
