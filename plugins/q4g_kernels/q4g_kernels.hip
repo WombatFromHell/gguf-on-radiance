@@ -16,6 +16,7 @@
 #include "q4g_sb2.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <type_traits>
@@ -37,8 +38,10 @@ namespace {
  * dwords into the group's eight f32 values, each by llama.cpp's formula. */
 template <int T> struct Gg;
 
+template <bool NT = false>
 __device__ __forceinline__ uint32_t gg_u8(const uint8_t* p) {
-    return *(const __attribute__((address_space(1))) uint8_t*)(const void*)p;
+    if constexpr (NT) return __builtin_nontemporal_load((const __attribute__((address_space(1))) uint8_t*)(const void*)p);
+    else return *(const __attribute__((address_space(1))) uint8_t*)(const void*)p;
 }
 
 /* Q4_K: d, dmin, scales[12], qs[128]. Chunk j of 64: values 0..31 are the low nibbles with scale
@@ -46,16 +49,17 @@ __device__ __forceinline__ uint32_t gg_u8(const uint8_t* p) {
  * one l-range of 8 (l0 = 8 (u & 3)) over the chunk pair jp = u >> 2, as stock Q5_K's. */
 template <> struct Gg<GG_Q4_K> {
     static constexpr int QK = 256, BB = 144, UPB = 8, NR = 8, TB = 0;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
         const int jp = u >> 2, l0 = 8 * (u & 3);
-        r[0] = gg_d32a2(b);
-        r[1] = gg_d32a2(b + 4);
-        r[2] = gg_d32a2(b + 8);
-        r[3] = gg_d32a2(b + 12);
-        r[4] = gg_d32a2(b + 16 + 64 * jp + l0);
-        r[5] = gg_d32a2(b + 20 + 64 * jp + l0);
-        r[6] = gg_d32a2(b + 48 + 64 * jp + l0);
-        r[7] = gg_d32a2(b + 52 + 64 * jp + l0);
+        r[0] = gg_d32a2<NT>(b);
+        r[1] = gg_d32a2<NT>(b + 4);
+        r[2] = gg_d32a2<NT>(b + 8);
+        r[3] = gg_d32a2<NT>(b + 12);
+        r[4] = gg_d32a2<NT>(b + 16 + 64 * jp + l0);
+        r[5] = gg_d32a2<NT>(b + 20 + 64 * jp + l0);
+        r[6] = gg_d32a2<NT>(b + 48 + 64 * jp + l0);
+        r[7] = gg_d32a2<NT>(b + 52 + 64 * jp + l0);
     }
     __device__ static __forceinline__ int goff(int u, int g) {
         return 128 * (u >> 2) + 64 * (g >> 1) + 32 * (g & 1) + 8 * (u & 3);
@@ -81,11 +85,12 @@ template <> struct Gg<GG_Q4_K> {
  * | its two bits of scales_h << 4; y[j] = d (ls - 32) kv[qs[j] & 15], y[j + 16] with qs[j] >> 4. */
 template <> struct Gg<GG_IQ4_XS> {
     static constexpr int QK = 256, BB = 136, UPB = 8, NR = 6, TB = 64;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
-        r[0] = gg_d32a2(b);
-        r[1] = gg_d32a2(b + 4);
+        r[0] = gg_d32a2<NT>(b);
+        r[1] = gg_d32a2<NT>(b + 4);
 #pragma unroll
-        for (int i = 0; i < 4; ++i) r[2 + i] = gg_d32a2(b + 8 + 16 * u + 4 * i);
+        for (int i = 0; i < 4; ++i) r[2 + i] = gg_d32a2<NT>(b + 8 + 16 * u + 4 * i);
     }
     __device__ static __forceinline__ int goff(int u, int g) { return 32 * u + 8 * g; }
     template <int G>
@@ -107,11 +112,12 @@ template <> struct Gg<GG_IQ4_XS> {
  * t; db = d (0.5 + n) 0.25 with n the low nibble of scales[ib] for l 0..1, the high for 2..3. */
 template <> struct Gg<GG_IQ2_S> {
     static constexpr int QK = 256, BB = 82, UPB = 8, NR = 4, TB = 8192;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
-        r[0] = gg_u16(b);
-        r[1] = gg_d32a2(b + 2 + 4 * u);
-        r[2] = gg_d32a2(b + 34 + 4 * u);
-        r[3] = gg_u8(b + 66 + u) | (gg_u8(b + 74 + u) << 8);
+        r[0] = gg_u16<NT>(b);
+        r[1] = gg_d32a2<NT>(b + 2 + 4 * u);
+        r[2] = gg_d32a2<NT>(b + 34 + 4 * u);
+        r[3] = gg_u8<NT>(b + 66 + u) | (gg_u8<NT>(b + 74 + u) << 8);
     }
     __device__ static __forceinline__ int goff(int u, int g) { return 32 * u + 8 * g; }
     template <int G>
@@ -136,11 +142,12 @@ template <> struct Gg<GG_IQ2_S> {
  * the table are Gg<GG_IQ2_S>'s and every value is the same. */
 template <> struct Gg<GG_IQ2_S2> : Gg<GG_IQ2_S> {
     static constexpr int QK = 512, BB = 164, UPB = 16;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
-        r[0] = gg_u16(b + 160 + 2 * (u >> 3));
-        r[1] = gg_d32(b + 4 * u);
-        r[2] = gg_d32(b + 64 + 4 * u);
-        r[3] = gg_u16(b + 128 + 2 * u);
+        r[0] = gg_u16<NT>(b + 160 + 2 * (u >> 3));
+        r[1] = gg_d32<NT>(b + 4 * u);
+        r[2] = gg_d32<NT>(b + 64 + 4 * u);
+        r[3] = gg_u16<NT>(b + 128 + 2 * u);
     }
 };
 
@@ -149,11 +156,12 @@ template <> struct Gg<GG_IQ2_S2> : Gg<GG_IQ2_S> {
  * value t; db = d (1 + 2 n) with n sub-block ib's nibble of scales[ib / 2]. */
 template <> struct Gg<GG_IQ3_S> {
     static constexpr int QK = 256, BB = 110, UPB = 8, NR = 4, TB = 2048;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
-        r[0] = gg_u16(b) | (gg_u8(b + 66 + u) << 16) | (gg_u8(b + 106 + (u >> 1)) << 24);
-        r[1] = gg_d32a2(b + 2 + 8 * u);
-        r[2] = gg_d32a2(b + 6 + 8 * u);
-        r[3] = gg_d32a2(b + 74 + 4 * u);
+        r[0] = gg_u16<NT>(b) | (gg_u8<NT>(b + 66 + u) << 16) | (gg_u8<NT>(b + 106 + (u >> 1)) << 24);
+        r[1] = gg_d32a2<NT>(b + 2 + 8 * u);
+        r[2] = gg_d32a2<NT>(b + 6 + 8 * u);
+        r[3] = gg_d32a2<NT>(b + 74 + 4 * u);
     }
     __device__ static __forceinline__ int goff(int u, int g) { return 32 * u + 8 * g; }
     template <int G>
@@ -177,10 +185,11 @@ template <> struct Gg<GG_IQ3_S> {
 /* Q2_0: d, qs[16]; 64 values, value j in bits 2 (j % 4) of qs[j / 4]; y = (code - 1) d. */
 template <> struct Gg<GG_Q2_0> {
     static constexpr int QK = 64, BB = 18, UPB = 2, NR = 3, TB = 0;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
-        r[0] = gg_u16(b);
-        r[1] = gg_d32a2(b + 2 + 8 * u);
-        r[2] = gg_d32a2(b + 6 + 8 * u);
+        r[0] = gg_u16<NT>(b);
+        r[1] = gg_d32a2<NT>(b + 2 + 8 * u);
+        r[2] = gg_d32a2<NT>(b + 6 + 8 * u);
     }
     __device__ static __forceinline__ int goff(int u, int g) { return 32 * u + 8 * g; }
     template <int G>
@@ -195,10 +204,11 @@ template <> struct Gg<GG_Q2_0> {
 /* IQ4_NL: d, qs[16]. y[j] = d * kvalues[qs[j] & 15], y[j + 16] = d * kvalues[qs[j] >> 4]. */
 template <> struct Gg<GG_IQ4_NL> {
     static constexpr int QK = 32, BB = 18, UPB = 1, NR = 5, TB = 64;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int, uint32_t* r) {
-        r[0] = gg_u16(b);
+        r[0] = gg_u16<NT>(b);
 #pragma unroll
-        for (int i = 0; i < 4; ++i) r[1 + i] = gg_d32a2(b + 2 + 4 * i);
+        for (int i = 0; i < 4; ++i) r[1 + i] = gg_d32a2<NT>(b + 2 + 4 * i);
     }
     __device__ static __forceinline__ int goff(int, int g) { return 8 * g; }
     template <int G>
@@ -220,11 +230,12 @@ template <> struct Gg<GG_IQ4_NL> {
  * dequantize_row_iq3_xxs. */
 template <> struct Gg<GG_IQ3_XXS> {
     static constexpr int QK = 256, BB = 98, UPB = 8, NR = 4, TB = 1024;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
-        r[0] = gg_u16(b);
-        r[1] = gg_d32a2(b + 2 + 8 * u);
-        r[2] = gg_d32a2(b + 6 + 8 * u);
-        r[3] = gg_d32a2(b + 66 + 4 * u);
+        r[0] = gg_u16<NT>(b);
+        r[1] = gg_d32a2<NT>(b + 2 + 8 * u);
+        r[2] = gg_d32a2<NT>(b + 6 + 8 * u);
+        r[3] = gg_d32a2<NT>(b + 66 + 4 * u);
     }
     __device__ static __forceinline__ int goff(int u, int g) { return 32 * u + 8 * g; }
     template <int G>
@@ -248,9 +259,10 @@ template <> struct Gg<GG_IQ3_XXS> {
 /* The float logical form: 32 values a unit, read as they are. */
 template <> struct Gg<GG_F32> {
     static constexpr int QK = 32, BB = 128, UPB = 1, NR = 32, TB = 0;
+    template <bool NT = false>
     __device__ static __forceinline__ void load(const uint8_t* b, int, uint32_t* r) {
 #pragma unroll
-        for (int i = 0; i < 32; ++i) r[i] = gg_d32(b + 4 * i);
+        for (int i = 0; i < 32; ++i) r[i] = gg_d32<NT>(b + 4 * i);
     }
     __device__ static __forceinline__ int goff(int, int g) { return 8 * g; }
     template <int G>
@@ -341,6 +353,8 @@ __device__ __forceinline__ int gg_xphys(int kk) { return kk + ((kk >> 5) << 2); 
  * staging (gg_xf8): 0 is the plain read every base kernel keeps. The folded kernels take GgFoldArgs, which extends
  * GgGemvArgs, so the base kernels' arguments do not change. */
 constexpr int kXfNone = 0, kXfRegroup = 1, kXfSilu = 2, kXfAct = 3;
+/* B8: a bit beside the fold, the weight reads hinted non-temporal (gg_u16 and the rest, NT). */
+constexpr int kXfKind = 7, kXfNt = 8;
 struct GgFoldArgs : GgGemvArgs {
     int hv, ng, R;                       /* B5: head_v, n_group (the K heads), n_head_v / n_group */
     const uint16_t* x2;                  /* B4: the up plane (x is the gate), its row pitch and 16-byte alignment */
@@ -456,7 +470,7 @@ __device__ __forceinline__ void gg_unit(const uint32_t (&raw)[RPW][Gg<T>::NR], i
  * a lane in flight (eight for the three-word I-quant units, two for the K-quants' and q8_0's). A
  * lane's units and their order are the same whether K is staged whole or in chunks of a multiple
  * of 32 units, so the bits do not depend on M or on the path. */
-template <int T, int RPW>
+template <int T, int RPW, bool NT = false>
 __device__ __forceinline__ void gg_row(const GgGemvArgs& A, const uint8_t* wb, const float* xs,
                                        int xr, int kb, int U0, int U1, int n0, int mc, int lane,
                                        const void* tab, float (&acc)[RPW][kGgXM]) {
@@ -478,7 +492,7 @@ __device__ __forceinline__ void gg_row(const GgGemvArgs& A, const uint8_t* wb, c
                 const int b = V / Q::UPB;
 #pragma unroll
                 for (int r = 0; r < RPW; ++r)
-                    if (ok[r]) Q::load(wr[r] + (long long)b * Q::BB, V - b * Q::UPB, raw[F][r]);
+                    if (ok[r]) Q::template load<NT>(wr[r] + (long long)b * Q::BB, V - b * Q::UPB, raw[F][r]);
             }
         });
         gg_for<UF>([&](auto fi) {
@@ -506,7 +520,7 @@ constexpr int kGgUF = Gg<T>::NR <= 4 ? (RPW == 1 ? 8 : 4) : 2;      /* gg_row's 
 /* The same group with every load issued: a unit past U1 reads unit U1 - 1 and a row past N row 0 (gg_rowptr), and
  * neither is decoded. With no load behind a branch the compiler knows how many are in flight and waits for the ones
  * it needs (s_wait_loadcnt N), not for all. U1 >= 1. */
-template <int T, int RPW>
+template <int T, int RPW, bool NT = false>
 __device__ __forceinline__ void gg_ldgrp_all(const uint8_t* const (&wr)[RPW], int U, int U1,
                                              uint32_t (&raw)[kGgUF<T, RPW>][RPW][Gg<T>::NR]) {
     using Q = Gg<T>;
@@ -515,12 +529,12 @@ __device__ __forceinline__ void gg_ldgrp_all(const uint8_t* const (&wr)[RPW], in
         const int V = min(U + 32 * F, U1 - 1);
         const int b = V / Q::UPB;
 #pragma unroll
-        for (int r = 0; r < RPW; ++r) Q::load(wr[r] + (long long)b * Q::BB, V - b * Q::UPB, raw[F][r]);
+        for (int r = 0; r < RPW; ++r) Q::template load<NT>(wr[r] + (long long)b * Q::BB, V - b * Q::UPB, raw[F][r]);
     });
 }
 
 /* A lane's load group at U of rows n0.. (units U + 32 F < U1), exactly as gg_row's loop body loads it. */
-template <int T, int RPW>
+template <int T, int RPW, bool NT = false>
 __device__ __forceinline__ void gg_ldgrp(const uint8_t* const (&wr)[RPW], const bool (&ok)[RPW], int U, int U1,
                                          uint32_t (&raw)[kGgUF<T, RPW>][RPW][Gg<T>::NR]) {
     using Q = Gg<T>;
@@ -531,7 +545,7 @@ __device__ __forceinline__ void gg_ldgrp(const uint8_t* const (&wr)[RPW], const 
             const int b = V / Q::UPB;
 #pragma unroll
             for (int r = 0; r < RPW; ++r)
-                if (ok[r]) Q::load(wr[r] + (long long)b * Q::BB, V - b * Q::UPB, raw[F][r]);
+                if (ok[r]) Q::template load<NT>(wr[r] + (long long)b * Q::BB, V - b * Q::UPB, raw[F][r]);
         }
     });
 }
@@ -548,7 +562,7 @@ __device__ __forceinline__ void gg_rowptr(const GgGemvArgs& A, const uint8_t* wb
 
 /* gg_row with its loads moved (PF above): `pre` is the first group, already loaded by gg_ldgrp with this U0 + lane,
  * U1, n0 and wb, when `use_pre`. Same units, same gg_unit calls in the same order. */
-template <int T, int RPW, int PF>
+template <int T, int RPW, int PF, bool NT = false>
 __device__ __forceinline__ void gg_row_pf(const GgGemvArgs& A, const uint8_t* wb, const float* xs, int xr, int kb,
                                           int U0, int U1, int n0, int mc, int lane, const void* tab,
                                           float (&acc)[RPW][kGgXM],
@@ -569,7 +583,7 @@ __device__ __forceinline__ void gg_row_pf(const GgGemvArgs& A, const uint8_t* wb
 #pragma unroll
                 for (int i = 0; i < Q::NR; ++i) raw[f][r][i] = pre[f][r][i];
     } else {
-        gg_ldgrp<T, RPW>(wr, ok, U, U1, raw);
+        gg_ldgrp<T, RPW, NT>(wr, ok, U, U1, raw);
     }
     auto dec = [&](int Ud, const uint32_t (&rw)[UF][RPW][Q::NR]) {
         gg_for<UF>([&](auto fi) {
@@ -583,7 +597,7 @@ __device__ __forceinline__ void gg_row_pf(const GgGemvArgs& A, const uint8_t* wb
         if constexpr ((PF & 2) != 0) {
             if (Un < U1) {
                 uint32_t nx[UF][RPW][Q::NR];
-                gg_ldgrp_all<T, RPW>(wr, Un, U1, nx);   /* the next group in flight while this one decodes */
+                gg_ldgrp_all<T, RPW, NT>(wr, Un, U1, nx);   /* the next group in flight while this one decodes */
                 dec(U, raw);
 #pragma unroll
                 for (int f = 0; f < UF; ++f)
@@ -600,7 +614,7 @@ __device__ __forceinline__ void gg_row_pf(const GgGemvArgs& A, const uint8_t* wb
             dec(U, raw);
             if (Un >= U1) break;
             U = Un;
-            gg_ldgrp<T, RPW>(wr, ok, U, U1, raw);
+            gg_ldgrp<T, RPW, NT>(wr, ok, U, U1, raw);
         }
     }
 }
@@ -871,6 +885,8 @@ template <> struct I8U<GG_IQ3_XXS> {
 constexpr int kI8Early = 1, kI8Pipe = 2, kI8Wide = 4, kI8Tri = 8;
 /* B3 (Q4G_FOLD_SILU): the down types' staging reads [gate | up] rows and computes silu_mul (gg_silu_x8). */
 constexpr int kI8Silu = 16;
+/* B8 (Q4G_NT_MOE): the weight reads hinted non-temporal (Gg<T>::load's NT). */
+constexpr int kI8Nt = 32;
 /* CH `r4dchain`: the chained form (r4d_chain.h); every block reaches the add. */
 template <int TY, class CH = R4dUnchained, int OPT = 0>
 __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
@@ -880,6 +896,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
     constexpr bool kWide = kUp && (OPT & kI8Wide) != 0, kHold = kEarly || kPipe;
     constexpr bool kTri = (TY == GG_Q2_0 || TY == GG_IQ4_NL) && (OPT & kI8Tri) != 0;
     constexpr bool kSilu = (OPT & kI8Silu) != 0;
+    constexpr bool kNt = (OPT & kI8Nt) != 0;
     static_assert(!kSilu || TY == GG_Q2_0 || TY == GG_IQ4_NL, "B3: the down types");
     constexpr int NRW = Q::NR > 4 ? Q::NR : 4;
     if (CH::on) r4d_chain_wait();
@@ -936,7 +953,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
 #pragma unroll
                 for (int F = 0; F < 3; ++F) {
                     const int V = lane + 32 * F, Vc = V < UK ? V : UK - 1;
-                    Q::load(wr + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, held[F]);
+                    Q::template load<kNt>(wr + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, held[F]);
                 }
                 have = true;
             }
@@ -1015,7 +1032,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
                         uint32_t r3[3][Q::NR > 4 ? Q::NR : 4];
 #pragma unroll
                         for (int j = 0; j < 3; ++j)
-                            Q::load(wb + (long long)(ok[j] ? nr[j] : nr[0]) * A.w_ld + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, r3[j]);
+                            Q::template load<kNt>(wb + (long long)(ok[j] ? nr[j] : nr[0]) * A.w_ld + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, r3[j]);
                         float acc[3][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f } };
                         if (V < UK) {
                             const uint32_t* xp[2] = { (const uint32_t*)(xq + 32 * V), (const uint32_t*)(xq + A.K + 32 * V) };
@@ -1055,7 +1072,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
 #pragma unroll
                     for (int F = 0; F < 3; ++F) {
                         const int V = lane + 32 * F, Vc = kWide && V >= UK ? UK - 1 : V;
-                        if (kWide || V < UK) Q::load(wr + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, raw[F]);
+                        if (kWide || V < UK) Q::template load<kNt>(wr + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, raw[F]);
                     }
                 }
                 uint32_t nxt[3][NRW];
@@ -1066,7 +1083,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
 #pragma unroll
                     for (int F = 0; F < 3; ++F) {
                         const int V = lane + 32 * F, Vc = kWide && V >= UK ? UK - 1 : V;
-                        if (kWide || V < UK) Q::load(wn + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, nxt[F]);
+                        if (kWide || V < UK) Q::template load<kNt>(wn + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, nxt[F]);
                     }
                 }
                 float acc[2] = { 0.0f, 0.0f };
@@ -1422,11 +1439,28 @@ int gg_launch_gemv(RadStream s, int ty, int rpw, bool moe, bool f32out, const Gg
 #undef GG_CALL_GEMV
 }
 
+/* B8 switches, read once at load as Q4G_I8 is (off by default): Q4G_NT_DENSE=1 the dense decode rows (and B5's and
+ * B4's folded ones), Q4G_NT_MOE=1 the expert decode kernels (the int8 kernel, with EARLY or none of the gate_up
+ * trials, and the exact one, B3's folded form included), each with every weight read hinted non-temporal. */
+int q4g_nt_flag(const char* n, const char* what) {
+    const char* e = std::getenv(n);
+    const int on = e && std::atoi(e) == 1 ? 1 : 0;
+    if (on) std::fprintf(stderr, "q4g: %s=1: %s weight reads hinted non-temporal\n", n, what);
+    return on;
+}
+int q4g_nt_dense = q4g_nt_flag("Q4G_NT_DENSE", "dense decode");
+int q4g_nt_moe = q4g_nt_flag("Q4G_NT_MOE", "expert decode");
+/* The types gg_launch_x dispatches. */
+inline bool gg_x_type(int ty) {
+    return ty == GG_Q4_K || ty == GG_IQ4_XS || ty == GG_IQ2_S || ty == GG_IQ3_S || ty == GG_Q2_0 || ty == GG_IQ4_NL;
+}
+
 /* The folded forms (gg_gemv_x_kernel), bf16 out. PF as gg_launch_gemv_t's, for the forms whose staging B6's early
  * loads can take (gg_stage_ld: plain or regrouped). */
 template <int T, class CH, int XF>
 int gg_launch_x_t(RadStream s, int rpw, bool moe, const GgFoldArgs& A, unsigned grid, unsigned lds, int pf) {
-    if constexpr ((T == GG_Q4_K || T == GG_IQ4_XS || T == GG_IQ4_NL) && XF == kXfRegroup) {
+    constexpr int XK = XF & kXfKind;
+    if constexpr ((T == GG_Q4_K || T == GG_IQ4_XS || T == GG_IQ4_NL) && (XK == kXfRegroup || XK == kXfNone)) {
         if (pf != 0 && rpw == 1 && !moe) {
 #define GG_PF_XF(P) R4D_EMIT(s, (gg_gemv_x_kernel<T, 1, false, uint16_t, CH, P, XF>), dim3(grid), dim3(kGgThreads), lds, A)
             switch (pf) {
@@ -1458,6 +1492,9 @@ int gg_launch_x(RadStream s, int ty, int rpw, bool moe, const GgFoldArgs& A, uns
     case GG_IQ3_S: return GG_CALL_X(GG_IQ3_S);
     case GG_Q2_0: return GG_CALL_X(GG_Q2_0);
     case GG_IQ4_NL: return GG_CALL_X(GG_IQ4_NL);
+    case GG_IQ2_S2:   /* B10's iq2_s experts (moe only): B3's silu down and B8's hinted reads */
+        if constexpr ((XF & kXfKind) == kXfNone || (XF & kXfKind) == kXfSilu) return GG_CALL_X(GG_IQ2_S2);
+        return R4D_NO(RAD_E_DTYPE);
     default: return R4D_NO(RAD_E_DTYPE);
     }
 #undef GG_CALL_X
@@ -1602,7 +1639,8 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
             GgFoldArgs F{};
             static_cast<GgGemvArgs&>(F) = A;
             F.hv = (int)hv; F.ng = (int)ng; F.R = (int)(nh / ng);
-            return gg_launch_x<kXfRegroup>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, q4g_gv_pf_for(ty));
+            return q4g_nt_dense ? gg_launch_x<kXfRegroup | kXfNt>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, q4g_gv_pf_for(ty))
+                                : gg_launch_x<kXfRegroup>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, q4g_gv_pf_for(ty));
         }
         if (xf == kXfAct) {
             /* B4: x is the gate and operand 2 the up plane, each [M, K]; act_mul is folded into the staging. */
@@ -1618,7 +1656,14 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
             F.x2 = (const uint16_t*)u->data;
             F.x2_ld = M > 1 ? up : K;
             F.x2_al = gg_al16(u->data, F.x2_ld) ? 1 : 0;
-            return gg_launch_x<kXfAct>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, 0);
+            return q4g_nt_dense ? gg_launch_x<kXfAct | kXfNt>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, 0)
+                                : gg_launch_x<kXfAct>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, 0);
+        }
+        if (q4g_nt_dense && !logits && gg_x_type(ty)) {
+            /* B8: the same kernel with its weight reads hinted non-temporal. */
+            GgFoldArgs F{};
+            static_cast<GgGemvArgs&>(F) = A;
+            return gg_launch_x<kXfNt>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, q4g_gv_pf_for(ty));
         }
         return gg_launch_gemv(s, ty, rpw, false, logits, A, grid, (unsigned)lds, chain, logits ? 0 : q4g_gv_pf_for(ty));
     }
@@ -1733,10 +1778,13 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
             const dim3 g8((unsigned)(items8 < 256 ? items8 : 256));
 #define GG_I8_EMIT_O(T, O) { if (chain) return R4D_EMIT(s, (gg_i8_kernel<T, r4dchain, O>), g8, dim3(kGgThreads), (unsigned)lds8, A); \
                                 return R4D_EMIT(s, (gg_i8_kernel<T, R4dUnchained, O>), g8, dim3(kGgThreads), (unsigned)lds8, A); }
-#define GG_I8_EMIT_UP(T) { switch (q4g_i8_opt_up()) { \
+#define GG_I8_EMIT_UP(T) { if (q4g_nt_moe && q4g_i8_opt_up() <= 1) { if (q4g_i8_opt_up()) GG_I8_EMIT_O(T, 33) GG_I8_EMIT_O(T, 32) } \
+                switch (q4g_i8_opt_up()) { \
                 case 1: GG_I8_EMIT_O(T, 1) case 2: GG_I8_EMIT_O(T, 2) case 3: GG_I8_EMIT_O(T, 3) case 4: GG_I8_EMIT_O(T, 4) \
                 case 5: GG_I8_EMIT_O(T, 5) case 6: GG_I8_EMIT_O(T, 6) case 7: GG_I8_EMIT_O(T, 7) default: GG_I8_EMIT_O(T, 0) } }
-#define GG_I8_EMIT(T) { if (xf == kXfSilu) { if (q4g_i8_tri) GG_I8_EMIT_O(T, 24) GG_I8_EMIT_O(T, 16) } \
+#define GG_I8_EMIT(T) { if (q4g_nt_moe) { if (xf == kXfSilu) { if (q4g_i8_tri) GG_I8_EMIT_O(T, 56) GG_I8_EMIT_O(T, 48) } \
+                                         if (q4g_i8_tri) GG_I8_EMIT_O(T, 40) GG_I8_EMIT_O(T, 32) } \
+                       if (xf == kXfSilu) { if (q4g_i8_tri) GG_I8_EMIT_O(T, 24) GG_I8_EMIT_O(T, 16) } \
                        if (q4g_i8_tri) GG_I8_EMIT_O(T, 8) GG_I8_EMIT_O(T, 0) }
             if (lt == GG_IQ2_S2) GG_I8_EMIT_UP(GG_IQ2_S2)
             if (ty == GG_IQ2_S) GG_I8_EMIT_UP(GG_IQ2_S)
@@ -1752,10 +1800,13 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
         const long long lds = A.x_off + xbuf * 4;
         const long long items = L * ipe;
         const unsigned grid = (unsigned)(items < 256 ? items : 256);
-        if (xf == kXfSilu) {
+        if (xf == kXfSilu || (q4g_nt_moe && gg_x_type(ty))) {
             GgFoldArgs F{};
             static_cast<GgGemvArgs&>(F) = A;
-            return gg_launch_x<kXfSilu>(s, lt, rpw, true, F, grid, (unsigned)lds, chain, 0);
+            if (xf == kXfSilu)
+                return q4g_nt_moe ? gg_launch_x<kXfSilu | kXfNt>(s, lt, rpw, true, F, grid, (unsigned)lds, chain, 0)
+                                  : gg_launch_x<kXfSilu>(s, lt, rpw, true, F, grid, (unsigned)lds, chain, 0);
+            return gg_launch_x<kXfNt>(s, lt, rpw, true, F, grid, (unsigned)lds, chain, 0);   /* B8 */
         }
         return gg_launch_gemv(s, lt, rpw, true, false, A, grid, (unsigned)lds, chain);
     }

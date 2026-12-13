@@ -2,6 +2,8 @@
  * (G3's folds) with its XF. Kept in the kernel itself rather than a shared inline function so the base kernels
  * compile to the instructions they had: the same function, its argument the same by-value kernel argument. */
     using Q = Gg<T>;
+    constexpr int XK = XF & kXfKind;                /* the fold (gg_xf8) */
+    constexpr bool NT = (XF & kXfNt) != 0;          /* B8: the hinted weight reads */
     if (CH::on) r4d_chain_wait();
     extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
     __shared__ int s_nlive;
@@ -30,12 +32,12 @@
          * the table and the activations, not for the weights. */
         const r4d_u32x4 tv = gg_table_ld<T>();
         uint32_t xq[kGgPreX][4];
-        gg_stage_ld<XF>(A, mc, k1, xq);
+        gg_stage_ld<XK>(A, mc, k1, xq);
         {
             bool ok[RPW];
             const uint8_t* wr[RPW];
             gg_rowptr<T, RPW>(A, A.w, n0, ok, wr);
-            gg_ldgrp_all<T, RPW>(wr, lane, k1 / Q::QK * Q::UPB, pre);
+            gg_ldgrp_all<T, RPW, NT>(wr, lane, k1 / Q::QK * Q::UPB, pre);
         }
         have_pre = run && n0 < A.N;
         gg_table_st<T>(gg_smem, tv);
@@ -82,7 +84,7 @@
             const bool whole = mc <= A.XLM;            /* block-uniform */
             if (whole && (cur_e != e || cur_p != p0)) {
                 lds_barrier();
-                gg_stage<MOE, XF>(A, xs, p0, mc, 0, A.K, A.XR);
+                gg_stage<MOE, XK>(A, xs, p0, mc, 0, A.K, A.XR);
                 lds_barrier();
                 cur_e = e;
                 cur_p = p0;
@@ -104,10 +106,10 @@
                     for (int m = 0; m < kGgXM; ++m) acc[r][m] = 0.0f;
                 if (whole) {
                     if constexpr (PF != 0) {
-                        if (active) gg_row_pf<T, RPW, PF>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc, pre, have_pre);
+                        if (active) gg_row_pf<T, RPW, PF, NT>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc, pre, have_pre);
                         have_pre = false;
                     } else {
-                        if (active) gg_row<T, RPW>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc);
+                        if (active) gg_row<T, RPW, NT>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc);
                     }
                 } else {
                     /* The pass's rows do not fit whole: K in chunks, restaged a row group (every
@@ -117,20 +119,20 @@
                         if constexpr (PF != 0) {
                             if (!have_x) {                 /* have_x: this chunk was staged before the loop */
                                 lds_barrier();
-                                gg_stage<MOE, XF>(A, xs, p0, mc, k0, k1, XRC);
+                                gg_stage<MOE, XK>(A, xs, p0, mc, k0, k1, XRC);
                                 lds_barrier();
                             }
                             have_x = false;
                             if (active)
-                                gg_row_pf<T, RPW, PF>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
+                                gg_row_pf<T, RPW, PF, NT>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
                                                       n0, mc, lane, tab, acc, pre, have_pre);
                             have_pre = false;
                         } else {
                             lds_barrier();
-                            gg_stage<MOE, XF>(A, xs, p0, mc, k0, k1, XRC);
+                            gg_stage<MOE, XK>(A, xs, p0, mc, k0, k1, XRC);
                             lds_barrier();
                             if (active)
-                                gg_row<T, RPW>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
+                                gg_row<T, RPW, NT>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
                                                n0, mc, lane, tab, acc);
                         }
                     }
