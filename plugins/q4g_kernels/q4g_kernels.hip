@@ -979,6 +979,21 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
             for (int idx = tid; idx < mc * ng; idx += kGgThreads) {
                 const int m = idx / ng, g = idx - m * ng;
                 const uint16_t* xr = gg_xrow<true>(A, p0 + m);
+#ifdef Q4G_I8_SKIPQ
+                /* TIMING ONLY, never in a served build (plan 0n, T5): the gate_up staging as a copy of rows already
+                 * quantised elsewhere, 32 bytes a group from the activation row read as int8, one scale and no sum.
+                 * The output is wrong; tests/quant_cost.sh times it against the kernel as it is. */
+                if constexpr (kUp) {
+                    uint32_t q8[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+                    if (xr) __builtin_memcpy(q8, xr + g * 16, 32);
+                    uint32_t* dst = (uint32_t*)(xq + m * A.K + g * 32);
+#pragma unroll
+                    for (int c = 0; c < 8; ++c) dst[c] = q8[c];
+                    sx[m * ng + g] = 1.0f / 127.0f;
+                    sq[m * ng + g] = 0;
+                    continue;
+                }
+#endif
                 float v[32];
                 if (xr) {
                     if constexpr (kSilu) {
