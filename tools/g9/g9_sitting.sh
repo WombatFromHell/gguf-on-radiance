@@ -12,7 +12,8 @@
 #                          tok/s, ms a step and acceptance a prompt. Stops at the first hang, GPU error or mismatch
 #   g9_sitting.sh kbench   kernel benches only, no server: build once (or reuse it), then for every switch with a
 #                          kernel bench, checksums and timing off against on, ROUNDS rounds, M=1 and M=2. No reference
-#                          and no model hash needed. Writes OUT/kbench.md (saved us a row, beyond the bench's spread?)
+#                          and no model hash needed. Writes OUT/kbench.md (saved us a row, beyond the bench's spread?).
+#                          KBENCH_IDS="B14.r2 B14.r3" benches only those ids
 #   g9_sitting.sh regs     no GPU, no build, no server: registers, spills, LDS and waves a SIMD of every switch's off
 #                          and on kernel forms, read from the built library's code-object notes (BRANCH's build, and
 #                          REGS_OLD_HOME for comparison). Safe while another run holds the card. Writes OUT/regs.md
@@ -46,6 +47,7 @@ MODEL_SHA=${MODEL_SHA:-b3877a7d8ad90f2294556e9cb9fceb4e429a64a08216de8965a6cf8ce
 CONFIG=${CONFIG:-serve/coder-mtp.yaml}
 BASE_ENV=${BASE_ENV:--e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1}
 KBENCH_ENV=${KBENCH_ENV:--e Q4G_I8=1}
+KBENCH_IDS=${KBENCH_IDS:-}   # kbench: the switches.conf ids to bench (space list); empty = every switch with a kernel bench
 SWITCHES=${SWITCHES:-$G9_DIR/switches.conf}
 ROUNDS=${ROUNDS:-3}
 STAMP=${STAMP:-$(date +%Y%m%d-%H%M)}
@@ -901,6 +903,7 @@ kbench() {
     : > "$OUT/kbench.tsv"
     for i in "${!SW_ID[@]}"; do
         id=${SW_ID[$i]}; env=${SW_ENV[$i]}; spec=${SW_KERN[$i]}
+        [[ -z $KBENCH_IDS || " $KBENCH_IDS " == *" $id "* ]] || continue
         if is_todo "$env"; then printf '%s\t%s\t%s\t%s\n' "$id" "-" "$spec" "not written" >> "$OUT/kbench.tsv"; continue; fi
         if [[ $spec == none ]]; then printf '%s\t%s\t%s\t%s\n' "$id" "$env" "$spec" "no kernel bench" >> "$OUT/kbench.tsv"; continue; fi
         say "$id: $env ($spec)"

@@ -881,6 +881,11 @@ REGS_RULES = {
     "B6.early": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "1"))],
     "B6.next": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "2"))],
     "B6.both": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "3"))],
+    "B6.early.iq4": [("gg_gemv_kernel", {0: {"1", "5"}, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "1"))],
+    "B6.next.iq4": [("gg_gemv_kernel", {0: {"1", "5"}, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "2"))],
+    "B6.both.iq4": [("gg_gemv_kernel", {0: {"1", "5"}, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "3"))],
+    "B14.r2": [("gg_gemv_kernel", {0: {"5"}, 1: {"1"}, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(1, "2"))],
+    "B14.r3": [("gg_gemv_kernel", {0: {"5"}, 1: {"1"}, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(1, "3"))],
     "B5": [("gg_gemv_kernel", {2: {"false"}, 5: {"0"}}, "gg_gemv_x_kernel", _plus("1"))],
     "B3": [("gg_i8_kernel", {0: DOWN, 2: {"0"}}, "gg_i8_kernel", _set(2, "16")),
            ("gg_gemv_kernel", {2: {"true"}, 5: {"0"}}, "gg_gemv_x_kernel", _plus("2"))],
@@ -894,6 +899,8 @@ REGS_GUESS = {   # the planner's guesses, 13 Dec, for checking against the build
     "B6.early": "q4_K from 64 to 99 VGPRs", "B6.next": "q4_K from 64 to 99 VGPRs", "B6.both": "q4_K from 64 to 99 VGPRs",
     "B3": "20 to 25 more registers", "B5": "20 to 25 more registers",
     "B10": "a quarter of the waves a SIMD lost", "B1": "fills idle lanes (no register claim)",
+    "B6.early.iq4": "iq4_xs 88 to 71 VGPRs", "B6.next.iq4": "iq4_xs 88 to 69 VGPRs", "B6.both.iq4": "iq4_xs 88 to 81 VGPRs",
+    "B14.r2": "fills idle lanes like B1", "B14.r3": "fills idle lanes like B1",
 }
 VGPR_FILES = ((1536, 24, "192 KB"), (1024, 16, "128 KB"))   # wave32 VGPRs a lane and allocation granule (LLVM's gfx11/12)
 MAX_WAVES, LDS_WGP, SIMD_WGP = 16, 65536, 4

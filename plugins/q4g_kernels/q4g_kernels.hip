@@ -979,6 +979,21 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
             for (int idx = tid; idx < mc * ng; idx += kGgThreads) {
                 const int m = idx / ng, g = idx - m * ng;
                 const uint16_t* xr = gg_xrow<true>(A, p0 + m);
+#ifdef Q4G_I8_SKIPQ
+                /* TIMING ONLY, never in a served build (plan 0n, T5): the gate_up staging as a copy of rows already
+                 * quantised elsewhere, 32 bytes a group from the activation row read as int8, one scale and no sum.
+                 * The output is wrong; tests/quant_cost.sh times it against the kernel as it is. */
+                if constexpr (kUp) {
+                    uint32_t q8[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+                    if (xr) __builtin_memcpy(q8, xr + g * 16, 32);
+                    uint32_t* dst = (uint32_t*)(xq + m * A.K + g * 32);
+#pragma unroll
+                    for (int c = 0; c < 8; ++c) dst[c] = q8[c];
+                    sx[m * ng + g] = 1.0f / 127.0f;
+                    sq[m * ng + g] = 0;
+                    continue;
+                }
+#endif
                 float v[32];
                 if (xr) {
                     if constexpr (kSilu) {
@@ -1394,6 +1409,10 @@ int gg_launch_gemv_t(RadStream s, int rpw, bool moe, bool f32out, const GgGemvAr
 #undef GG_PF_X
         }
     }
+    /* B14 (Q4G_GV_ROWS=3): the plain dense iq4_nl rows, three a wave; 2 takes the RPW 2 kernel below. */
+    if constexpr (T == GG_IQ4_NL)
+        if (rpw == 3 && !moe && !f32out)
+            return R4D_EMIT(s, (gg_gemv_kernel<T, 3, false, uint16_t, CH>), dim3(grid), dim3(kGgThreads), lds, A);
     if (moe) {
         if (rpw == 2 && T != GG_F32)
             return R4D_EMIT(s, (gg_gemv_kernel<T, (T == GG_F32 ? 1 : 2), true, uint16_t, CH>), dim3(grid), dim3(kGgThreads), lds, A);
@@ -1573,6 +1592,21 @@ int gg_weight2(const RadTensor* w, const GgType* gt, long long N, long long K, i
 }  /* namespace */
 int q4g_gv_pf = (std::getenv("Q4G_GV_EARLY") && std::atoi(std::getenv("Q4G_GV_EARLY")) ? 1 : 0) |
                 (std::getenv("Q4G_GV_NEXT") && std::atoi(std::getenv("Q4G_GV_NEXT")) ? 2 : 0);
+/* B14 (Q4G_GV_ROWS, plan 0m item 4; off by default, read once at load): the dense iq4_nl decode rows (M = 1, 2) with 32
+ * units a row or fewer (K <= 1024; the shared expert's down, K = 640, is 20 units, so lanes 20-31 sit idle) take 2 or
+ * 3 rows a wave, as B1 (Q4G_I8_TRI) does for the expert down. Every row keeps lane = unit, its units in the same order
+ * through the same gg_unit, and the same r4d_wave_sum, so its outputs are the same bits; the M >= 3 rows already run 2
+ * rows a wave through the same code. Plain rows only: B4, B5, B13 and B8 (Q4G_NT_DENSE) keep one row a wave, and B6
+ * (Q4G_GV_EARLY / NEXT) does not apply to rows this takes. Any other value is 1, the kernel as it was. Exported so
+ * tests/gemv_bench can set it. */
+static int q4g_gv_rows_env() {
+    const char* e = std::getenv("Q4G_GV_ROWS");
+    const int r = e ? std::atoi(e) : 1;
+    if (r != 2 && r != 3) return 1;
+    std::fprintf(stderr, "q4g: Q4G_GV_ROWS=%d: dense iq4_nl decode rows at K <= 1024 take %d rows a wave\n", r, r);
+    return r;
+}
+int q4g_gv_rows = q4g_gv_rows_env();
 namespace {
 int q4g_gv_pf_for(int ty) {
     if (!q4g_gv_pf || !(ty == GG_Q4_K || ty == GG_IQ4_XS || ty == GG_IQ4_NL)) return 0;
@@ -1642,7 +1676,10 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
         A.M = (int)M; A.N = (int)N; A.K = (int)K;
         A.XM = (int)(M < kGgXM ? M : kGgXM);
         const long long xbuf = gg_xbuf(A.XM, K, &A.XLM, &A.XR, &A.KC);
-        const int rpw = (M >= 3 && ty != GG_F32 && (N + 15) / 16 >= 128) ? 2 : 1;
+        int rpw = (M >= 3 && ty != GG_F32 && (N + 15) / 16 >= 128) ? 2 : 1;
+        /* B14: Q4G_GV_ROWS rows a wave for the plain iq4_nl rows of 32 units or fewer (see q4g_gv_rows). */
+        if (rpw == 1 && q4g_gv_rows > 1 && ty == GG_IQ4_NL && xf == kXfNone && !logits && !q4g_nt_dense && K <= 1024)
+            rpw = q4g_gv_rows;
         const long long nrg = (N + 8 * rpw - 1) / (8 * rpw);
         A.rgpi = 1; A.ipe = (int)nrg;
         A.x_al = x_al;
