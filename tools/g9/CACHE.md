@@ -97,7 +97,7 @@ The benches from the kernel checks, run under `rocprofv3 --pmc` in the SDK image
 B=(podman run --rm --network none --name q4g-g9bench --memory 8g --device /dev/kfd --device /dev/dri
   --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host -e Q4G_I8=1 -v $R/$WT:/p -v $R/$O:/o $SDK)
 "${B[@]}" /opt/rocm/bin/rocprofv3 --list-avail > $O/t2-list.txt 2>&1; echo "list exit $?"
-grep -oE '\b(FETCH_SIZE|WRITE_SIZE|GL2C_[A-Z0-9_]+|TCC_[A-Z0-9_]+|TCP_[A-Z0-9_]+|MALL_[A-Z0-9_]+|GRBM_GUI_ACTIVE)\b' \
+grep -oE '\b(FETCH_SIZE|WRITE_SIZE|GL2C_[A-Z0-9_]+|TCC_[A-Z0-9_]+|TCP_[A-Z0-9_]+|MALL_[A-Z0-9_]+|SQ_INSTS_[A-Z0-9_]+|SQ_WAVES|SQ_BUSY_CYCLES|GRBM_GUI_ACTIVE)\b' \
   $O/t2-list.txt | sort -u | tee $O/t2-names.txt | head -80
 ```
 
@@ -106,7 +106,7 @@ T2b. Otherwise run the sets below. A name not in `t2-names.txt` is swapped for t
 `TCC_HIT_sum` for `GL2C_HIT`); say which.
 
 ```
-for s in "FETCH_SIZE" "WRITE_SIZE" "GL2C_HIT GL2C_MISS" "GRBM_GUI_ACTIVE"; do n=${s// /_}
+for s in "FETCH_SIZE" "WRITE_SIZE" "GL2C_HIT GL2C_MISS" "GRBM_GUI_ACTIVE" "SQ_INSTS_VALU SQ_INSTS_LDS" "SQ_INSTS_SALU SQ_WAVES"; do n=${s// /_}
   for c in "moe_bench_DQ4GI8 iq2_s 1280 2560 1 10 table" "moe_bench_DQ4GI8 iq2_s 1280 2560 2 10 table" \
            "moe_bench_DQ4GI8 iq4_nl 2560 640 2 10 table" "gemv_bench_DQ4GI8 q4_K 640 2560 2 env" \
            "gemv_bench_DQ4GI8 iq4_nl 2560 640 2 env"; do t=${c// /_}
@@ -128,7 +128,8 @@ If the summary stops with a missing column, send the CSV's first line instead.
 
 What it answers: the weights are about 10.5 MB for ten iq2_s experts, about 9.2 MB for ten iq4_nl downs and about
 0.9 MB for each dense matrix [e]. If FETCH_SIZE a launch is near those at M=2 as at M=1, the second token row comes
-from cache and the kernels only stream weights. Much more than that points to activation or staging traffic.
+from cache and the kernels only stream weights. Much more than that points to activation or staging traffic. The `SQ_INSTS_*` counts against `GRBM_GUI_ACTIVE` say whether a kernel is busy issuing unpack and multiply
+instructions rather than waiting on memory (plan B17).
 
 ### T2b. Counter access (Patrick's step, only if T2's list or a run is refused)
 
