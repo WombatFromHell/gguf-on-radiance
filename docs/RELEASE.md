@@ -51,7 +51,6 @@ git add benchmark/final && git commit -m "benchmark: final BetterBench run, defa
 
 ## 5. Before merging into main
 
-- The sitting tools in `tools/g9/` and `tools/g7/` were marked "drop before merge" on `g9-stack`. Decide
-  whether they stay in the release as tools or leave with the merge (they are documented in [TESTS.md](TESTS.md)).
+- The sitting tools in `tools/g9/` and `tools/g7/` stay in the release ([TESTS.md](TESTS.md)).
 - Code for dropped switches stays behind its switch, off by default, unless you choose to remove it.
 - The merge into main goes through a pull request.

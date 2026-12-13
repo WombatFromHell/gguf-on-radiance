@@ -1,5 +1,5 @@
 #!/bin/sh
-# quant_cost.sh: plan 0n test T5, the cost of the int8 expert kernels' activation quantise (drop before merge).
+# quant_cost.sh: plan 0n test T5, the cost of the int8 expert kernels' activation quantise.
 # The int8 gate_up kernels quantise the same one or two token rows again in every workgroup. This times the gate_up
 # benches as they are against a bench-only build (-DQ4G_I8_SKIPQ) whose staging is a plain copy of rows taken as
 # already quantised: the most a quantise-once kernel could save, less its own launch (about 0.7-0.9 us chained).

@@ -39,7 +39,12 @@ kernels. Several need references you supply: a Radiance v2.9.0 checkout (`RADIAN
 
 ## Sitting tools
 
-`tools/g9/` runs a full A/B sitting on the test host (reference, every switch alone and together, kernel
-benches, register counts), and `tools/g7/` re-encodes the MTP head's experts. Both were written for the
-speedup work recorded in [attempts/README.md](attempts/README.md); their run sheets are `tools/g9/RUN.md`
-and `tools/g7/README.md`.
+Part of the release, for anyone repeating the speedup work recorded in [attempts/README.md](attempts/README.md).
+
+| folder | does | run sheet |
+|---|---|---|
+| `tools/g9/` | a full A/B sitting on the test host: the reference, every switch alone and all together, kernel benches (`kbench`), register and occupancy counts (`regs`), cache and trace tests, the quantise-cost bench (`quant_cost.sh`) | `tools/g9/RUN.md`, `tools/g9/CACHE.md`, `tools/g9/NEXT.md` |
+| `tools/g7/` | re-encodes the MTP head's routed experts in a copy of the pack (the smaller-drafter test, B11) | `tools/g7/README.md` |
+
+Both need the card except `regs` and `tools/g7`'s conversion, which run on the CPU. `tools/g9/dryrun.sh` and
+`tools/g7/test/g7_test.py` check the scripts without a GPU.
