@@ -67,6 +67,7 @@
 #define RAD_BLOCK_MOE_Q_H
 
 #include "rad_linear.h"
+#include "q4g_fold_types.h"
 #include "rad_block_glm_router.h"
 #include "rad_device.h"
 
@@ -497,6 +498,16 @@ struct MoeQ {
     /* split_shared: `sh_gate_up` holds the gate alone, `sh_up` the up. */
     LinearQ    sh_up{};
     rad_op     op_sh_act = 0;
+    /* B4 (plan item; Q4G_FOLD_SHACT=1, read at build, off by default): at up to `sh_fold_rows` rows the split
+     * shared arm's act_mul and its down projection are one launch, the q4g_kernels plugin's q4g_gemm_nt_ggml_act,
+     * which computes act_mul's bf16 product (libr4d's formula) in the down GEMM's staging: the same bits. */
+    rad_op     op_sh_fold = 0;
+    int64_t    sh_fold_rows = 0;
+    /* B13 (plan item; Q4G_FOLD_SHGU=1, read at build, off by default): at up to `sh_gu_rows` rows the split shared
+     * arm's gate and up projections are one launch, the q4g_kernels plugin's q4g_gemm_nt_ggml_pair, whose two halves
+     * are each the gemm_nt_ggml decode kernel over its own weight: the same bits in the same order. */
+    rad_op     op_sh_gu = 0;
+    int64_t    sh_gu_rows = 0;
     rad_op op_router = 0, op_topk = 0, op_scatter = 0;
     /* `op_scatter` is moe_scatter_inv and `op_gather` moe_gather_inv: the sort writes `w.inv` and
      * the gather reads it (Wire::inv). */
@@ -524,6 +535,11 @@ struct MoeQ {
      * no quantiser for it. Set before declare. */
     bool   hr_in = false;
     rad_op op_gu = 0, op_dn = 0, op_gather = 0;
+    /* B3 (plan item; Q4G_FOLD_SILU=1, read at build, off by default): GGUF-block experts at up to `dn_silu_rows`
+     * rows run the routed silu_mul in the down GEMM's staging, the q4g_kernels plugin's q4g_moe_gemm_ggml_silu,
+     * which reads `egu` ([gate | up], sorted rows) and computes silu_mul's bf16 product (libr4d's formula). */
+    rad_op  op_dn_silu = 0;
+    int64_t dn_silu_rows = 0;
     /* The routed arm's activations are int8: rotated codes with an f32 scale per (row, group),
      * which the grouped GEMMs meet with the iu8 WMMA (the `a8i8` and `i8a8h` dtypes). The
      * architecture asks for it by feeding `Wire::eff` int8 (ActQ::q8_fed with q8_rot); int8
@@ -1756,6 +1772,31 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
         op_dn = rw(b, grouped(1, g.n_embd, c.n_ff_exp, "sorted", w_dn.data()),
                    {w.eff.x, w.sorted, w.eoff}, {w.edn});
         if (!op_gu || !op_dn) return RAD_E_INVAL;
+        {
+            const char* const fe = std::getenv("Q4G_FOLD_SILU");
+            const bool fold = fe && std::atoi(fe) == 1;
+            if (fold && gu == 2 && !std::strcmp(gact, "silu") && c.swiglu_limit <= 0 && c.swiglu_step == 0 &&
+                c.swiglu_alpha == 0 && c.situ_gate_cap <= 0 && c.situ_up_cap <= 0 && g.world == 1 &&
+                act_bf16() && rad_op_declared(b, "q4g_moe_gemm_ggml_silu")) {
+                const char* const ty = ggml_ty[1];
+                const bool served = q4g_fold_type_ok(ty);
+                if (served) {
+                    const int64_t m_hi = c.rows < 16 ? c.rows : 16;
+                    const rad_op o = RAD_OP_OPT(
+                        b, "q4g_moe_gemm_ggml_silu",
+                        RAD_PARAMS(RAD_RANGE("M", 1, m_hi), RAD_INT("N", g.n_embd), RAD_INT("K", c.n_ff_exp),
+                                   RAD_INT("n_expert", ne), RAD_INT("top_k", c.top_k), RAD_STR("a_order", "sorted"),
+                                   RAD_STR("type", ty), RAD_STR("dtype", "bf16")),
+                        w_dn.data(), (int)ne);
+                    if (o && rad_op_resolved(b, o)) {
+                        op_dn_silu = rw(b, o, {w.egu, w.sorted, w.eoff}, {w.edn});
+                        dn_silu_rows = m_hi;
+                    }
+                }
+                fprintf(stderr, "radiance: layer %d: Q4G_FOLD_SILU: routed down %s %s\n", l, ty ? ty : "?",
+                        op_dn_silu ? "computes silu_mul in its staging (one launch)" : "keeps silu_mul");
+            }
+        }
     } else {
     /* ---- the runs: each cohort's experts, in its own window of the routing counts, and within it
      * by class (entry j / ncls of class j % ncls). Declared cohort by cohort, class by class, so a
@@ -2281,6 +2322,63 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                                      { shared_down },
                                      w.sff, w.sout, c.rows, {},
                                      c.shared_lo, c.shared_hi));
+        {
+            const char* const fe = std::getenv("Q4G_FOLD_SHACT");
+            const bool fold = fe && std::atoi(fe) == 1;
+            if (fold && c.split_shared && op_sh_act && !sh_down.plain_bf16_view && !sh_down.viewed && sh_down.w &&
+                g.world == 1 && c.shared_lo == 0 && c.shared_hi == 0 &&
+                rad_op_declared(b, "q4g_gemm_nt_ggml_act")) {
+                RadEncoding ed{};
+                const char* const ty =
+                    weight_enc(b, nm.f("blk.%d.ffn_down_shexp.weight", l), &ed) ? ggml_type_of(ed) : nullptr;
+                const bool served = q4g_fold_type_ok(ty);
+                if (served) {
+                    const int64_t m_hi = c.rows < 16 ? c.rows : 16;
+                    const rad_op o = RAD_OP_OPT(
+                        b, "q4g_gemm_nt_ggml_act",
+                        RAD_PARAMS(RAD_RANGE("M", 1, m_hi), RAD_INT("N", g.n_embd), RAD_INT("K", c.n_ff_shared),
+                                   RAD_STR("type", ty), RAD_STR("dtype", g.dtype), RAD_STR("act", "silu")),
+                        RAD_WEIGHTS(sh_down.w));
+                    if (o && rad_op_resolved(b, o)) {
+                        op_sh_fold = rw(b, o, {w.sgu, w.sup}, {w.sout});
+                        sh_fold_rows = m_hi;
+                    }
+                }
+                fprintf(stderr, "radiance: layer %d: Q4G_FOLD_SHACT: shared down %s %s\n", l, ty ? ty : "?",
+                        op_sh_fold ? "computes act_mul in its staging (one launch)" : "keeps act_mul");
+            }
+        }
+        {
+            /* B13: the gate and up as one launch, where both are plain decode GEMMs over the bf16 normed input (no
+             * int8 pair, IQR, LoRA view or split) of one plugin-served type. */
+            const char* const fe = std::getenv("Q4G_FOLD_SHGU");
+            const bool fold = fe && std::atoi(fe) == 1;
+            auto plain = [](const LinearQ& q) { return q.w && !q.plain_bf16_view && !q.viewed && !q.iqr && !q.op_q &&
+                                                       !q.i8_rot; };
+            if (fold && c.split_shared && plain(sh_gate_up) && plain(sh_up) && !op_sh_gated && g.world == 1 &&
+                c.shared_lo == 0 && c.shared_hi == 0 && rad_op_declared(b, "q4g_gemm_nt_ggml_pair")) {
+                RadEncoding eg{}, eu{};
+                const char* const tg =
+                    weight_enc(b, nm.f("blk.%d.ffn_swiglu_gate_shexp.weight", l), &eg) ? ggml_type_of(eg) : nullptr;
+                const char* const tu =
+                    weight_enc(b, nm.f("blk.%d.ffn_up_shexp.weight", l), &eu) ? ggml_type_of(eu) : nullptr;
+                const bool served = q4g_fold_type_ok(tg);
+                if (served && tu && !std::strcmp(tg, tu)) {
+                    const int64_t m_hi = c.rows < 16 ? c.rows : 16;
+                    const rad_op o = RAD_OP_OPT(
+                        b, "q4g_gemm_nt_ggml_pair",
+                        RAD_PARAMS(RAD_RANGE("M", 1, m_hi), RAD_INT("N", c.n_ff_shared), RAD_INT("K", g.n_embd),
+                                   RAD_STR("type", tg), RAD_STR("dtype", g.dtype)),
+                        RAD_WEIGHTS(sh_gate_up.w, sh_up.w));
+                    if (o && rad_op_resolved(b, o)) {
+                        op_sh_gu = rw(b, o, {w.h.x}, {w.sgu, w.sup});
+                        sh_gu_rows = m_hi;
+                    }
+                }
+                fprintf(stderr, "radiance: layer %d: Q4G_FOLD_SHGU: shared gate %s, up %s %s\n", l, tg ? tg : "?",
+                        tu ? tu : "?", op_sh_gu ? "run as one launch" : "keep two launches");
+            }
+        }
         /* The shared gate, replicated like the router so every rank computes the same gate. One
          * output column: the skinny GEMM kernel clamps its N tile rather than masking, so N = 1 is
          * legal. An ungated arm (shared_ungated) fills the gate with 1 instead. */
@@ -2512,7 +2610,12 @@ inline void MoeQ::shared_up(RadCtx* c_, int64_t T, int64_t r0, int64_t rows,
                     RAD_W(sh_gate_up.ws), brow_slice(w.sff.cq(), r0, rows, c.n_ff_shared),
                     brow_slice(w.sff.cs(), r0, rows, c.n_ff_shared / RAD_SCALE_GROUP),
                     gq_sh.want_x ? brow_slice(w.sff.x, r0, rows, c.n_ff_shared) : RAD_NONE);
-    else
+    else if (op_sh_gu && rows <= sh_gu_rows) {
+        /* B13: the gate and the up, one launch. */
+        RAD_ISSUE_N(c_, op_sh_gu, rows, brow_slice(w.h.x, r0, rows, g.n_embd), RAD_W(sh_gate_up.w), RAD_W(sh_up.w),
+                    brow_slice(w.sgu, r0, rows, c.n_ff_shared), brow_slice(w.sup, r0, rows, c.n_ff_shared));
+        return;
+    } else
         sh_gate_up.step(c_, w.h, w.sgu, T, r0, rows);
     if (c.split_shared) sh_up.step(c_, w.h, w.sup, T, r0, rows);
 }
@@ -2695,8 +2798,22 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
         shared_up(c_, T, r0, rows,
                   (rfused && router_fused_gate) || (sfused && sigmoid_scatter_gate));
     if (beside && beside->fn && r0 == 0 && !sh_router) beside->fn(c_, beside->arg);
-    gq_exp.step(c_, w.egu, rows * k, 0, rows * k);
-    if (shared && c.split_shared)
+    /* B3: the folded down GEMM reads `egu` itself, so silu_mul is not issued. Not while the calibration tap
+     * runs: it reads `eff`. */
+    const bool dn_silu = op_dn_silu && rows <= dn_silu_rows && act_bf16() && !(op_gram_gu && !calib_done);
+    if (!dn_silu) gq_exp.step(c_, w.egu, rows * k, 0, rows * k);
+    /* B4: the folded launch stands where the down projection would (below) and reads gate and up there. */
+    const bool sh_fold = shared && op_sh_fold && rows <= sh_fold_rows;
+    auto sh_down_step = [&]() {
+        if (sh_fold)
+            RAD_ISSUE_N(c_, op_sh_fold, rows, brow_slice(w.sgu, r0, rows, c.n_ff_shared), RAD_W(sh_down.w),
+                        brow_slice(w.sup, r0, rows, c.n_ff_shared), brow_slice(w.sout, r0, rows, g.n_embd));
+        else
+            sh_down.step(c_, w.sff, w.sout, T, r0, rows);
+    };
+    if (sh_fold) {
+        /* act_mul is in the down projection's launch */
+    } else if (shared && c.split_shared)
         RAD_ISSUE_N(c_, op_sh_act, rows, brow_slice(w.sgu, r0, rows, c.n_ff_shared),
                     brow_slice(w.sup, r0, rows, c.n_ff_shared),
                     brow_slice(w.sff.x, r0, rows, c.n_ff_shared));
@@ -2714,8 +2831,11 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
      * excluded from sharing (declare), so the order is free. Qwen3.8-Flash-Next at tp 2 with
      * coupling, chain 1 / 2 / 3 (two / three / four rows): -0.28% / -0.21% / -0.25% a step. */
     const bool sh_dn_first = shared && T >= sh_down_first_lo && T <= sh_down_first_hi;
-    if (sh_dn_first) sh_down.step(c_, w.sff, w.sout, T, r0, rows);
-    if (act_bf16())
+    if (sh_dn_first) sh_down_step();
+    if (dn_silu)
+        RAD_ISSUE_N(c_, op_dn_silu, rows, brows(w.egu, rows * k), RAD_WTAB(w_dn[0], ne),
+                    brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k));
+    else if (act_bf16())
         RAD_ISSUE_N(c_, op_dn, rows, brows(w.eff.x, rows * k), RAD_WTAB(w_dn[0], ne),
                     brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k));
     else
@@ -2742,7 +2862,7 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
         RAD_ISSUE_N(c_, op_pdn, rows, brows(pff.x, rows * k), RAD_WTAB(w_pdn[0], np),
                     brows(w.sorted, rows * k), poff, brows(w.edn, rows * k));
     }
-    if (shared && !sh_dn_first) sh_down.step(c_, w.sff, w.sout, T, r0, rows);
+    if (shared && !sh_dn_first) sh_down_step();
     /* The calibration tap reads the GEMMs' operands and writes nothing they touch, so it does not
      * change the model's output. */
     if (op_gram_gu && !calib_done) {

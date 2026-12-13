@@ -1,0 +1,74 @@
+From 55e162cae0bf37998b4e00ca2c60cf63c800a18a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 23:58:22 +0000
+Subject: [PATCH] skeleton: --mtp-as-is copies the donor's norm gains unchanged
+
+For re-encoding the served container's own head in place: its gains were
+already patched +1, so adding one again would change weights that
+rad-convert --in-place must leave as they are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/drafter.py  | 10 +++++++---
+ tools/skeleton.py |  7 ++++++-
+ 2 files changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/tools/drafter.py b/tools/drafter.py
+index 3064448..7d1ac09 100644
+--- a/tools/drafter.py
++++ b/tools/drafter.py
+@@ -74,8 +74,12 @@ def add_one(data):
+     return struct.pack(f"<{n}H", *(((b + 0x7FFF + ((b >> 16) & 1)) >> 16) & 0xFFFF for b in bits))
+ 
+ 
+-def tensors(listing, donor):
+-    """Yields (name, dtype, shape, nbytes, data or None for a hole), as skeleton.tensors_from."""
++def tensors(listing, donor, as_is=False):
++    """Yields (name, dtype, shape, nbytes, data or None for a hole), as skeleton.tensors_from.
++
++    as_is: the donor's norm gains are copied unchanged, for a donor that already stores the gain
++    (the served Coder container, whose head's gains were patched +1 by hand): re-encoding that
++    container's head in place must leave its plain weights as they are."""
+     with open(donor, "rb") as f:
+         for name, (enc, shape, offset, rule) in entries(listing).items():
+             parts = sources(name, shape)
+@@ -92,7 +96,7 @@ def tensors(listing, donor):
+                     data = f.read(size)
+                     if len(data) != size or not any(data):
+                         raise ValueError(f"{name}: the donor's bytes are not there")
+-                    if "norm" in name:
++                    if "norm" in name and not as_is:
+                         data = add_one(data)
+                 yield source, "BF16", dims, size, data
+ 
+diff --git a/tools/skeleton.py b/tools/skeleton.py
+index 11b3e7d..37c7efe 100644
+--- a/tools/skeleton.py
++++ b/tools/skeleton.py
+@@ -255,9 +255,14 @@ def main():
+                          "names, shapes and metadata (rad-convert --plan-only)")
+     ap.add_argument("--mtp-list", help="`rad-info -v` of a container with the MTP draft head")
+     ap.add_argument("--mtp-donor", help="that container, for the head's plain tensors")
++    ap.add_argument("--mtp-as-is", action="store_true",
++                    help="copy the donor's norm gains unchanged (the donor already stores the gain, "
++                         "as the served Coder container does), instead of adding one")
+     args = ap.parse_args()
+     if bool(args.mtp_list) != bool(args.mtp_donor):
+         ap.error("--mtp-list and --mtp-donor go together")
++    if args.mtp_as_is and not args.mtp_list:
++        ap.error("--mtp-as-is needs --mtp-list and --mtp-donor")
+ 
+     g = gguflib.GGUF(args.gguf)
+     os.makedirs(args.out, exist_ok=True)
+@@ -278,7 +283,7 @@ def main():
+         parts = itertools.chain(parts, vision.tensors(mm))
+         vision.write(mm, args.out)
+     if args.mtp_list:
+-        parts = itertools.chain(parts, drafter.tensors(args.mtp_list, args.mtp_donor))
++        parts = itertools.chain(parts, drafter.tensors(args.mtp_list, args.mtp_donor, args.mtp_as_is))
+     n, stubs = write_safetensors(os.path.join(args.out, "model.safetensors"), parts)
+     if g.get("tokenizer.ggml.model"):
+         tokenizer.write(g, args.out)
+-- 
+2.43.0
+

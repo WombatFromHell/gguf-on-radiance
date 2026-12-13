@@ -181,6 +181,26 @@ template <> struct Wq<GG_IQ2_S> : WqBase {
     }
 };
 
+/* IQ2_S in two-block super-blocks (q4g_sb2.h, Q4G_IQ2S_SB2=1). Slab s is units 4 (s & 3) .. + 3 of super-block
+ * s >> 2, which are sub-blocks 4 (s & 1) .. + 3 of block s >> 1: the words Wq<GG_IQ2_S>::load reads, bit for bit
+ * (r[9] the four qh bytes, r[10] the four scale bytes, gathered from the unit's interleaved qh|sc halves), so every
+ * other part is Wq<GG_IQ2_S>'s. */
+template <> struct Wq<GG_IQ2_S2> : Wq<GG_IQ2_S> {
+    __device__ static __forceinline__ void load(const uint8_t* row, int s, int, uint32_t* r) {
+        const uint8_t* b = row + (long long)(s >> 2) * 164;
+        const int w0 = 4 * (s & 3);
+        r[0] = gg_u16(b + 160 + 2 * ((s >> 1) & 1));
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            r[1 + 2 * i] = gg_d32(b + 4 * (w0 + i));
+            r[2 + 2 * i] = gg_d32(b + 64 + 4 * (w0 + i));
+        }
+        const uint32_t p0 = gg_d32(b + 128 + 2 * w0), p1 = gg_d32(b + 132 + 2 * w0);   /* q0 s0 q1 s1 | q2 s2 q3 s3 */
+        r[9] = __builtin_amdgcn_perm(p1, p0, 0x06040200u);
+        r[10] = __builtin_amdgcn_perm(p1, p0, 0x07050301u);
+    }
+};
+
 /* IQ4_NL. Slab s is blocks 4s .. 4s + 3 (d, qs[16]; value j the low nibble of qs[j], value j + 16
  * the high one). K step J is the low (J & 1 = 0) or high nibbles of qs[8h .. 8h + 7] of block J >> 1.
  * The sixteen levels as bf16 byte pools in registers: no table. */
@@ -865,6 +885,7 @@ int q4g_launch_wm(RadStream s, int ty, bool moe, bool f32out, const GgTiledArgs&
     if (grid.y > 65535u) return R4D_NO(RAD_E_SHAPE);
     switch (ty) {
     case GG_IQ2_S: return gg_launch_wm_t<GG_IQ2_S>(s, moe, f32out, A, grid);
+    case GG_IQ2_S2: return gg_launch_wm_t<GG_IQ2_S2>(s, moe, f32out, A, grid);
     case GG_IQ4_NL: return gg_launch_wm_t<GG_IQ4_NL>(s, moe, f32out, A, grid);
     case GG_IQ3_S: return gg_launch_wm_t<GG_IQ3_S>(s, moe, f32out, A, grid);
     case GG_Q2_0: return gg_launch_wm_t<GG_Q2_0>(s, moe, f32out, A, grid);

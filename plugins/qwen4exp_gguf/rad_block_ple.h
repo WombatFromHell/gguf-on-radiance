@@ -56,6 +56,8 @@
 #include <arch/rad_arch.h>
 #include <arch/rad_linear.h>
 
+#include "q4g_ngram_warm.h"
+
 namespace rad {
 namespace arch {
 
@@ -117,6 +119,12 @@ struct PleLayer {
     LinearQ  key{}, value{};
     ActQ     a_embd{}, a_fed{};
 
+    /* Q4G_NGRAM (q4g_ngram_warm.h), read at declare: kLock keeps the table's pages resident,
+     * kAhead declares the draft passes' hint for the planes form too. 0 is today's build. The
+     * planes' byte sizes, from their declared dtype and shape, for the lock. */
+    unsigned ngram_forms = 0;
+    int64_t  lock_bytes[3] = { 0, 0, 0 };   /* table codes, scale, codebook */
+
     rad_kvgroup kv_tok = 0, kv_conv = 0;
     rad_buf b_ids = 0, b_emb = 0, b_embd = 0, b_k = 0, b_v = 0, b_gv = 0, b_gvn = 0, b_out = 0;
     rad_op  op_ids = 0, op_gather = 0, op_embd = 0;
@@ -158,6 +166,12 @@ struct PleLayer {
 inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const Config& cfg,
                              int layer, const Wire& wire, const Src& src) {
     g = geom; c = cfg; w = wire;
+    {
+        std::string bad;
+        ngram_forms = q4g::ngram::parse_forms(std::getenv("Q4G_NGRAM"), &bad);
+        if (!bad.empty())
+            rad_note(b, "Q4G_NGRAM: '%s' is not a form (lock, ahead, both): ignored", bad.c_str());
+    }
 
     if (c.hc <= 1 || c.heads <= 0 || c.ngram < 2 || c.eos < 0 || c.rows <= 0 ||
         c.shards <= 0 || c.conv_width <= 1 || c.dilation <= 0 || c.embed_dim <= 0) {
@@ -231,6 +245,7 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
     if (table_bf16) {
         w_table = decl_w(b, tn, RAD_BF16, {c.rows, HD}, RAD_ACCESS_VOCAB, RAD_SHARD_NONE,
                          grp_model());
+        lock_bytes[0] = rad_dtype_bytes(RAD_BF16, c.rows * HD);
     } else if (tsc && tsc->block[0] == 1 && tsc->block[1] > 0) {
         const RadEncPlane* cp = rad_enc_plane(&te, "codes");
         const RadEncPlane* bp = rad_enc_plane(&te, "table");
@@ -249,15 +264,20 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
                             RAD_ACCESS_VOCAB, RAD_SHARD_NONE, grp_model());
         w_scale = decl_view(b, nm.f("blk.%d.ple_ngram.scale", layer), tn, "scale", tsc->dtype,
                             {c.rows, HD / G}, RAD_ACCESS_VOCAB, RAD_SHARD_NONE, grp_model());
+        /* A row starts on a byte (rad_encoding.h), so a plane is rows times its row's bytes. */
+        lock_bytes[0] = c.rows * rad_dtype_bytes(cp->dtype, HD);
+        lock_bytes[1] = c.rows * rad_dtype_bytes(tsc->dtype, HD / G);
         if (bp) {
             w_book = decl_view(b, nm.f("blk.%d.ple_ngram.table", layer), tn, "table", bp->dtype,
                                {bp->extent[0], bp->extent[1]}, RAD_ACCESS_PER_TOKEN,
                                RAD_SHARD_NONE, grp_model());
             if (!w_book) return RAD_E_INVAL;
+            lock_bytes[2] = bp->extent[0] * rad_dtype_bytes(bp->dtype, bp->extent[1]);
         }
     } else {
         w_table = decl_view(b, tn, nullptr, "codes", RAD_F8E4M3, {c.rows, HD},
                             RAD_ACCESS_VOCAB, RAD_SHARD_NONE, grp_model());
+        lock_bytes[0] = rad_dtype_bytes(RAD_F8E4M3, c.rows * HD);
         w_scale = decl_view(b, nm.f("blk.%d.ple_ngram.scale", layer), tn, "scale", RAD_BF16, {1},
                             RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp_model());
     }
@@ -417,7 +437,13 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
      * only. All three ops or none: without a drafter, or where no library hashes the hint,
      * nothing is declared and the verify step reads every row itself, as before. The planes form
      * is held in RAM, which has no reads to warm, so it declares none either. */
-    if (g.max_spec > 0 && table_group == 0 && rad_op_declared(b, "ngram_hint")) {
+    /* Q4G_NGRAM=ahead: the planes form too. Its rows are not in RAM here but in the container's
+     * mapping (`ngram-placement: disk`, the mapped tier), so the hint's fetch, Radiance's own
+     * embed_lookup_planes over the same table into the unread `b_hint_emb`, faults the next
+     * verify's rows for the token the last verify chose into the page cache while the card
+     * drafts. Without the switch the planes form declares none, as before. */
+    const bool hint_planes = table_group > 0 && (ngram_forms & q4g::ngram::kAhead);
+    if (g.max_spec > 0 && (table_group == 0 || hint_planes) && rad_op_declared(b, "ngram_hint")) {
         const int64_t ctx = c.ngram - 1;
         b_tail = decl_b(b, nm.f("ple_hint_tail"), RAD_I32, {g.max_seqs, 2 * ctx}, RAD_BUF_PERSIST);
         RadBufDecl hi{};
@@ -441,15 +467,33 @@ inline int PleLayer::declare(RadBuilder* b, Names& nm, const Geom& geom, const C
                                   RAD_INT("hist", hist)),
                        RAD_WEIGHTS(w_mult, w_vsz, w_off)),
                    {b_tail}, {b_tail, b_hint_ids});
-        const rad_weight wt[2] = { w_table, w_scale };
-        op_hint_gather = rw(b, RAD_OP(b, "embed_lookup_q",
-                               RAD_PARAMS(RAD_RANGE("M", 1, g.max_seqs * c.heads),
-                                          RAD_INT("n_embd", HD), RAD_INT("n_vocab", c.rows),
-                                          RAD_STR("dtype", g.dtype)),
-                               wt, table_bf16 ? 1 : 2),
-                           {b_hint_ids}, {b_hint_emb});
+        if (table_group > 0) {
+            /* The same op, params and weights as the step's own planes gather (op_gather). */
+            const rad_weight wt[3] = { w_table, w_scale, w_book };
+            op_hint_gather = rw(b, RAD_OP(b, "embed_lookup_planes",
+                                   RAD_PARAMS(RAD_RANGE("M", 1, g.max_seqs * c.heads),
+                                              RAD_INT("n_embd", HD), RAD_INT("n_vocab", c.rows),
+                                              RAD_INT("group", table_group),
+                                              RAD_STR("dtype", g.dtype)),
+                                   wt, w_book ? 3 : 2),
+                               {b_hint_ids}, {b_hint_emb});
+        } else {
+            const rad_weight wt[2] = { w_table, w_scale };
+            op_hint_gather = rw(b, RAD_OP(b, "embed_lookup_q",
+                                   RAD_PARAMS(RAD_RANGE("M", 1, g.max_seqs * c.heads),
+                                              RAD_INT("n_embd", HD), RAD_INT("n_vocab", c.rows),
+                                              RAD_STR("dtype", g.dtype)),
+                                   wt, table_bf16 ? 1 : 2),
+                               {b_hint_ids}, {b_hint_emb});
+        }
         if (!op_hint_hist || !op_hint_round || !op_hint_gather)
             op_hint_hist = op_hint_round = op_hint_gather = 0;
+        if (hint_planes)
+            rad_note(b, "Q4G_NGRAM=ahead: the draft passes fetch the next verify's n-gram rows%s",
+                     op_hint_gather ? "" : " -- not declared (no library resolves the hint ops)");
+    } else if (hint_planes) {
+        rad_note(b, "Q4G_NGRAM=ahead: no hint is declared (%s)",
+                 g.max_spec <= 0 ? "no drafter at this declare" : "no library declares ngram_hint");
     }
 
     op_embd = cast_op(b, g.max_tok, c.embed_dim, g.dtype, g.dtype, b_emb, b_embd);
@@ -531,6 +575,24 @@ inline void PleLayer::ids(RadCtx* c_, const RadBatch* batch) const {
     const int64_t T = batch->n_tok;
     const int64_t S = batch->n_seq;
 
+    /* Q4G_NGRAM=lock: on the first trunk step, the planes' addresses (the mapped tier's pointer
+     * into the container, fixed for the engine's life) go to the lock thread. Only addresses are
+     * read here; nothing is issued, so the step is the same step. */
+    if (ngram_forms & q4g::ngram::kLock) {
+        static thread_local const void* seen = nullptr;
+        if (seen != this) {
+            seen = this;
+            const q4g::ngram::Range rs[3] = {
+                { (uintptr_t)rad_weight_ptr(c_, w_table), (size_t)lock_bytes[0], "codes" },
+                { w_scale ? (uintptr_t)rad_weight_ptr(c_, w_scale) : 0, (size_t)lock_bytes[1],
+                  "scale" },
+                { w_book ? (uintptr_t)rad_weight_ptr(c_, w_book) : 0, (size_t)lock_bytes[2],
+                  "codebook" },
+            };
+            q4g::ngram::start_lock(rs, 3);
+        }
+    }
+
     const RadKVGroupBatch* tk = kv_batch(batch, kv_tok);
     const int32_t* tk_idx = tk ? tk->state_index : nullptr;
 
@@ -602,9 +664,14 @@ inline void PleLayer::hint_ids(RadCtx* c_, const RadBatch* batch) const {
 inline void PleLayer::hint_fetch(RadCtx* c_, const RadBatch* batch) const {
     if (!hints(batch)) return;
     const int64_t S = batch->n_seq;
-    RAD_ISSUE_N(c_, op_hint_gather, S * c.heads,
-                brows(b_hint_ids, S), RAD_W(w_table), table_bf16 ? RAD_NONE : RAD_W(w_scale),
-                brows(b_hint_emb, S), RAD_NONE);
+    if (table_group > 0)   /* operands as the step's planes gather issues them */
+        RAD_ISSUE_N(c_, op_hint_gather, S * c.heads,
+                    brows(b_hint_ids, S), RAD_W(w_table), RAD_W(w_scale),
+                    w_book ? RAD_W(w_book) : RAD_NONE, brows(b_hint_emb, S));
+    else
+        RAD_ISSUE_N(c_, op_hint_gather, S * c.heads,
+                    brows(b_hint_ids, S), RAD_W(w_table), table_bf16 ? RAD_NONE : RAD_W(w_scale),
+                    brows(b_hint_emb, S), RAD_NONE);
 }
 
 inline void PleLayer::step(RadCtx* c_, const RadBatch* batch) const {

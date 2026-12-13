@@ -1,0 +1,65 @@
+--- a/plugins/qwen4exp_gguf/qwen4exp_gguf.cpp
++++ b/plugins/qwen4exp_gguf/qwen4exp_gguf.cpp
+@@ -313,11 +313,19 @@
+      * (SGLang's Qwen 4 capture in _prepare_attn_stage, sglang PR #55182; RadixArk's
+      * Qwen4-35B-A3B-Dflash2 was trained on it). `pool_rows` at k = 1 copies those rows into the
+      * tap's column slice of `dflash_src` before the block overwrites `a_x.x`. The mean of the four
+-     * sub-streams after layer i accepted 45 % at the first draft position against 56 % here. */
++     * sub-streams after layer i accepted 45 % at the first draft position against 56 % here.
++     *
++     * RADIANCE_DF2_TAP=mean taps the mean of the four sub-streams of `b_h` after layer i instead
++     * (`pool_rows` at k = hc), at the same issue point, where `b_h` holds layer i's completed
++     * output. That is what incoai/Qwen3.8-Flash-Next-DFlash2 was trained on: its own capture
++     * patch (patches/qwen38-dflash2-capture.patch) appends
++     * hidden_states.unflatten(-1, (hc_count, hidden_size)).mean(dim=-2) for the completed layers
++     * [5,15,25,35,45], and llama.cpp's DFlash2 graph feeds the same stream mean (hc_stream_mean). */
+     enum { MAX_TAPS = 8 };
+     int      n_taps = 0;
+     int      tap_layer[MAX_TAPS] = {};
+     bool     has_tail_tap = false;
++    bool     tap_mean = false;            /* RADIANCE_DF2_TAP=mean: read b_h, not a_x.x */
+     rad_buf  b_dfsrc = 0;                 /* [max_tok, n_taps * n_embd] */
+     rad_op   op_tap = 0;
+ };
+@@ -1224,13 +1232,23 @@
+                     if (m.tap_layer[t] + 1 == (int)g.n_layer) m.has_tail_tap = true;
+                 m.b_dfsrc = decl_b(b, nm.f("dflash_src"), g.act_dtype,
+                                    {T, (int64_t)m.n_taps * g.n_embd});
++                {
++                    const char* tv = std::getenv("RADIANCE_DF2_TAP");
++                    m.tap_mean = tv && std::strcmp(tv, "mean") == 0;
++                }
++                /* k = 1 copies the normed block input; k = hc averages the wide stream's
++                 * sub-streams down to n_embd (Model::op_tap). */
+                 m.op_tap = rw(b, RAD_OP(b, "pool_rows",
+                                   RAD_PARAMS(RAD_RANGE("M", 1, T),
+-                                             RAD_INT("n", g.n_embd), RAD_INT("k", 1),
++                                             RAD_INT("n", g.n_embd),
++                                             RAD_INT("k", m.tap_mean ? m.hccfg.hc : 1),
+                                              RAD_STR("dtype", g.dtype)),
+                                   RAD_NOWEIGHTS),
+-                              {m.a_x.x}, {m.b_dfsrc});
++                              {m.tap_mean ? m.b_h : m.a_x.x}, {m.b_dfsrc});
+                 if (!m.op_tap) return RAD_E_INVAL;
++                rad_note(b, "DFlash2 taps: %s", m.tap_mean
++                                ? "sub-stream mean of the completed layer (RADIANCE_DF2_TAP=mean)"
++                                : "normed block input after the HC read");
+             }
+         }
+     }
+@@ -2123,11 +2141,13 @@
+ }
+ 
+ /* The DFlash2 taps of target layer `li`: called once layer li + 1's HC read has left its normed
+- * block input in `a_x.x`, it copies those rows into the tap's column slice (Model::op_tap). */
++ * block input in `a_x.x`, it copies those rows into the tap's column slice (Model::op_tap). With
++ * Model::tap_mean it averages `b_h` instead, which by then holds layer li's completed output (the
++ * read has applied, or folded in, layer li's last write). */
+ static void issue_taps(RadCtx* c, const Model& m, int64_t li, int64_t T) {
+     for (int t = 0; t < m.n_taps; ++t) {
+         if (m.tap_layer[t] != (int)li) continue;
+-        RAD_ISSUE_N(c, m.op_tap, T, brows(m.a_x.x, T),
++        RAD_ISSUE_N(c, m.op_tap, T, brows(m.tap_mean ? m.b_h : m.a_x.x, T),
+                     bcol(m.b_dfsrc, (int64_t)t * m.g.n_embd, m.g.n_embd, T));
+     }
+ }

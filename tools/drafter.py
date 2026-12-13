@@ -74,8 +74,12 @@ def add_one(data):
     return struct.pack(f"<{n}H", *(((b + 0x7FFF + ((b >> 16) & 1)) >> 16) & 0xFFFF for b in bits))
 
 
-def tensors(listing, donor):
-    """Yields (name, dtype, shape, nbytes, data or None for a hole), as skeleton.tensors_from."""
+def tensors(listing, donor, as_is=False):
+    """Yields (name, dtype, shape, nbytes, data or None for a hole), as skeleton.tensors_from.
+
+    as_is: the donor's norm gains are copied unchanged, for a donor that already stores the gain
+    (the served Coder container, whose head's gains were patched +1 by hand): re-encoding that
+    container's head in place must leave its plain weights as they are."""
     with open(donor, "rb") as f:
         for name, (enc, shape, offset, rule) in entries(listing).items():
             parts = sources(name, shape)
@@ -92,7 +96,7 @@ def tensors(listing, donor):
                     data = f.read(size)
                     if len(data) != size or not any(data):
                         raise ValueError(f"{name}: the donor's bytes are not there")
-                    if "norm" in name:
+                    if "norm" in name and not as_is:
                         data = add_one(data)
                 yield source, "BF16", dims, size, data
 

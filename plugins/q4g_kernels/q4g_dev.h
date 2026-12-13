@@ -372,7 +372,8 @@ __constant__ __attribute__((aligned(16))) uint32_t kQgIq3xxsGrid[256] = {
 /* ================================================================== loads and conversions */
 
 /* The block types and the float logical form. Every block is read as dwords at 2-byte alignment. */
-enum : int { GG_Q4_K = 0, GG_IQ4_XS, GG_IQ2_S, GG_IQ3_S, GG_Q2_0, GG_IQ4_NL, GG_IQ3_XXS, GG_F32, GG_NTYPES };
+/* GG_IQ2_S2: iq2_s experts in q4g_sb2.h's two-block super-blocks (Q4G_IQ2S_SB2=1); the same values as GG_IQ2_S. */
+enum : int { GG_Q4_K = 0, GG_IQ4_XS, GG_IQ2_S, GG_IQ3_S, GG_Q2_0, GG_IQ4_NL, GG_IQ3_XXS, GG_F32, GG_IQ2_S2, GG_NTYPES };
 
 typedef __attribute__((address_space(1))) const uint32_t* gg_gu32;
 typedef __attribute__((address_space(1))) const r4d_u32x4* gg_gu128;
@@ -384,11 +385,25 @@ typedef gg_u32x2 __attribute__((aligned(2))) gg_u64a2_t;
 typedef __attribute__((address_space(1))) const gg_u32a2_t* gg_gu32a2;
 typedef __attribute__((address_space(1))) const gg_u64a2_t* gg_gu64a2;
 
-__device__ __forceinline__ uint32_t gg_u16(const uint8_t* p) { return ldg_u16((const uint16_t*)p); }
-__device__ __forceinline__ uint32_t gg_d32a2(const uint8_t* p) {
-    return gg_u16(p) | (gg_u16(p + 2) << 16);
+/* NT (B8, Q4G_NT_DENSE / Q4G_NT_MOE, off by default): the weight reads carry the non-temporal hint (gfx12
+ * th:TH_LOAD_NT), the same bytes into the same registers. NT false is each helper as it was. gg_d32a2's hinted form
+ * is one 2-byte-aligned dword load, which is what the compiler makes of the two halves anyway; two hinted halves
+ * would be merged into one load without the hint. */
+template <bool NT = false>
+__device__ __forceinline__ uint32_t gg_u16(const uint8_t* p) {
+    if constexpr (NT) return __builtin_nontemporal_load((r4d_gu16)(const void*)p);
+    else return ldg_u16((const uint16_t*)p);
 }
-__device__ __forceinline__ uint32_t gg_d32(const uint8_t* p) { return *(gg_gu32)(const void*)p; }
+template <bool NT = false>
+__device__ __forceinline__ uint32_t gg_d32a2(const uint8_t* p) {
+    if constexpr (NT) return __builtin_nontemporal_load((gg_gu32a2)(const void*)p);
+    else return gg_u16(p) | (gg_u16(p + 2) << 16);
+}
+template <bool NT = false>
+__device__ __forceinline__ uint32_t gg_d32(const uint8_t* p) {
+    if constexpr (NT) return __builtin_nontemporal_load((gg_gu32)(const void*)p);
+    else return *(gg_gu32)(const void*)p;
+}
 __device__ __forceinline__ uint32_t gg_byte(uint32_t w, int i) { return (w >> (8 * i)) & 0xffu; }
 __device__ __forceinline__ int gg_sbyte(uint32_t w, int i) { return (int)(int8_t)(w >> (8 * i)); }
 
