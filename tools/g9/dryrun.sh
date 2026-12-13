@@ -53,14 +53,14 @@ json.dump({"code":"c","tool":"t"+("Y" if "Q4G_BAD=1" in env else "")},open(sys.a
 EOF
 cat > tests/moe_bench.sh <<'EOF'
 #!/bin/sh
-mkdir -p build; printf '#!/bin/sh\n[ "$Q4G_KFAIL" = 1 ] && exit 2\nck=abc; [ "$Q4G_KBAD" = 1 ] && ck=def\nus=40; [ -n "$Q4G_FAST" ] && us=35\nif [ "$Q4G_KNOISE" = 1 ]; then f=$(dirname "$0")/.kn; n=$(cat "$f" 2>/dev/null || echo 0); echo $((n+1)) > "$f"; [ $((n %% 2)) = 0 ] && us=36 || us=43; fi\necho "checksum $ck"; echo "median $us us"\n' > build/moe_bench_DQ4G_I8
-chmod +x build/moe_bench_DQ4G_I8
+mkdir -p build; printf '#!/bin/sh\n[ "$Q4G_KFAIL" = 1 ] && exit 2\n[ "$Q4G_KGPU" = 1 ] && echo "hipErrorIllegalAddress (fake)"\n[ "$Q4G_KHANG" = 1 ] && sleep 20\nck=abc; [ "$Q4G_KBAD" = 1 ] && ck=def\nus=40; [ -n "$Q4G_FAST" ] && us=35\nif [ "$Q4G_KNOISE" = 1 ]; then f=$(dirname "$0")/.kn; n=$(cat "$f" 2>/dev/null || echo 0); echo $((n+1)) > "$f"; [ $((n %% 2)) = 0 ] && us=36 || us=43; fi\necho "checksum $ck"; echo "median $us us"\n' > build/moe_bench_DQ4GI8
+chmod +x build/moe_bench_DQ4GI8
 EOF
 printf '#!/bin/sh\nmkdir -p build/serve-i8-5/radiance_home\n' > tests/build_variants.sh
 cat > tests/gemv_bench.sh <<'EOF'
 #!/bin/sh
-mkdir -p build; printf '#!/bin/sh\nck=0123abcd; [ "$Q4G_GV_KBAD" = 1 ] && ck=feed0000\nus=20; [ -n "$Q4G_GV_EARLY" ] && us=18\necho "checksum $ck PF=${Q4G_GV_EARLY:-0}"; echo "$1 N=$2 K=$3 M=$4 PF=0  median $us us  min 1  max 2"\n' > build/gemv_bench_DQ4G_I8
-chmod +x build/gemv_bench_DQ4G_I8
+mkdir -p build; printf '#!/bin/sh\nck=0123abcd; [ "$Q4G_GV_KBAD" = 1 ] && ck=feed0000\nus=20; [ -n "$Q4G_GV_EARLY" ] && us=18\necho "checksum $ck PF=${Q4G_GV_EARLY:-0}"; echo "$1 N=$2 K=$3 M=$4 PF=0  median $us us  min 1  max 2"\n' > build/gemv_bench_DQ4GI8
+chmod +x build/gemv_bench_DQ4GI8
 EOF
 chmod +x tools/serve.sh tests/*.sh; printf 'build/\n' > .gitignore
 git init -q; git add -A; git -c user.email=d@d -c user.name=d commit -qm base; git tag base0
@@ -157,5 +157,25 @@ grep -c 'STOP' build/g9/run-yolobad/sitting.log | grep -qx 1 && grep -q 'yolo | 
 echo "== yolo needs the reference"; { REF_DIR=build/ref/none YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=yolonoref bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep 'record it first' || { echo "FAIL: yolo without a reference"; exit 1; }
 echo "== yolo refuses an old reference"; { REF_DIR=build/ref/old YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=yoloold bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep 'record it again with ref' || { echo "FAIL: yolo with an old reference"; exit 1; }
 echo "== yolo hang stops"; { SWEEP_TIMEOUT=5 YOLO_IDS="B2-1" SWITCHES=$W/hang.conf STAMP=yolohang bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep -E 'STOP.*(hang|timed out)' || { echo "FAIL: yolo hang"; exit 1; }
+C=$(git rev-parse g-stack); C=${C:0:12}
+echo "== kbench on a reused build whose benches are missing (llama's 6d6a9b2 build: home there, dense bench not)"
+rm -f build/g9/src-$C/build/moe_bench_DQ4GI8 build/g9/src-$C/build/gemv_bench_DQ4GI8 build/g9/src-$C/build/.kn
+REF_DIR=build/ref/none SWITCHES=$W/sw.conf STAMP=kb bash "$G9/g9_sitting.sh" kbench > "$W/kb.out" 2>&1 || { tail -20 "$W/kb.out"; exit 1; }
+sed -n '/^| Switch/,/^$/p' build/g9/run-kb/kbench.md
+L=build/g9/run-kb/sitting.log; K=build/g9/run-kb/kbench.md
+grep -q "build: reusing build/g9/home-$C" $L && ! grep -q 'build: tests/build_variants.sh' $L && grep -q 'build: moe bench' $L && grep -q 'build: dense bench' $L \
+  && ! grep -qi 'sha256' $L && ! ls build/g9/run-kb/*/serve-r*.log build/g9/run-kb/all-off build/g9/run-kb/h0-ref >/dev/null 2>&1 || { echo "FAIL: kbench build reuse, or it served or hashed"; exit 1; }
+grep -q '^| B2-1 | -e Q4G_FAST=2 | same | faster | +30.00 of 240.0 | 0.00 | 6/0/0 |' $K && grep -q '^| B6.early | .* | same | faster | ' $K \
+  && grep -q '^| B1 | .* | DIFFERS | ' $K && grep -q '^| B6.next | .* | DIFFERS | ' $K && grep -q '^| B4 | .* | same | no change | ' $K \
+  && grep -q '^| B8 | .* | bench failed | ' $K && grep -q '^| B5 | - | not written | ' $K && grep -q '^| B7.place | .* | no kernel bench | ' $K \
+  && grep -q '^| B10 | .* | same | ' $K && grep -q '^## B2-1' $K && grep -q 'left resident: nothing' $K || { echo "FAIL: kbench rows"; exit 1; }
+echo "== kbench again: everything reused"; STAMP=kb2 SWITCHES=$W/sw.conf bash "$G9/g9_sitting.sh" kbench > "$W/kb2.out" 2>&1 || { tail -20 "$W/kb2.out"; exit 1; }
+grep -q 'build: reusing build/g9/src-.*/build/gemv_bench_DQ4GI8' build/g9/run-kb2/sitting.log || { echo "FAIL: kbench rebuilt the benches"; exit 1; }
+printf 'B2-1 | -e Q4G_KGPU=1 | moe:iq2_s | G1 | | x\n' > "$W/kgpu.conf"; printf 'B2-1 | -e Q4G_KHANG=1 | moe:iq2_s | G1 | | x\n' > "$W/khang.conf"
+echo "== kbench GPU error stops"; { SWITCHES=$W/kgpu.conf STAMP=kbgpu bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep -E 'STOP: B2-1: GPU error in the kernel bench' || { echo "FAIL: kbench GPU error"; exit 1; }
+grep -q '^| B2-1 | .*STOPPED during this bench' build/g9/run-kbgpu/kbench.md && grep -q '^stopped: B2-1: GPU error' build/g9/run-kbgpu/summary.txt && ! ls build/g9/run-kbgpu/results.md >/dev/null 2>&1 || { echo "FAIL: kbench stop row"; exit 1; }
+echo "== kbench hang stops"; { KBENCH_TIMEOUT=3 SWITCHES=$W/khang.conf STAMP=kbhang bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep -E 'STOP: .*timed out \(hang\)' || { echo "FAIL: kbench hang"; exit 1; }
+echo "== kbench needs BRANCH"; { BRANCH='' bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep 'set BRANCH' || { echo "FAIL: kbench without BRANCH"; exit 1; }
+echo "== report re-renders kbench.md"; bash "$G9/g9_sitting.sh" report build/g9/run-kb | grep -q '^# G9 kernel benches only' || { echo "FAIL: report kbench"; exit 1; }
 "$W/bin/podman" ps | grep -q . && { echo "FAIL: something left resident"; exit 1; }
 echo "dry run ok; nothing left resident"

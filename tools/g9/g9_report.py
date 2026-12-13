@@ -22,6 +22,7 @@
                                               checksum differs or a row is missing a checksum
   g9_report.py gbs BENCH.txt TYPE             lowest GB/s for TYPE's gate_up at M=1 (10 experts), off or on
   g9_report.py table OUTDIR                   writes OUTDIR/results.md from OUTDIR/rows.tsv
+  g9_report.py kbench OUTDIR                  writes OUTDIR/kbench.md from OUTDIR/kbench.tsv and kernel/*.txt (bench-only mode)
 
 tok/s comes from the sweep JSON (prompts.NAME.decode_tps, the format coder-expert-i8/cmp_d1.py reads). Otherwise
 it falls back, in order, to:
@@ -537,10 +538,53 @@ def cmd_table(args):
     print("\n".join(lines))
 
 
+def cmd_kbench(args):
+    """kbench OUTDIR: the kernel-bench-only sitting. One line a switch from OUTDIR/kbench.tsv (id, env, spec, result)
+    and OUTDIR/kernel/ID.txt: checksums off against on, and the time a bench row saves against the bench's own
+    run-to-run spread (the larger of the off and on rounds' ranges). Writes OUTDIR/kbench.md."""
+    out = args[0]
+    tsv = os.path.join(out, "kbench.tsv")
+    rows = [ln.rstrip("\n").split("\t") for ln in open(tsv)] if os.path.exists(tsv) else []
+    seen = {r[0] for r in rows}
+    kdir = os.path.join(out, "kernel")
+    for f in sorted(os.listdir(kdir)) if os.path.isdir(kdir) else []:   # a bench the sitting stopped in
+        if f.endswith(".txt") and f[:-4] not in seen:
+            rows.append([f[:-4], "", "", "STOPPED during this bench"])
+    hdr = ["Switch", "Env", "Checksums", "Proven", "us saved of off (all rows)", "Largest row spread us", "Rows faster/slower/same", "Bench"]
+    lines = [f"# G9 kernel benches only ({os.path.basename(os.path.abspath(out))})", "",
+             "No server. Each switch's kernel against the off form, the same build, off then on each round. Proven faster: "
+             "some bench row drops beyond the bench's own run-to-run spread (the larger of the off and on rounds' ranges) "
+             "and no row rises beyond it. This is the kernel half of the keep rule; the served half (ms a step not slower "
+             "than all-off) still needs a served run.", "",
+             "| " + " | ".join(hdr) + " |", "|" + "---|" * len(hdr)]
+    detail = []
+    for r in rows:
+        sid, env, spec, res = (r + [""] * 4)[:4]
+        kf = os.path.join(kdir, sid + ".txt")
+        k = kernel_proof(kf) if res not in ("not written", "no kernel bench") else {"verdict": "none"}
+        ck = {"same": "same", "DIFFERS": "DIFFERS", "FAILED": "bench failed"}.get(res, res)
+        if k.get("rows"):
+            n = {v: sum(x["proven"] == v for x in k["rows"]) for v in ("faster", "slower", "no change")}
+            cells = [sid, env, ck, k["verdict"] if res == "same" else f"{k['verdict']} (checksum {ck})",
+                     f"{k['saved_us']:+.2f} of {k['off_us']:.1f}", fmt(k.get("spread_us"), 2),
+                     f"{n['faster']}/{n['slower']}/{n['no change']}", spec]
+            detail += ["", f"## {sid}", "", "| row | off us | on us | saved | spread | |", "|---|---|---|---|---|---|"]
+            detail += [f"| {x['row']} | {x['off_us']:.2f} | {x['on_us']:.2f} | {x['saved_us']:+.2f} | {x['spread_us']:.2f} | {x['proven']} |" for x in k["rows"]]
+        else:
+            cells = [sid, env, ck, "", "", "", "", spec]
+        lines.append("| " + " | ".join(c.replace("|", "/") for c in cells) + " |")
+    lines += detail
+    extra = os.path.join(out, "summary.txt")
+    if os.path.exists(extra):
+        lines += ["", "```", open(extra).read().rstrip(), "```"]
+    open(os.path.join(out, "kbench.md"), "w").write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
 if __name__ == "__main__":
     cmds = {"cmp": cmd_cmp, "toks": cmd_toks, "speedgate": cmd_speedgate, "faster": cmd_faster,
             "kernel": cmd_kernel, "gbs": cmd_gbs, "table": cmd_table, "same": cmd_same, "selfbench": cmd_selfbench, "fasterany": cmd_fasterany,
-            "spread": cmd_spread, "selfsweep": cmd_selfsweep, "keep": cmd_keep, "better": cmd_better}
+            "spread": cmd_spread, "selfsweep": cmd_selfsweep, "keep": cmd_keep, "better": cmd_better, "kbench": cmd_kbench}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__); sys.exit(64)
     cmds[sys.argv[1]](sys.argv[2:])

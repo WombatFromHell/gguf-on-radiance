@@ -10,9 +10,12 @@
 #   g9_sitting.sh yolo     check, build once, then one served run with every switch in YOLO_IDS on together,
 #                          against the recorded reference (it must exist, recorded the same way). Byte compare,
 #                          tok/s, ms a step and acceptance a prompt. Stops at the first hang, GPU error or mismatch
-#   g9_sitting.sh report OUTDIR   re-render OUTDIR/results.md (after fixing TOKS_RE, say)
+#   g9_sitting.sh kbench   kernel benches only, no server: build once (or reuse it), then for every switch with a
+#                          kernel bench, checksums and timing off against on, ROUNDS rounds, M=1 and M=2. No reference
+#                          and no model hash needed. Writes OUT/kbench.md (saved us a row, beyond the bench's spread?)
+#   g9_sitting.sh report OUTDIR   re-render OUTDIR/results.md (after fixing TOKS_RE, say), or OUTDIR/kbench.md
 #
-# Run from the gguf-on-radiance repo root. Required for run and yolo: BRANCH (check reads it if set; ref ignores it).
+# Run from the gguf-on-radiance repo root. Required for run, yolo and kbench: BRANCH (check reads it if set; ref ignores it).
 #   BRANCH=<commit or branch with the G-patches, from b4fdbf7>
 #   REF_HOME defaults to build/ab-i8/radiance_home (b4fdbf7, clean); never build/serve-i8-5 (fused MoE work)
 # Everything else has a default; see the block below. Nothing here edits serve/, pushes, merges or deletes.
@@ -64,9 +67,10 @@ METHOD="nonce=$NONCE warmup=$WARMUP prime=$PRIME"   # written to the reference's
 BUILD_CMD=${BUILD_CMD:-tests/build_variants.sh i8}
 BUILT_HOME=${BUILT_HOME:-build/serve-i8-5/radiance_home}   # where BUILD_CMD leaves the plugin home, in the worktree
 MOE_BUILD=${MOE_BUILD:-tests/moe_bench.sh -DQ4G_I8}    # as coder-expert-i8/expert_ab.sh builds it
-MOE_BIN=${MOE_BIN:-build/moe_bench_DQ4G_I8}
-DENSE_BUILD=${DENSE_BUILD:-tests/gemv_bench.sh}               # G2 README: builds build/gemv_bench_DQ4G_I8 in the worktree
-DENSE_BENCH=${DENSE_BENCH:-"/p/build/gemv_bench_DQ4G_I8 {type} {n} {k} {m} env"}   # env: the Q4G_GV_* setting given, one checksum line
+MOE_BIN=${MOE_BIN:-build/moe_bench_DQ4GI8}       # moe_bench.sh keeps letters, digits and = of the -D flags
+DENSE_BUILD=${DENSE_BUILD:-tests/gemv_bench.sh}               # builds build/gemv_bench_DQ4GI8 in the worktree (underscores dropped)
+DENSE_BENCH=${DENSE_BENCH:-"/p/build/gemv_bench_DQ4GI8 {type} {n} {k} {m} env"}   # env: the Q4G_GV_* setting given, one checksum line
+DENSE_BIN=${DENSE_BIN:-build/gemv_bench_DQ4GI8}  # what DENSE_BUILD leaves in the worktree; built when missing, even on a reused build
 SDK_IMAGE=${SDK_IMAGE:-localhost/radiance-sdk:2.9.0}
 SERVE_NAME=${SERVE_NAME:-q4g-serve}
 BENCH_NAME=${BENCH_NAME:-q4g-g9bench}
@@ -105,7 +109,7 @@ ts() { date +%H:%M:%S; }
 say() { echo "[$(ts)] $*" | tee -a "$LOG"; }
 die() {
     say "STOP: $*"; STOPPED="$*"
-    if [[ -n ${CUR_LABEL:-} && -n ${OUT_ABS:-} ]]; then
+    if [[ -n ${CUR_LABEL:-} && -n ${OUT_ABS:-} && $MODE != kbench ]]; then
         local l=$CUR_LABEL; CUR_LABEL=""; row "$l" stop "-" "-" "-" "STOPPED" "$*"
     fi
     exit 3
@@ -138,7 +142,7 @@ cleanup() {
     done
     if [[ -n ${MON_PID:-} ]]; then kill "$MON_PID" 2>/dev/null || true; fi
     if [[ -n ${SERVE_PID:-} ]] && kill -0 "$SERVE_PID" 2>/dev/null; then kill -TERM -- "-$SERVE_PID" 2>/dev/null || true; fi
-    if [[ $MODE == run || $MODE == ref || $MODE == yolo ]] && [[ -d ${OUT_ABS:-/nonexistent} ]]; then
+    if [[ $MODE == run || $MODE == ref || $MODE == yolo || $MODE == kbench ]] && [[ -d ${OUT_ABS:-/nonexistent} ]]; then
         if [[ $SKIP_SHA != 1 && ${SHA_START_OK:-0} == 1 ]]; then
             say "model sha256 at the end (no GPU work runs during it)"
             local s; s=$(model_sha)
@@ -148,8 +152,8 @@ cleanup() {
         [[ -n $STOPPED ]] && echo "stopped: $STOPPED" >> "$OUT_ABS/summary.txt"
         if running "$SERVE_NAME" || running "$BENCH_NAME"; then echo "left resident: yes, check podman ps" >> "$OUT_ABS/summary.txt"
         else echo "left resident: nothing (no $SERVE_NAME or $BENCH_NAME container)" >> "$OUT_ABS/summary.txt"; fi
-        $REPORT table "$OUT_ABS" > /dev/null || true
-        say "results: $OUT/results.md"
+        if [[ $MODE == kbench ]]; then $REPORT kbench "$OUT_ABS" > /dev/null || true; say "results: $OUT/kbench.md"
+        else $REPORT table "$OUT_ABS" > /dev/null || true; say "results: $OUT/results.md"; fi
     fi
     exit "$rc"
 }
@@ -226,7 +230,7 @@ preflight() {  # $1 = check|ref|run
     cd "$REPO"
     [[ -d .git || -f .git ]] || { echo "not a git repo root: $REPO"; exit 64; }
     [[ $1 == ref ]] && BRANCH=""
-    [[ -n $BRANCH || ( $1 != run && $1 != yolo ) ]] || { echo "set BRANCH (the branch or commit with the G-patches)"; bad=1; }
+    [[ -n $BRANCH || ( $1 != run && $1 != yolo && $1 != kbench ) ]] || { echo "set BRANCH (the branch or commit with the G-patches)"; bad=1; }
     [[ -n $REF_HOME ]] || { echo "set REF_HOME (Q4G_HOME of the reference build, build/ab-i8/radiance_home)"; bad=1; }
     if [[ $REF_HOME == *serve-i8-5* && ${ALLOW_SERVE_I8_5:-0} != 1 ]]; then
         echo "REF_HOME is build/serve-i8-5, which holds the unmerged fused MoE work (not b4fdbf7); use build/ab-i8"; bad=1
@@ -259,7 +263,7 @@ preflight() {  # $1 = check|ref|run
     command -v podman > /dev/null || { echo "podman not found"; bad=1; }
     command -v curl > /dev/null || { echo "curl not found"; bad=1; }
     if ! podman image exists "$SDK_IMAGE" 2>/dev/null; then
-        if [[ $1 == run || $1 == yolo ]]; then echo "image missing: $SDK_IMAGE"; bad=1; else echo "note: image missing: $SDK_IMAGE (run needs it for the kernel checks)"; fi
+        if [[ $1 == run || $1 == yolo || $1 == kbench ]]; then echo "image missing: $SDK_IMAGE"; bad=1; else echo "note: image missing: $SDK_IMAGE (run needs it for the kernel checks)"; fi
     fi
     # shellcheck disable=SC2001
     local busy; busy=$(podman ps --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -iE 'q4g|radiance' || true)
@@ -311,26 +315,38 @@ preflight() {  # $1 = check|ref|run
 
 # ---- build once ----------------------------------------------------------------------------------
 build_once() {
-    if [[ -d $NEW_HOME && -x $WT/$MOE_BIN ]]; then say "build: reusing $NEW_HOME and $WT/$MOE_BIN"; return; fi
-    if [[ ! -e $WT ]]; then
-        say "build: worktree $WT at ${COMMIT:0:12}"
-        git worktree add --detach "$WT" "$COMMIT" >> "$LOG" 2>&1 || die "git worktree add failed"
-        if [[ -f $WT/.gitmodules ]]; then git -C "$WT" submodule update --init --recursive >> "$LOG" 2>&1 || die "submodule update failed"; fi
+    if [[ -d $NEW_HOME && -e $WT ]]; then
+        say "build: reusing $NEW_HOME"
+    else
+        if [[ ! -e $WT ]]; then
+            say "build: worktree $WT at ${COMMIT:0:12}"
+            git worktree add --detach "$WT" "$COMMIT" >> "$LOG" 2>&1 || die "git worktree add failed"
+            if [[ -f $WT/.gitmodules ]]; then git -C "$WT" submodule update --init --recursive >> "$LOG" 2>&1 || die "submodule update failed"; fi
+        fi
+        [[ $(git -C "$WT" rev-parse HEAD) == "$COMMIT" ]] || die "$WT is not at ${COMMIT:0:12}; move it aside or set WT"
+        if [[ ! -d $NEW_HOME ]]; then
+            say "build: $BUILD_CMD (in $WT)"
+            (cd "$WT" && timeout -k 60 "$BUILD_TIMEOUT" bash -c "$BUILD_CMD") > "$OUT/build.log" 2>&1 || die "build failed or timed out, see $OUT/build.log"
+            [[ -d $WT/$BUILT_HOME ]] || die "build left no $WT/$BUILT_HOME"
+            mkdir -p "$(dirname "$NEW_HOME")"
+            cp -aL "$WT/$BUILT_HOME" "$NEW_HOME"
+            say "build: plugin home copied to $NEW_HOME"
+        fi
     fi
     [[ $(git -C "$WT" rev-parse HEAD) == "$COMMIT" ]] || die "$WT is not at ${COMMIT:0:12}; move it aside or set WT"
-    if [[ ! -d $NEW_HOME ]]; then
-        say "build: $BUILD_CMD (in $WT)"
-        (cd "$WT" && timeout -k 60 "$BUILD_TIMEOUT" bash -c "$BUILD_CMD") > "$OUT/build.log" 2>&1 || die "build failed or timed out, see $OUT/build.log"
-        [[ -d $WT/$BUILT_HOME ]] || die "build left no $WT/$BUILT_HOME"
-        mkdir -p "$(dirname "$NEW_HOME")"
-        cp -aL "$WT/$BUILT_HOME" "$NEW_HOME"
-        say "build: plugin home copied to $NEW_HOME"
+    # The benches are built in the worktree when missing, also when the plugin home is reused (a reused build may
+    # predate the bench names this script looks for).
+    if [[ -x $WT/$MOE_BIN ]]; then say "build: reusing $WT/$MOE_BIN"; else
+        say "build: moe bench ($MOE_BUILD)"
+        (cd "$WT" && timeout -k 30 "$BUILD_TIMEOUT" bash -c "$MOE_BUILD") > "$OUT/moe_build.log" 2>&1 || die "moe bench build failed, see $OUT/moe_build.log"
+        [[ -x $WT/$MOE_BIN ]] || die "no $WT/$MOE_BIN after the moe bench build (see $OUT/moe_build.log; ls $WT/build)"
     fi
-    say "build: moe bench ($MOE_BUILD)"
-    (cd "$WT" && timeout -k 30 "$BUILD_TIMEOUT" bash -c "$MOE_BUILD") > "$OUT/moe_build.log" 2>&1 || die "moe bench build failed, see $OUT/moe_build.log"
-    [[ -x $WT/$MOE_BIN ]] || die "no $WT/$MOE_BIN after the moe bench build"
     if ! is_todo "$DENSE_BUILD"; then
-        (cd "$WT" && timeout -k 30 "$BUILD_TIMEOUT" bash -c "$DENSE_BUILD") > "$OUT/dense_build.log" 2>&1 || die "dense bench build failed"
+        if [[ -x $WT/$DENSE_BIN ]]; then say "build: reusing $WT/$DENSE_BIN"; else
+            say "build: dense bench ($DENSE_BUILD)"
+            (cd "$WT" && timeout -k 30 "$BUILD_TIMEOUT" bash -c "$DENSE_BUILD") > "$OUT/dense_build.log" 2>&1 || die "dense bench build failed, see $OUT/dense_build.log"
+            [[ -x $WT/$DENSE_BIN ]] || die "no $WT/$DENSE_BIN after the dense bench build (see $OUT/dense_build.log; ls $WT/build)"
+        fi
     fi
 }
 
@@ -837,6 +853,27 @@ yolo() {
     say "yolo done: output matches the reference byte for byte; see $OUT/results.md"
 }
 
+# kbench: the kernel benches alone, on the built (or reused) worktree; nothing is served, no reference is read.
+kbench() {
+    local i id env spec
+    say "step 1: build ${COMMIT:0:12} once (reused if present)"
+    build_once
+    say "step 2: kernel benches, off then on, $ROUNDS rounds, no server"
+    : > "$OUT/kbench.tsv"
+    for i in "${!SW_ID[@]}"; do
+        id=${SW_ID[$i]}; env=${SW_ENV[$i]}; spec=${SW_KERN[$i]}
+        if is_todo "$env"; then printf '%s\t%s\t%s\t%s\n' "$id" "-" "$spec" "not written" >> "$OUT/kbench.tsv"; continue; fi
+        if [[ $spec == none ]]; then printf '%s\t%s\t%s\t%s\n' "$id" "$env" "$spec" "no kernel bench" >> "$OUT/kbench.tsv"; continue; fi
+        say "$id: $env ($spec)"
+        kernel_check "$id" "$env" "$spec"
+        printf '%s\t%s\t%s\t%s\n' "$id" "$env" "$spec" "$KRES" >> "$OUT/kbench.tsv"
+        [[ $KRES == DIFFERS && $STOP_ON_MISMATCH == 1 ]] && die "$id: kernel checksum differs (STOP_ON_MISMATCH=1)"
+        $REPORT kbench "$OUT" > /dev/null 2>&1 || true
+    done
+    $REPORT kbench "$OUT" >> "$LOG" 2>&1 || true
+    say "kbench done: see $OUT/kbench.md"
+}
+
 plan_out() {
     echo "The sitting, in order (host-runs.md S), from $REPO:"
     echo " 0. model sha256 (also again at the end, even after a stop)"
@@ -857,9 +894,10 @@ plan_out() {
 # ---- main ----------------------------------------------------------------------------------------
 MODE=${1:-}
 case $MODE in
-    check|plan|run|ref|yolo) ;;
-    report) [[ -n ${2:-} ]] || { echo "usage: $0 report OUTDIR"; exit 64; }; $REPORT table "$2"; exit ;;
-    *) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 64 ;;
+    check|plan|run|ref|yolo|kbench) ;;
+    report) [[ -n ${2:-} ]] || { echo "usage: $0 report OUTDIR"; exit 64; }
+            if [[ -e $2/kbench.tsv ]]; then $REPORT kbench "$2"; else $REPORT table "$2"; fi; exit ;;
+    *) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 64 ;;
 esac
 read_switches
 cd "$REPO"
@@ -891,6 +929,10 @@ if [[ $MODE == ref ]]; then
     fi
     say "reference done"
     exit 0
+fi
+if [[ $MODE == kbench ]]; then
+    say "G9 kernel benches only: branch ${COMMIT:0:12}, output in $OUT"
+    kbench; exit 0
 fi
 if [[ $MODE == yolo ]]; then
     say "G9 yolo: branch ${COMMIT:0:12}, every switch on at once, output in $OUT"

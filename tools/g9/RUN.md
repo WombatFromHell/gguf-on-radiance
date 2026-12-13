@@ -107,6 +107,30 @@ acceptance a prompt. **If the output differs, it says so and stops**: the sittin
 It stops at the first hang, GPU error or mismatch, with no retry, and leaves nothing running. It needs the
 reference recorded the new way (section 2) and refuses an old one.
 
+## 2c. Kernel benches only (kbench; about 30 min of GPU, no server)
+
+Checksums and timing for each switch's kernel against its off form, on the build that is already there, with no
+served run, no reference and no model hash:
+
+```
+BRANCH=6d6a9b2 bash tools/g9/g9_sitting.sh kbench
+```
+
+Keep `BRANCH` at the commit that was built (6d6a9b2 here): later g9-stack commits only change `tools/g9/`, and a
+new `BRANCH` commit means a new worktree and a full rebuild. The scripts themselves run from the checkout, so pull
+g9-stack first (`git merge --ff-only github/g9-stack`). It reuses `build/g9/home-<commit>` and the worktree, and
+builds `build/moe_bench_DQ4GI8` and `build/gemv_bench_DQ4GI8` in the worktree only if they are missing (the bench
+scripts drop the underscores of `-DQ4G_I8`). Then, for every switch with a kernel bench, `ROUNDS` rounds of off
+then on at M=1 and M=2, the same as step 4 of the sitting. The card must be free: it refuses to start while a
+`q4g`/`radiance` container runs.
+
+It writes `build/g9/run-<time>/kbench.md`: one line a switch with the checksum result, whether the bench proves it
+faster (a row drops beyond the bench's own spread, no row rises beyond it), the us saved over all rows and the
+largest row spread, then each switch's rows. Switches with no kernel bench (B7, the folds B5, B3, B13, the
+drafter) are listed as such; they need a served run. A GPU error or a hang stops it, as in the sitting; a checksum
+that differs or a bench that fails is noted and it goes on. `g9_sitting.sh report build/g9/run-<time>` redoes
+`kbench.md` from the saved bench output.
+
 ## 2b. The smaller drafter for step 7 (B11; CPU only, before the sitting)
 
 Patrick kept B11 in the sitting. `tools/g7/g7_convert.sh` makes a separate copy of the model with the smaller MTP
@@ -133,7 +157,7 @@ DRAFTER_MODEL=build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad BRANCH=g9-stack bas
 | Step | What runs | Gate |
 |---|---|---|
 | 0 | Model sha256 against b3877a7d…3f3ba (again at the end, even after a stop). Writes B12's config copy under `build/g9/` | Same hash |
-| 1 | Build once: a git worktree of BRANCH at `build/g9/src-<commit>`, `tests/build_variants.sh i8` in it, plugin home copied to `build/g9/home-<commit>`, `tests/moe_bench.sh -DQ4G_I8` there. Reused if present | Build succeeds |
+| 1 | Build once: a git worktree of BRANCH at `build/g9/src-<commit>`, `tests/build_variants.sh i8` in it, plugin home copied to `build/g9/home-<commit>`, `tests/moe_bench.sh -DQ4G_I8` and `tests/gemv_bench.sh` there (`build/moe_bench_DQ4GI8`, `build/gemv_bench_DQ4GI8`). Reused if present; a missing bench is built even on a reused home | Build succeeds |
 | 2 | H0: reused from step 2 above (recorded here only if missing) | |
 | 3 | New build, every switch off | Every prompt's text same as H0, round for round; no prompt's median more than 3 % below H0's recorded median |
 | 4 | Kernel checks, no server, off and on, 3 rounds: moe_bench for B2-1 (EARLY) and B1 (TRI) at M=1 (10 experts) and M=2 (10, 20); G5's four bench lines for B10 | `checksum` lines match |
