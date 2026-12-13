@@ -186,6 +186,8 @@ grep -q '^| B2-1 | .*STOPPED during this bench' build/g9/run-kbgpu/kbench.md && 
 echo "== kbench hang stops"; { KBENCH_TIMEOUT=3 SWITCHES=$W/khang.conf STAMP=kbhang bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep -E 'STOP: .*timed out \(hang\)' || { echo "FAIL: kbench hang"; exit 1; }
 echo "== kbench needs BRANCH"; { BRANCH='' bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep 'set BRANCH' || { echo "FAIL: kbench without BRANCH"; exit 1; }
 echo "== report re-renders kbench.md"; bash "$G9/g9_sitting.sh" report build/g9/run-kb | grep -q '^# G9 kernel benches only' || { echo "FAIL: report kbench"; exit 1; }
+echo "== kbench KBENCH_IDS: only the ids named"; KBENCH_IDS=B10 STAMP=kbids SWITCHES=$W/sw.conf bash "$G9/g9_sitting.sh" kbench > "$W/kbids.out" 2>&1 || { tail -20 "$W/kbids.out"; exit 1; }
+grep -q '^B10'$'\t' build/g9/run-kbids/kbench.tsv && [[ $(wc -l < build/g9/run-kbids/kbench.tsv) == 1 ]] || { echo "FAIL: KBENCH_IDS"; cat build/g9/run-kbids/kbench.tsv; exit 1; }
 echo "== regs: read-only, beside a run that holds the card"
 mkdir -p build/g9/home-$C/radiance_home/kernels build/ab-i8/radiance_home/kernels
 python3 -I "$G9/fake_co.py" build/g9/home-$C/radiance_home/kernels/libq4g_kernels.so new
