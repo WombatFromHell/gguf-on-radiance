@@ -80,6 +80,21 @@ inline int shape_embed(const RadParam* p, int n_p, int operand, RadOpdDesc* out)
     const RadOpdDesc l[] = { idx(M, vo + V), opd(RAD_F32, V, E), opd(RAD_BF16, M, E) };
     return pick(out, operand, l);
 }
+/* The folded ops' types: block_of's and iq4_nl. */
+inline int64_t fold_block_of(const char* t) {
+    if (t && !std::strcmp(t, "iq4_nl")) return 32;
+    return block_of(t);
+}
+inline int shape_gemm_regroup(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
+    const int64_t blk = fold_block_of(pstr(p, n_p, "type"));
+    const int64_t M = pint(p, n_p, "M"), N = pint(p, n_p, "N"), K = pint(p, n_p, "K");
+    const int64_t hv = pint(p, n_p, "head_v"), nh = pint(p, n_p, "n_head_v"), ng = pint(p, n_p, "n_group");
+    if (blk <= 0 || M <= 0 || N <= 0 || K <= 0 || K % blk || hv <= 0 || nh <= 0 || ng <= 0 || nh % ng ||
+        hv * nh != K)
+        return RAD_E_UNSUPPORTED;
+    const RadOpdDesc l[] = { opd(RAD_BF16, M, K), opd(RAD_F32, N, K), opd(RAD_BF16, M, N) };
+    return pick(out, operand, l);
+}
 inline int shape_regroup(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
     const int64_t M = pint(p, n_p, "M"), K = pint(p, n_p, "head_v") * pint(p, n_p, "n_head_v");
     if (M <= 0 || K <= 0) return RAD_E_UNSUPPORTED;

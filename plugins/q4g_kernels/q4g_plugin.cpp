@@ -15,6 +15,7 @@ int q4g_gemm_nt_ggml(const RadArgs*, RadStream);
 int q4g_moe_gemm_ggml(const RadArgs*, RadStream);
 int q4g_embed_lookup_ggml(const RadArgs*, RadStream);
 int q4g_ssm_regroup(const RadArgs*, RadStream);
+int q4g_gemm_nt_ggml_regroup(const RadArgs*, RadStream);
 int q4g_ggml_layout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*, int,
                     RadLayout*);
 int q4g_ggml_relayout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*,
@@ -63,6 +64,14 @@ const RadConstraint cMoeXxs[] = MOE_C("iq3_xxs", 256, RAD_CLE("M", Q4G_I8_MAXM),
 const RadConstraint cEmbed[] = { RAD_CGE("M", 1), RAD_CGE("n_embd", 256), RAD_CDIV("n_embd", 256),
                                  RAD_CIN("type", T256), RAD_CIN("dtype", "bf16") };
 const RadConstraint cRegroup[] = { RAD_CGE("M", 1), RAD_CIN("dtype", "bf16") };
+/* G3's folded forms (q4g_schema.h): the decode band only, so a prompt keeps the unfolded chain. */
+#define RG_C(types, blk)                                                                                   \
+    { RAD_CGE("M", 1), RAD_CLE("M", 16), RAD_CGE("N", 1), RAD_CGE("K", blk), RAD_CDIV("K", blk),          \
+      RAD_CIN("type", types), RAD_CIN("dtype", "bf16"), RAD_CGE("head_v", 8), RAD_CDIV("head_v", 8),     \
+      RAD_CGE("n_head_v", 1), RAD_CGE("n_group", 1) }
+const RadConstraint cGemvRg256[] = RG_C(T256, 256);
+const RadConstraint cGemvRg64[] = RG_C(T64, 64);
+const RadConstraint cGemvRgNl[] = RG_C("iq4_nl", 32);
 
 #define N_OF(a) (int)(sizeof(a) / sizeof((a)[0]))
 #define ROW(nm, opname, fam, prio, c, fn, shp)                                                  \
@@ -134,6 +143,18 @@ const RadKernelInfo kRegroup = {
     .domain = RAD_DOMAIN_DEVICE, .priority = 30, .constraints = cRegroup, .n_constraints = 2,
     .launch = q4g_ssm_regroup, .opd_shape = q4g::shape_regroup,
 };
+#define FOLD_ROW(nm, opname, fam, c, fn, shp) ROW(nm, opname, fam, 58, c, fn, shp)
+const RadKernelInfo kFold[] = {
+    FOLD_ROW("q4g_gemm_regroup_gemv", "q4g_gemm_nt_ggml_regroup", "gemm", cGemvRg256, q4g_gemm_nt_ggml_regroup,
+             q4g::shape_gemm_regroup),
+    FOLD_ROW("q4g_gemm64_regroup_gemv", "q4g_gemm_nt_ggml_regroup", "gemm", cGemvRg64, q4g_gemm_nt_ggml_regroup,
+             q4g::shape_gemm_regroup),
+    FOLD_ROW("q4g_gemm_nl_regroup_gemv", "q4g_gemm_nt_ggml_regroup", "gemm", cGemvRgNl, q4g_gemm_nt_ggml_regroup,
+             q4g::shape_gemm_regroup),
+};
+constexpr int kNF = N_OF(kFold);
+const RadOpSchema* const kFoldSchemas[] = { &kQ4gGemmRegroupSchema };
+constexpr int kNFS = N_OF(kFoldSchemas);
 const RadPluginInfo kInfo = { RAD_PLUGIN_KERNEL, "q4g_kernels", "0.1.0",
                               "GGUF q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 blocks", "gfx1201" };
 }  // namespace
@@ -150,16 +171,17 @@ extern "C" int rad_kernel_chain(int) {
     static const int v = [] { const char* e = std::getenv("Q4G_NO_CHAIN"); return (e && *e && std::strcmp(e, "0")) ? 0 : 2; }();
     return v;
 }
-extern "C" int rad_kernel_count(void) { return kN + 1; }
+extern "C" int rad_kernel_count(void) { return kN + 1 + kNF; }
 extern "C" const RadKernelInfo* rad_kernel_at(int i) {
-    return i < 0 || i > kN ? nullptr : i < kN ? &kStandard[i] : &kRegroup;
+    return i < 0 || i > kN + kNF ? nullptr : i < kN ? &kStandard[i] : i == kN ? &kRegroup : &kFold[i - kN - 1];
 }
 static const RadKernelSchemaSubset& subset() {
     static const RadKernelSchemaSubset s = rad_build_kernel_schema_subset(kStandard, kN);
     return s;
 }
-extern "C" int rad_kernel_schema_count(void) { return subset().count + 1; }
+extern "C" int rad_kernel_schema_count(void) { return subset().count + 1 + kNFS; }
 extern "C" const RadOpSchema* rad_kernel_schema_at(int i) {
     const int n = subset().count;
-    return i < 0 || i > n ? nullptr : i < n ? subset().items[i] : &kQ4gRegroupSchema;
+    return i < 0 || i > n + kNFS ? nullptr : i < n ? subset().items[i] : i == n ? &kQ4gRegroupSchema
+                                                                                : kFoldSchemas[i - n - 1];
 }
