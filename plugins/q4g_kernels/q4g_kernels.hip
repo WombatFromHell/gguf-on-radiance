@@ -434,15 +434,182 @@ __device__ __forceinline__ void gg_row(const GgGemvArgs& A, const uint8_t* wb, c
     }
 }
 
-/* CH `r4dchain`: the chained form (r4d_chain.h); no block returns before its add. */
-template <int T, int RPW, bool MOE, typename OT, class CH = R4dUnchained>
+/* ---- B6: the dense decode rows' loads issued earlier (Q4G_GV_EARLY, plan item 4).
+ *
+ * PF, a bit set, picks where the loads of gg_row issue; the arithmetic is gg_row's and gg_stage's to the bit:
+ *   bit 0 (early): the block's first weight load group, the type's LDS table and the first pass's staged
+ *     activations are all loaded before any of them is stored or decoded, then one barrier. Today the three wait
+ *     one behind the other (table, barrier, staging, barrier, weights).
+ * PF 0 is the kernel as it was. Every value is loaded from the same address as before, of memory no launch writes
+ * during a decode step (weights) or that this launch only reads (x, the tables), and is decoded, widened and summed
+ * by the same code in the same order, so the outputs are the same bits. The only other loads are in-bounds reads
+ * whose results are never used (gg_ldgrp_all, gg_stage_ld). Dense rows only (MOE false). */
+template <int T, int RPW>
+constexpr int kGgUF = Gg<T>::NR <= 4 ? (RPW == 1 ? 8 : 4) : 2;      /* gg_row's UF */
+
+/* The same group with every load issued: a unit past U1 reads unit U1 - 1 and a row past N row 0 (gg_rowptr), and
+ * neither is decoded. With no load behind a branch the compiler knows how many are in flight and waits for the ones
+ * it needs (s_wait_loadcnt N), not for all. U1 >= 1. */
+template <int T, int RPW>
+__device__ __forceinline__ void gg_ldgrp_all(const uint8_t* const (&wr)[RPW], int U, int U1,
+                                             uint32_t (&raw)[kGgUF<T, RPW>][RPW][Gg<T>::NR]) {
+    using Q = Gg<T>;
+    gg_for<kGgUF<T, RPW>>([&](auto fi) {
+        constexpr int F = decltype(fi)::value;
+        const int V = min(U + 32 * F, U1 - 1);
+        const int b = V / Q::UPB;
+#pragma unroll
+        for (int r = 0; r < RPW; ++r) Q::load(wr[r] + (long long)b * Q::BB, V - b * Q::UPB, raw[F][r]);
+    });
+}
+
+/* A lane's load group at U of rows n0.. (units U + 32 F < U1), exactly as gg_row's loop body loads it. */
+template <int T, int RPW>
+__device__ __forceinline__ void gg_ldgrp(const uint8_t* const (&wr)[RPW], const bool (&ok)[RPW], int U, int U1,
+                                         uint32_t (&raw)[kGgUF<T, RPW>][RPW][Gg<T>::NR]) {
+    using Q = Gg<T>;
+    gg_for<kGgUF<T, RPW>>([&](auto fi) {
+        constexpr int F = decltype(fi)::value;
+        const int V = U + 32 * F;
+        if (V < U1) {
+            const int b = V / Q::UPB;
+#pragma unroll
+            for (int r = 0; r < RPW; ++r)
+                if (ok[r]) Q::load(wr[r] + (long long)b * Q::BB, V - b * Q::UPB, raw[F][r]);
+        }
+    });
+}
+
+template <int T, int RPW>
+__device__ __forceinline__ void gg_rowptr(const GgGemvArgs& A, const uint8_t* wb, int n0, bool (&ok)[RPW],
+                                          const uint8_t* (&wr)[RPW]) {
+#pragma unroll
+    for (int r = 0; r < RPW; ++r) {
+        ok[r] = n0 + r < A.N;
+        wr[r] = wb + (long long)(ok[r] ? n0 + r : 0) * A.w_ld;
+    }
+}
+
+/* gg_row with its loads moved (PF above): `pre` is the first group, already loaded by gg_ldgrp with this U0 + lane,
+ * U1, n0 and wb, when `use_pre`. Same units, same gg_unit calls in the same order. */
+template <int T, int RPW, int PF>
+__device__ __forceinline__ void gg_row_pf(const GgGemvArgs& A, const uint8_t* wb, const float* xs, int xr, int kb,
+                                          int U0, int U1, int n0, int mc, int lane, const void* tab,
+                                          float (&acc)[RPW][kGgXM],
+                                          const uint32_t (&pre)[kGgUF<T, RPW>][RPW][Gg<T>::NR], bool use_pre) {
+    using Q = Gg<T>;
+    constexpr int UF = kGgUF<T, RPW>;
+    bool ok[RPW];
+    const uint8_t* wr[RPW];
+    gg_rowptr<T, RPW>(A, wb, n0, ok, wr);
+    int U = U0 + lane;
+    if (U >= U1) return;                              /* gg_row's loop would not run */
+    uint32_t raw[UF][RPW][Q::NR];
+    if (use_pre) {
+#pragma unroll
+        for (int f = 0; f < UF; ++f)
+#pragma unroll
+            for (int r = 0; r < RPW; ++r)
+#pragma unroll
+                for (int i = 0; i < Q::NR; ++i) raw[f][r][i] = pre[f][r][i];
+    } else {
+        gg_ldgrp<T, RPW>(wr, ok, U, U1, raw);
+    }
+    auto dec = [&](int Ud, const uint32_t (&rw)[UF][RPW][Q::NR]) {
+        gg_for<UF>([&](auto fi) {
+            constexpr int F = decltype(fi)::value;
+            const int V = Ud + 32 * F;
+            if (V < U1) gg_unit<T, RPW>(rw[F], V, xs, xr, kb, mc, tab, ok, acc);
+        });
+    };
+    for (;;) {
+        const int Un = U + 32 * UF;
+        dec(U, raw);
+        if (Un >= U1) break;
+        U = Un;
+        gg_ldgrp<T, RPW>(wr, ok, U, U1, raw);
+    }
+}
+
+/* At most 4 x 16 bytes of activations a thread: a pass's staged values, whole or its first chunk, are mc * c8n <=
+ * 1024 eight-value pieces (gg_xbuf: mc x (K + K / 8) <= 9216 floats, or xm x (KC + KC / 8) <= 9216). */
+constexpr int kGgPreX = 4;
+
+/* gg_stage's loads for values [0, k1) of rows 0 .. mc - 1 (dense: every row present), into registers; a piece past
+ * the end reads piece 0 again and is not stored (every load issued, as gg_ldgrp_all). */
+__device__ __forceinline__ void gg_stage_ld(const GgGemvArgs& A, int mc, int k1, uint32_t (&q)[kGgPreX][4]) {
+    const int c8n = k1 >> 3;
+    const uint16_t* p[kGgPreX];
+#pragma unroll
+    for (int j = 0; j < kGgPreX; ++j) {
+        int idx = (int)threadIdx.x + j * kGgThreads;
+        idx = idx < mc * c8n ? idx : 0;
+        const int m = idx / c8n, kk = (idx - m * c8n) << 3;
+        p[j] = A.x + (long long)m * A.x_ld + kk;
+    }
+    /* gg_x8raw's alignment test once for all four, so the loads issue back to back with no wait between them. */
+    if (A.x_al != 0) {
+#pragma unroll
+        for (int j = 0; j < kGgPreX; ++j) gg_x8raw(p[j], true, q[j]);
+    } else {
+#pragma unroll
+        for (int j = 0; j < kGgPreX; ++j) gg_x8raw(p[j], false, q[j]);
+    }
+}
+
+/* ... and their stores, as gg_stage stores them (gg_x8's widening: exact). */
+__device__ __forceinline__ void gg_stage_st(float* xs, int mc, int k1, int xr, const uint32_t (&q)[kGgPreX][4]) {
+    const int c8n = k1 >> 3;
+#pragma unroll
+    for (int j = 0; j < kGgPreX; ++j) {
+        const int idx = (int)threadIdx.x + j * kGgThreads;
+        if (idx < mc * c8n) {
+            const int m = idx / c8n, kk = (idx - m * c8n) << 3;
+            float v[8];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { v[2 * i] = bf16w_lo(q[j][i]); v[2 * i + 1] = bf16w_hi(q[j][i]); }
+            float* d = xs + m * xr + gg_xphys(kk);
+            *(float4*)d = make_float4(v[0], v[1], v[2], v[3]);
+            *(float4*)(d + 4) = make_float4(v[4], v[5], v[6], v[7]);
+        }
+    }
+}
+
+/* The type's LDS table (gg_load_table) split into its load and its store: at most one 16-byte piece a thread for
+ * the dense types (TB <= 4096). */
+template <int T>
+__device__ __forceinline__ r4d_u32x4 gg_table_ld() {
+    constexpr int TB = Gg<T>::TB;
+    r4d_u32x4 v = { 0u, 0u, 0u, 0u };
+    if constexpr (TB > 0) {
+        static_assert(TB / 16 <= kGgThreads, "one piece a thread");
+        const r4d_u32x4* src = (T == GG_IQ2_S)   ? (const r4d_u32x4*)(const void*)kGgIq2sGrid
+                             : (T == GG_IQ3_S)   ? (const r4d_u32x4*)(const void*)kGgIq3sGrid
+#ifdef Q4G_I8
+                             : (T == GG_IQ3_XXS) ? (const r4d_u32x4*)(const void*)kQgIq3xxsGrid
+#endif
+                                                 : (const r4d_u32x4*)(const void*)kGgIq4nlValues;
+        v = src[(int)threadIdx.x < TB / 16 ? threadIdx.x : 0];   /* every thread loads; TB / 16 of them store */
+    }
+    return v;
+}
+template <int T>
+__device__ __forceinline__ void gg_table_st(uint8_t* lds, r4d_u32x4 v) {
+    constexpr int TB = Gg<T>::TB;
+    if constexpr (TB > 0)
+        if ((int)threadIdx.x < TB / 16) ((r4d_u32x4*)lds)[threadIdx.x] = v;
+}
+
+/* CH `r4dchain`: the chained form (r4d_chain.h); no block returns before its add.
+ * PF: B6's load placement (above), dense rows only; 0 is the kernel as it was. */
+template <int T, int RPW, bool MOE, typename OT, class CH = R4dUnchained, int PF = 0>
 __global__ __launch_bounds__(kGgThreads) void gg_gemv_kernel(GgGemvArgs A) {
     using Q = Gg<T>;
     if (CH::on) r4d_chain_wait();
     extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
     __shared__ int s_nlive;
     const int tid = (int)threadIdx.x, lane = tid & 31, wave = tid >> 5;
-    gg_load_table<T>(gg_smem);
+    if constexpr ((PF & 1) == 0) gg_load_table<T>(gg_smem);
     const void* tab = gg_smem;
     int* live = (int*)(gg_smem + A.live_off);
     float* xs = (float*)(gg_smem + A.x_off);
@@ -451,6 +618,33 @@ __global__ __launch_bounds__(kGgThreads) void gg_gemv_kernel(GgGemvArgs A) {
     const int UK = A.K / Q::QK * Q::UPB;              /* units a row */
     const int XRC = A.KC + A.KC / 8;                  /* floats a chunked row */
     int n_items = A.ipe;
+    /* B6 bit 0: the first pass's table, staged activations and this wave's first weight load group, all loaded
+     * before any is stored, then one barrier (below). The loop then skips that pass's staging. */
+    uint32_t pre[kGgUF<T, RPW>][RPW][Q::NR];
+    bool have_pre = false, have_x = false;
+    if constexpr ((PF & 1) != 0) {
+        static_assert(!MOE, "B6: dense rows only");
+        const int rg0 = (int)blockIdx.x * A.rgpi, n0 = rg0 * RG + wave * RPW;
+        const int mc = min(A.XM, A.M);                /* the first pass: p0 = 0 */
+        const bool whole = mc <= A.XLM;
+        const int k1 = whole ? A.K : min(A.KC, A.K);  /* its staged values: all of K, or its first chunk */
+        const bool run = (int)blockIdx.x < n_items && rg0 < nrg;   /* block-uniform */
+        /* Every load issued (a row past N reads row 0), none behind a branch, so the stores below wait only for
+         * the table and the activations, not for the weights. */
+        const r4d_u32x4 tv = gg_table_ld<T>();
+        uint32_t xq[kGgPreX][4];
+        gg_stage_ld(A, mc, k1, xq);
+        {
+            bool ok[RPW];
+            const uint8_t* wr[RPW];
+            gg_rowptr<T, RPW>(A, A.w, n0, ok, wr);
+            gg_ldgrp_all<T, RPW>(wr, lane, k1 / Q::QK * Q::UPB, pre);
+        }
+        have_pre = run && n0 < A.N;
+        gg_table_st<T>(gg_smem, tv);
+        if (run) gg_stage_st(xs, mc, k1, whole ? A.XR : XRC, xq);
+        have_x = run;
+    }
     if constexpr (MOE) {
         /* The experts with rows, in ascending order. */
         if (wave == 0) {
@@ -468,10 +662,14 @@ __global__ __launch_bounds__(kGgThreads) void gg_gemv_kernel(GgGemvArgs A) {
         }
         __syncthreads();
         n_items = s_nlive * A.ipe;
+    } else if constexpr ((PF & 1) != 0) {
+        lds_barrier();                                /* LDS only: the weight loads stay in flight */
     } else {
         __syncthreads();
     }
     int cur_e = -1, cur_p = -1;                       /* the rows the LDS buffer holds whole */
+    if constexpr ((PF & 1) != 0)
+        if (have_x && min(A.XM, A.M) <= A.XLM) { cur_e = 0; cur_p = 0; have_x = false; }
     for (int it = (int)blockIdx.x; it < n_items; it += (int)gridDim.x) {
         int e = 0, ri = it, rs = 0, re = A.M;
         const uint8_t* wb = A.w;
@@ -508,18 +706,36 @@ __global__ __launch_bounds__(kGgThreads) void gg_gemv_kernel(GgGemvArgs A) {
 #pragma unroll
                     for (int m = 0; m < kGgXM; ++m) acc[r][m] = 0.0f;
                 if (whole) {
-                    if (active) gg_row<T, RPW>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc);
+                    if constexpr (PF != 0) {
+                        if (active) gg_row_pf<T, RPW, PF>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc, pre, have_pre);
+                        have_pre = false;
+                    } else {
+                        if (active) gg_row<T, RPW>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc);
+                    }
                 } else {
                     /* The pass's rows do not fit whole: K in chunks, restaged a row group (every
                      * wave takes part in the barriers). */
                     for (int k0 = 0; k0 < A.K; k0 += A.KC) {
                         const int k1 = min(k0 + A.KC, A.K);
-                        lds_barrier();
-                        gg_stage<MOE>(A, xs, p0, mc, k0, k1, XRC);
-                        lds_barrier();
-                        if (active)
-                            gg_row<T, RPW>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
-                                           n0, mc, lane, tab, acc);
+                        if constexpr (PF != 0) {
+                            if (!have_x) {                 /* have_x: this chunk was staged before the loop */
+                                lds_barrier();
+                                gg_stage<MOE>(A, xs, p0, mc, k0, k1, XRC);
+                                lds_barrier();
+                            }
+                            have_x = false;
+                            if (active)
+                                gg_row_pf<T, RPW, PF>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
+                                                      n0, mc, lane, tab, acc, pre, have_pre);
+                            have_pre = false;
+                        } else {
+                            lds_barrier();
+                            gg_stage<MOE>(A, xs, p0, mc, k0, k1, XRC);
+                            lds_barrier();
+                            if (active)
+                                gg_row<T, RPW>(A, wb, xs, XRC, k0, k0 / Q::QK * Q::UPB, k1 / Q::QK * Q::UPB,
+                                               n0, mc, lane, tab, acc);
+                        }
                     }
                     cur_e = -1;
                 }
@@ -1200,7 +1416,16 @@ bool gg_al16(const void* p, long long ld) { return ((uintptr_t)p & 15u) == 0 && 
 
 template <int T, class CH>
 int gg_launch_gemv_t(RadStream s, int rpw, bool moe, bool f32out, const GgGemvArgs& A, unsigned grid,
-                     unsigned lds) {
+                     unsigned lds, int pf) {
+    /* B6: the dense bf16 rows of the three types at one row a wave (M = 1, 2: decode and a depth-1 verify), with
+     * their loads moved (gg_gemv_kernel's PF). M >= 3 keeps the base kernel and its register count. */
+    if constexpr (T == GG_Q4_K || T == GG_IQ4_XS || T == GG_IQ4_NL) {
+        if (pf != 0 && rpw == 1 && !moe && !f32out) {
+#define GG_PF_X(P) R4D_EMIT(s, (gg_gemv_kernel<T, 1, false, uint16_t, CH, P>), dim3(grid), dim3(kGgThreads), lds, A)
+            return GG_PF_X(1);
+#undef GG_PF_X
+        }
+    }
     if (moe) {
         if (rpw == 2 && T != GG_F32)
             return R4D_EMIT(s, (gg_gemv_kernel<T, (T == GG_F32 ? 1 : 2), true, uint16_t, CH>), dim3(grid), dim3(kGgThreads), lds, A);
@@ -1231,9 +1456,9 @@ int gg_launch_tiled_t(RadStream s, int bm, bool moe, bool f32out, const GgTiledA
 
 /* `chain` here and in the launches below: the chained forms (r4d_chain.h). */
 int gg_launch_gemv(RadStream s, int ty, int rpw, bool moe, bool f32out, const GgGemvArgs& A,
-                   unsigned grid, unsigned lds, bool chain) {
-#define GG_CALL_GEMV(T) (chain ? gg_launch_gemv_t<T, r4dchain>(s, rpw, moe, f32out, A, grid, lds) \
-                               : gg_launch_gemv_t<T, R4dUnchained>(s, rpw, moe, f32out, A, grid, lds))
+                   unsigned grid, unsigned lds, bool chain, int pf = 0) {
+#define GG_CALL_GEMV(T) (chain ? gg_launch_gemv_t<T, r4dchain>(s, rpw, moe, f32out, A, grid, lds, pf) \
+                               : gg_launch_gemv_t<T, R4dUnchained>(s, rpw, moe, f32out, A, grid, lds, pf))
     switch (ty) {
     case GG_Q4_K: return GG_CALL_GEMV(GG_Q4_K);
     case GG_IQ4_XS: return GG_CALL_GEMV(GG_IQ4_XS);
@@ -1309,6 +1534,20 @@ int gg_weight2(const RadTensor* w, const GgType* gt, long long N, long long K, i
     return R4D_NO(RAD_E_DTYPE);
 }
 
+/* B6 switches, read once at load as Q4G_I8 is (off by default):
+ *   Q4G_GV_EARLY=1  bit 0: each dense row block's first loads (weights, table, activations) issue together
+ *   Q4G_GV_TYPES=q4_K,iq4_xs,iq4_nl (default all three): which types take them.
+ * q4g_gv_pf (the bits) is exported so tests/gemv_bench can switch it at run time. */
+}  /* namespace */
+int q4g_gv_pf = std::getenv("Q4G_GV_EARLY") && std::atoi(std::getenv("Q4G_GV_EARLY")) ? 1 : 0;
+namespace {
+int q4g_gv_pf_for(int ty) {
+    if (!q4g_gv_pf || !(ty == GG_Q4_K || ty == GG_IQ4_XS || ty == GG_IQ4_NL)) return 0;
+    static const char* const e = std::getenv("Q4G_GV_TYPES");
+    if (e && !std::strstr(e, ty == GG_Q4_K ? "q4_K" : ty == GG_IQ4_XS ? "iq4_xs" : "iq4_nl")) return 0;
+    return q4g_gv_pf;
+}
+
 /* gemm_nt_ggml: y[M, N] = x[M, K] . w[N, K]^T. */
 int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool logits, bool gemv) {
     if (!a || a->n_t < 3) return R4D_NO(RAD_E_INVAL);
@@ -1363,7 +1602,7 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
         /* A block per row group, not capped: a decode pass over more blocks is faster than one capped at 256
          * blocks, and a cap of 64 is clearly slower. The rows are independent, so the bits do not change. */
         const unsigned grid = (unsigned)nrg;
-        return gg_launch_gemv(s, ty, rpw, false, logits, A, grid, (unsigned)lds, chain);
+        return gg_launch_gemv(s, ty, rpw, false, logits, A, grid, (unsigned)lds, chain, logits ? 0 : q4g_gv_pf_for(ty));
     }
     GgTiledArgs A{};
     A.x = (const uint16_t*)x->data; A.x_ld = x_ld;
