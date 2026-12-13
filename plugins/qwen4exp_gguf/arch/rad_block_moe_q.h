@@ -497,6 +497,11 @@ struct MoeQ {
     /* split_shared: `sh_gate_up` holds the gate alone, `sh_up` the up. */
     LinearQ    sh_up{};
     rad_op     op_sh_act = 0;
+    /* B4 (plan item; Q4G_FOLD_SHACT=1, read at build, off by default): at up to `sh_fold_rows` rows the split
+     * shared arm's act_mul and its down projection are one launch, the q4g_kernels plugin's q4g_gemm_nt_ggml_act,
+     * which computes act_mul's bf16 product (libr4d's formula) in the down GEMM's staging: the same bits. */
+    rad_op     op_sh_fold = 0;
+    int64_t    sh_fold_rows = 0;
     rad_op op_router = 0, op_topk = 0, op_scatter = 0;
     /* `op_scatter` is moe_scatter_inv and `op_gather` moe_gather_inv: the sort writes `w.inv` and
      * the gather reads it (Wire::inv). */
@@ -2281,6 +2286,34 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                                      { shared_down },
                                      w.sff, w.sout, c.rows, {},
                                      c.shared_lo, c.shared_hi));
+        {
+            const char* const fe = std::getenv("Q4G_FOLD_SHACT");
+            const bool fold = fe && std::atoi(fe) == 1;
+            if (fold && c.split_shared && op_sh_act && !sh_down.plain_bf16_view && !sh_down.viewed && sh_down.w &&
+                g.world == 1 && c.shared_lo == 0 && c.shared_hi == 0 &&
+                rad_op_declared(b, "q4g_gemm_nt_ggml_act")) {
+                RadEncoding ed{};
+                const char* const ty =
+                    weight_enc(b, nm.f("blk.%d.ffn_down_shexp.weight", l), &ed) ? ggml_type_of(ed) : nullptr;
+                bool served = false;
+                for (const char* t : { "q4_K", "iq4_xs", "iq2_s", "iq3_s", "q2_0", "iq4_nl" })
+                    if (ty && !std::strcmp(ty, t)) served = true;
+                if (served) {
+                    const int64_t m_hi = c.rows < 16 ? c.rows : 16;
+                    const rad_op o = RAD_OP_OPT(
+                        b, "q4g_gemm_nt_ggml_act",
+                        RAD_PARAMS(RAD_RANGE("M", 1, m_hi), RAD_INT("N", g.n_embd), RAD_INT("K", c.n_ff_shared),
+                                   RAD_STR("type", ty), RAD_STR("dtype", g.dtype), RAD_STR("act", "silu")),
+                        RAD_WEIGHTS(sh_down.w));
+                    if (o && rad_op_resolved(b, o)) {
+                        op_sh_fold = rw(b, o, {w.sgu, w.sup}, {w.sout});
+                        sh_fold_rows = m_hi;
+                    }
+                }
+                fprintf(stderr, "radiance: layer %d: Q4G_FOLD_SHACT: shared down %s %s\n", l, ty ? ty : "?",
+                        op_sh_fold ? "computes act_mul in its staging (one launch)" : "keeps act_mul");
+            }
+        }
         /* The shared gate, replicated like the router so every rank computes the same gate. One
          * output column: the skinny GEMM kernel clamps its N tile rather than masking, so N = 1 is
          * legal. An ungated arm (shared_ungated) fills the gate with 1 instead. */
@@ -2696,7 +2729,18 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
                   (rfused && router_fused_gate) || (sfused && sigmoid_scatter_gate));
     if (beside && beside->fn && r0 == 0 && !sh_router) beside->fn(c_, beside->arg);
     gq_exp.step(c_, w.egu, rows * k, 0, rows * k);
-    if (shared && c.split_shared)
+    /* B4: the folded launch stands where the down projection would (below) and reads gate and up there. */
+    const bool sh_fold = shared && op_sh_fold && rows <= sh_fold_rows;
+    auto sh_down_step = [&]() {
+        if (sh_fold)
+            RAD_ISSUE_N(c_, op_sh_fold, rows, brow_slice(w.sgu, r0, rows, c.n_ff_shared), RAD_W(sh_down.w),
+                        brow_slice(w.sup, r0, rows, c.n_ff_shared), brow_slice(w.sout, r0, rows, g.n_embd));
+        else
+            sh_down.step(c_, w.sff, w.sout, T, r0, rows);
+    };
+    if (sh_fold) {
+        /* act_mul is in the down projection's launch */
+    } else if (shared && c.split_shared)
         RAD_ISSUE_N(c_, op_sh_act, rows, brow_slice(w.sgu, r0, rows, c.n_ff_shared),
                     brow_slice(w.sup, r0, rows, c.n_ff_shared),
                     brow_slice(w.sff.x, r0, rows, c.n_ff_shared));
@@ -2714,7 +2758,7 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
      * excluded from sharing (declare), so the order is free. Qwen3.8-Flash-Next at tp 2 with
      * coupling, chain 1 / 2 / 3 (two / three / four rows): -0.28% / -0.21% / -0.25% a step. */
     const bool sh_dn_first = shared && T >= sh_down_first_lo && T <= sh_down_first_hi;
-    if (sh_dn_first) sh_down.step(c_, w.sff, w.sout, T, r0, rows);
+    if (sh_dn_first) sh_down_step();
     if (act_bf16())
         RAD_ISSUE_N(c_, op_dn, rows, brows(w.eff.x, rows * k), RAD_WTAB(w_dn[0], ne),
                     brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k));
@@ -2742,7 +2786,7 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
         RAD_ISSUE_N(c_, op_pdn, rows, brows(pff.x, rows * k), RAD_WTAB(w_pdn[0], np),
                     brows(w.sorted, rows * k), poff, brows(w.edn, rows * k));
     }
-    if (shared && !sh_dn_first) sh_down.step(c_, w.sff, w.sout, T, r0, rows);
+    if (shared && !sh_dn_first) sh_down_step();
     /* The calibration tap reads the GEMMs' operands and writes nothing they touch, so it does not
      * change the model's output. */
     if (op_gram_gu && !calib_done) {

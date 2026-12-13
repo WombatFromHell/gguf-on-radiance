@@ -27,3 +27,17 @@ static const RadOpSchema kQ4gGemmRegroupSchema = {
     "q4g_gemm_nt_ggml_regroup", kQ4gGemmRegroupP, 8, kQ4gGemmRegroupO, 3,
     "y[M, N] = regroup(x)[M, K] . w[N, K]^T over llama.cpp blocks; regroup as q4g_ssm_regroup, K = head_v * n_head_v",
 };
+
+/* B4: gemm_nt_ggml over act_mul(gate, up) (act silu), computed in the staging. The weight is operand 1, as in
+ * gemm_nt_ggml, so the plugin's layout hook joins its blocks the same way. */
+static const RadParamSpec kQ4gGemmActP[] = {
+    { "M", RAD_P_INT, RAD_REQUIRED, 0 },     { "N", RAD_P_INT, RAD_REQUIRED, 0 },
+    { "K", RAD_P_INT, RAD_REQUIRED, 0 },     { "type", RAD_P_STR, RAD_REQUIRED, 0 },
+    { "dtype", RAD_P_STR, RAD_REQUIRED, 0 }, { "act", RAD_P_STR, RAD_REQUIRED, 0 },
+};
+static const RadOperandSpec kQ4gGemmActO[] = {
+    { "gate", RAD_OPD_IN, 0 }, { "w", RAD_OPD_WEIGHT, 0 }, { "up", RAD_OPD_IN, 0 }, { "y", RAD_OPD_OUT, 0 } };
+static const RadOpSchema kQ4gGemmActSchema = {
+    "q4g_gemm_nt_ggml_act", kQ4gGemmActP, 6, kQ4gGemmActO, 4,
+    "y[M, N] = act_mul(gate, up)[M, K] . w[N, K]^T over llama.cpp blocks; act_mul as libr4d's (act silu)",
+};

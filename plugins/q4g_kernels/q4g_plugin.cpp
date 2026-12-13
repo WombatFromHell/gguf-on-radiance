@@ -16,6 +16,7 @@ int q4g_moe_gemm_ggml(const RadArgs*, RadStream);
 int q4g_embed_lookup_ggml(const RadArgs*, RadStream);
 int q4g_ssm_regroup(const RadArgs*, RadStream);
 int q4g_gemm_nt_ggml_regroup(const RadArgs*, RadStream);
+int q4g_gemm_nt_ggml_act(const RadArgs*, RadStream);
 int q4g_ggml_layout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*, int,
                     RadLayout*);
 int q4g_ggml_relayout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*,
@@ -72,6 +73,12 @@ const RadConstraint cRegroup[] = { RAD_CGE("M", 1), RAD_CIN("dtype", "bf16") };
 const RadConstraint cGemvRg256[] = RG_C(T256, 256);
 const RadConstraint cGemvRg64[] = RG_C(T64, 64);
 const RadConstraint cGemvRgNl[] = RG_C("iq4_nl", 32);
+#define ACT_C(types, blk)                                                                          \
+    { RAD_CGE("M", 1), RAD_CLE("M", 16), RAD_CGE("N", 1), RAD_CGE("K", blk), RAD_CDIV("K", blk),  \
+      RAD_CIN("type", types), RAD_CIN("dtype", "bf16"), RAD_CIN("act", "silu") }
+const RadConstraint cGemvAct256[] = ACT_C(T256, 256);
+const RadConstraint cGemvAct64[] = ACT_C(T64, 64);
+const RadConstraint cGemvActNl[] = ACT_C("iq4_nl", 32);
 
 #define N_OF(a) (int)(sizeof(a) / sizeof((a)[0]))
 #define ROW(nm, opname, fam, prio, c, fn, shp)                                                  \
@@ -151,9 +158,15 @@ const RadKernelInfo kFold[] = {
              q4g::shape_gemm_regroup),
     FOLD_ROW("q4g_gemm_nl_regroup_gemv", "q4g_gemm_nt_ggml_regroup", "gemm", cGemvRgNl, q4g_gemm_nt_ggml_regroup,
              q4g::shape_gemm_regroup),
+    FOLD_ROW("q4g_gemm_act_gemv", "q4g_gemm_nt_ggml_act", "gemm", cGemvAct256, q4g_gemm_nt_ggml_act,
+             q4g::shape_gemm_act),
+    FOLD_ROW("q4g_gemm64_act_gemv", "q4g_gemm_nt_ggml_act", "gemm", cGemvAct64, q4g_gemm_nt_ggml_act,
+             q4g::shape_gemm_act),
+    FOLD_ROW("q4g_gemm_nl_act_gemv", "q4g_gemm_nt_ggml_act", "gemm", cGemvActNl, q4g_gemm_nt_ggml_act,
+             q4g::shape_gemm_act),
 };
 constexpr int kNF = N_OF(kFold);
-const RadOpSchema* const kFoldSchemas[] = { &kQ4gGemmRegroupSchema };
+const RadOpSchema* const kFoldSchemas[] = { &kQ4gGemmRegroupSchema, &kQ4gGemmActSchema };
 constexpr int kNFS = N_OF(kFoldSchemas);
 const RadPluginInfo kInfo = { RAD_PLUGIN_KERNEL, "q4g_kernels", "0.1.0",
                               "GGUF q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 blocks", "gfx1201" };

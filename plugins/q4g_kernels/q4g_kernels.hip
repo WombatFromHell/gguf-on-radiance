@@ -340,9 +340,12 @@ __device__ __forceinline__ int gg_xphys(int kk) { return kk + ((kk >> 5) << 2); 
  * computes them, so the GEMM sees the same bf16 values in the same order and its sums are the same bits. XF picks the
  * staging (gg_xf8): 0 is the plain read every base kernel keeps. The folded kernels take GgFoldArgs, which extends
  * GgGemvArgs, so the base kernels' arguments do not change. */
-constexpr int kXfNone = 0, kXfRegroup = 1;
+constexpr int kXfNone = 0, kXfRegroup = 1, kXfAct = 3;
 struct GgFoldArgs : GgGemvArgs {
     int hv, ng, R;                       /* B5: head_v, n_group (the K heads), n_head_v / n_group */
+    const uint16_t* x2;                  /* B4: the up plane (x is the gate), its row pitch and 16-byte alignment */
+    long long x2_ld;
+    int x2_al;
 };
 
 /* B5: where column c of the regrouped row sits in the delta net's own order (q4g_ssm_regroup): head p = r * ng + k
@@ -358,6 +361,18 @@ __device__ __forceinline__ void gg_xf8(const GgGemvArgs& A, const uint16_t* xrow
     const GgFoldArgs& F = static_cast<const GgFoldArgs&>(A);
     (void)row;
     if constexpr (XF == kXfRegroup) gg_x8(xrow + gg_regroup_col(F, c), A.x_al != 0, v);
+    if constexpr (XF == kXfAct) {
+        /* B4: libr4d's act_mul with act silu (r4d_encoder_bf16.hip act_of<0>, act_mul_kernel): the SiLU of the gate
+         * rounded to bf16, times the up value, rounded to bf16; the bf16 widened exactly, as gg_x8 widens it. */
+        float gt[8], up[8];
+        gg_x8(xrow + c, A.x_al != 0, gt);
+        gg_x8(F.x2 + (long long)row * F.x2_ld + c, F.x2_al != 0, up);
+#pragma unroll
+        for (int t = 0; t < 8; ++t) {
+            const float g = bf16_to_f32(f32_to_bf16(gt[t] / (1.0f + expf(-gt[t]))));
+            v[t] = bf16_to_f32(f32_to_bf16(g * up[t]));
+        }
+    }
 }
 
 /* The activation row a pass row reads (null: a dropped slot, a row of zeros). */
@@ -1498,8 +1513,10 @@ int q4g_gv_pf_for(int ty) {
 
 /* gemm_nt_ggml: y[M, N] = x[M, K] . w[N, K]^T. `xf`: a folded op's staging (gg_xf8), decode band only. */
 int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool logits, bool gemv, int xf = kXfNone) {
-    if (!a || a->n_t < 3) return R4D_NO(RAD_E_INVAL);
-    const RadTensor *x = r4d_opt(a, 0), *w = r4d_opt(a, 1), *y = r4d_opt(a, 2);
+    /* B4's op (q4g_gemm_nt_ggml_act) has the up plane at operand 2 and y at 3. */
+    const int yi = xf == kXfAct ? 3 : 2;
+    if (!a || a->n_t < yi + 1) return R4D_NO(RAD_E_INVAL);
+    const RadTensor *x = r4d_opt(a, 0), *w = r4d_opt(a, 1), *y = r4d_opt(a, yi);
     if (!x || !w || !y || !x->data || !w->data || !y->data) return R4D_NO(RAD_E_INVAL);
     const GgType* gt = gg_type(r4d_gets(a, "type"));
     if (!gt) return R4D_NO(RAD_E_DTYPE);
@@ -1560,6 +1577,22 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
             static_cast<GgGemvArgs&>(F) = A;
             F.hv = (int)hv; F.ng = (int)ng; F.R = (int)(nh / ng);
             return gg_launch_x<kXfRegroup>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, q4g_gv_pf_for(ty));
+        }
+        if (xf == kXfAct) {
+            /* B4: x is the gate and operand 2 the up plane, each [M, K]; act_mul is folded into the staging. */
+            const RadTensor* u = r4d_opt(a, 2);
+            const char* act = r4d_gets(a, "act");
+            if (logits || !u || !u->data || u->dtype != RAD_BF16 || !act || std::strcmp(act, "silu"))
+                return R4D_NO(RAD_E_UNSUPPORTED);
+            long long Mu = 0;
+            const long long up = r4d_rows_pitch(u, K, &Mu);
+            if (up < 0 || Mu < M) return R4D_NO(RAD_E_SHAPE);
+            GgFoldArgs F{};
+            static_cast<GgGemvArgs&>(F) = A;
+            F.x2 = (const uint16_t*)u->data;
+            F.x2_ld = M > 1 ? up : K;
+            F.x2_al = gg_al16(u->data, F.x2_ld) ? 1 : 0;
+            return gg_launch_x<kXfAct>(s, ty, rpw, false, F, grid, (unsigned)lds, chain, 0);
         }
         return gg_launch_gemv(s, ty, rpw, false, logits, A, grid, (unsigned)lds, chain, logits ? 0 : q4g_gv_pf_for(ty));
     }
@@ -1740,6 +1773,11 @@ extern "C" int q4g_moe_gemm_ggml(const RadArgs* a, RadStream s) { return gg_moe(
  * staging. The same y, to the bit, as q4g_ssm_regroup then gemm_nt_ggml's decode rows. */
 extern "C" int q4g_gemm_nt_ggml_regroup(const RadArgs* a, RadStream s) {
     return gg_gemm(a, s, "N", "K", false, true, kXfRegroup);
+}
+/* B4 (q4g_gemm_nt_ggml_act): the shared expert's down over act_mul(gate, up) computed in its staging, act silu. The
+ * same y, to the bit, as act_mul then gemm_nt_ggml's decode rows, where libr4d's act_mul is the formula in gg_xf8. */
+extern "C" int q4g_gemm_nt_ggml_act(const RadArgs* a, RadStream s) {
+    return gg_gemm(a, s, "N", "K", false, true, kXfAct);
 }
 
 /* embed_lookup_ggml: the id's row dequantised, times `mult`, rounded once. A negative id or one
