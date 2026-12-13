@@ -751,6 +751,23 @@ int q4g_i8_early = q4g_env1("Q4G_I8_EARLY");   /* B2 step 1: gate_up first-row l
 int q4g_i8_pipe = q4g_env1("Q4G_I8_PIPE");     /* B2 step 2: gate_up row r + 1 loaded while row r decodes */
 int q4g_i8_wide = q4g_env1("Q4G_I8_WIDE");     /* gate_up row loads issued together */
 int q4g_i8_tri = q4g_env1("Q4G_I8_TRI");       /* B1: down types at K <= 1024, three rows a wave */
+/* B19: Q4G_I8_HOLD=1, 2 or 3, gate_up types, the row loop's scales (1), also the first unit's activations (2) or all
+ * three units' activations (3) held in registers; 0 or unset is the kernel as it was. Ignored with EARLY or PIPE. */
+static int q4g_env_hold() {
+    const char* e = std::getenv("Q4G_I8_HOLD");
+    const int v = e ? std::atoi(e) : 0;
+    if (v < 1 || v > 3) return 0;
+    std::fprintf(stderr, "q4g: Q4G_I8_HOLD=%d: int8 gate_up rows hold their activations in registers\n", v);
+    return v;
+}
+int q4g_i8_hold = q4g_env_hold();
+/* C1: Q4G_I8_CU=1 launches gg_i8_cu_kernel (CU mode) for the served int8 forms; see that kernel. */
+static int q4g_env_cu() {
+    if (!q4g_env1("Q4G_I8_CU")) return 0;
+    std::fprintf(stderr, "q4g: Q4G_I8_CU=1: int8 expert kernels in CU mode\n");
+    return 1;
+}
+int q4g_i8_cu = q4g_env_cu();
 static int q4g_i8_opt_up() { return q4g_i8_early | (q4g_i8_pipe << 1) | (q4g_i8_wide << 2); }
 namespace {
 __device__ __forceinline__ int gg_sd4(uint32_t a, uint32_t b, int c) {
@@ -905,250 +922,25 @@ constexpr int kI8Early = 1, kI8Pipe = 2, kI8Wide = 4, kI8Tri = 8;
 constexpr int kI8Silu = 16;
 /* B8 (Q4G_NT_MOE): the weight reads hinted non-temporal (Gg<T>::load's NT). */
 constexpr int kI8Nt = 32;
+/* B19 (Q4G_I8_HOLD): bits 6-7 = the hold form, gate_up types only, not with kI8Early or kI8Pipe (their `held` rows).
+ * After the staging barrier each lane loads, once a pass of token rows, the values the row loop re-reads from LDS for
+ * every weight row of the item: form 1 the six activation scales sx[m * ng + V] (3 units x 2 rows), form 2 also the
+ * F = 0 unit's int8 activations (2 rows x 8 words), form 3 all three units' (2 x 3 x 8 words). They come from the same
+ * LDS addresses after the same barrier and nothing writes those addresses until the next pass's barrier, so the dot
+ * and the multiply-add see the same values in the same order: the output is the same bits. */
+constexpr int kI8HoldShift = 6;
 /* CH `r4dchain`: the chained form (r4d_chain.h); every block reaches the add. */
 template <int TY, class CH = R4dUnchained, int OPT = 0>
 __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
-    using Q = Gg<TY>;
-    constexpr bool kUp = TY == GG_IQ2_S || TY == GG_IQ2_S2 || TY == GG_IQ3_S || TY == GG_IQ3_XXS;
-    constexpr bool kEarly = kUp && (OPT & kI8Early) != 0, kPipe = kUp && (OPT & kI8Pipe) != 0;
-    constexpr bool kWide = kUp && (OPT & kI8Wide) != 0, kHold = kEarly || kPipe;
-    constexpr bool kTri = (TY == GG_Q2_0 || TY == GG_IQ4_NL) && (OPT & kI8Tri) != 0;
-    constexpr bool kSilu = (OPT & kI8Silu) != 0;
-    constexpr bool kNt = (OPT & kI8Nt) != 0;
-    static_assert(!kSilu || TY == GG_Q2_0 || TY == GG_IQ4_NL, "B3: the down types");
-    constexpr int NRW = Q::NR > 4 ? Q::NR : 4;
-    if (CH::on) r4d_chain_wait();
-    extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
-    __shared__ int s_nlive;
-    const int tid = (int)threadIdx.x, lane = tid & 31, wave = tid >> 5;
-    if constexpr (!kEarly) gg_load_table<TY>(gg_smem);
-    const uint32_t* grid = (const uint32_t*)gg_smem;
-    int* live = (int*)(gg_smem + A.live_off);
-    uint8_t* xq = gg_smem + A.x_off;
-    float* sx = (float*)(gg_smem + A.x_off + 2 * A.K);
-    int* sq = (int*)(gg_smem + A.x_off + 2 * A.K + 8 * (A.K / 32));
-    const int ng = A.K / 32, UK = A.K / 32, nrg = (A.N + 7) / 8;
-    uint32_t held[3][NRW];                            /* kHold: the wave's next row, loaded ahead */
-    bool have = false;                                /* wave-uniform: `held` holds the row the loop reaches next */
-    if constexpr (!kEarly) {
-        if (wave == 0) {
-            int cnt = 0;
-            for (int e0 = 0; e0 < A.n_expert; e0 += 32) {
-                const int e = e0 + lane;
-                int s0 = 0, t0 = 0;
-                if (e < A.n_expert) gg_range(A.off, e, A.n_expert, A.M, &s0, &t0);
-                const bool nz = e < A.n_expert && t0 > s0;
-                const uint32_t bal = __builtin_amdgcn_ballot_w32(nz);
-                if (nz) live[cnt + __builtin_popcount(bal & ((1u << lane) - 1u))] = e;
-                cnt += __builtin_popcount(bal);
-            }
-            if (lane == 0) s_nlive = cnt;
-        }
-    } else {
-        /* Wave 0 writes the list as before; the others stop at the block's first expert, live[blockIdx.x / ipe]. */
-        const int k0 = (int)blockIdx.x / A.ipe;
-        int cnt = 0, ek = -1;
-        for (int e0 = 0; e0 < A.n_expert && (wave == 0 || ek < 0); e0 += 32) {
-            const int e = e0 + lane;
-            int s0 = 0, t0 = 0;
-            if (e < A.n_expert) gg_range(A.off, e, A.n_expert, A.M, &s0, &t0);
-            const bool nz = e < A.n_expert && t0 > s0;
-            const uint32_t bal = __builtin_amdgcn_ballot_w32(nz);
-            const int pre = __builtin_popcount(bal & ((1u << lane) - 1u));
-            if (wave == 0 && nz) live[cnt + pre] = e;
-            if (ek < 0) {
-                const uint32_t hit = __builtin_amdgcn_ballot_w32(nz && cnt + pre == k0);
-                if (hit) ek = e0 + __builtin_ctz(hit);
-            }
-            cnt += __builtin_popcount(bal);
-        }
-        if (wave == 0 && lane == 0) s_nlive = cnt;
-        if (ek >= 0) {
-            /* The first row the wave decodes: item blockIdx.x, its first pass, row group rg0. */
-            const int ri = (int)blockIdx.x - k0 * A.ipe, rg = ri * A.rgpi, n = rg * 8 + wave;
-            if (rg < nrg && n < A.N) {
-                const uint8_t* wr = (A.wtab ? A.wtab[ek] : A.w + (long long)ek * A.w_es) + (long long)n * A.w_ld;
-#pragma unroll
-                for (int F = 0; F < 3; ++F) {
-                    const int V = lane + 32 * F, Vc = V < UK ? V : UK - 1;
-                    Q::template load<kNt>(wr + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, held[F]);
-                }
-                have = true;
-            }
-        }
-        gg_load_table<TY>(gg_smem);
-    }
-    __syncthreads();
-    const int n_items = s_nlive * A.ipe;
-    for (int it = (int)blockIdx.x; it < n_items; it += (int)gridDim.x) {
-        const int e = live[it / A.ipe], ri = it - (it / A.ipe) * A.ipe;
-        int rs, re;
-        gg_range(A.off, e, A.n_expert, A.M, &rs, &re);
-        const uint8_t* wb = A.wtab ? A.wtab[e] : A.w + (long long)e * A.w_es;
-        const int rg0 = ri * A.rgpi, rg1 = min(rg0 + A.rgpi, nrg);
-        for (int p0 = rs; p0 < re; p0 += 2) {
-            const int mc = min(2, re - p0);
-            lds_barrier();
-            for (int idx = tid; idx < mc * ng; idx += kGgThreads) {
-                const int m = idx / ng, g = idx - m * ng;
-                const uint16_t* xr = gg_xrow<true>(A, p0 + m);
-#ifdef Q4G_I8_SKIPQ
-                /* TIMING ONLY, never in a served build (plan 0n, T5): the gate_up staging as a copy of rows already
-                 * quantised elsewhere, 32 bytes a group from the activation row read as int8, one scale and no sum.
-                 * The output is wrong; tests/quant_cost.sh times it against the kernel as it is. */
-                if constexpr (kUp) {
-                    uint32_t q8[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
-                    if (xr) __builtin_memcpy(q8, xr + g * 16, 32);
-                    uint32_t* dst = (uint32_t*)(xq + m * A.K + g * 32);
-#pragma unroll
-                    for (int c = 0; c < 8; ++c) dst[c] = q8[c];
-                    sx[m * ng + g] = 1.0f / 127.0f;
-                    sq[m * ng + g] = 0;
-                    continue;
-                }
-#endif
-                float v[32];
-                if (xr) {
-                    if constexpr (kSilu) {
-#pragma unroll
-                        for (int c = 0; c < 4; ++c) gg_silu_x8(xr + g * 32 + 8 * c, A.K, A.x_al != 0, v + 8 * c);
-                    } else {
-#pragma unroll
-                        for (int c = 0; c < 4; ++c) gg_x8(xr + g * 32 + 8 * c, A.x_al != 0, v + 8 * c);
-                    }
-                } else {
-#pragma unroll
-                    for (int c = 0; c < 32; ++c) v[c] = 0.0f;
-                }
-                float am = 0.0f;
-#pragma unroll
-                for (int c = 0; c < 32; ++c) am = fmaxf(am, fabsf(v[c]));
-                const float inv = am > 0.0f ? 127.0f / am : 0.0f;
-                sx[m * ng + g] = am / 127.0f;
-                int qv[32];
-                int qs = 0;
-#pragma unroll
-                for (int c = 0; c < 32; ++c) {
-                    const int q = (int)__builtin_rintf(v[c] * inv);
-                    qv[c] = q > 127 ? 127 : q < -127 ? -127 : q;
-                    qs += qv[c];
-                }
-                sq[m * ng + g] = qs;
-                uint32_t* dst = (uint32_t*)(xq + m * A.K + g * 32);
-#pragma unroll
-                for (int c = 0; c < 8; ++c) {
-                    uint32_t w = 0;
-#pragma unroll
-                    for (int t = 0; t < 4; ++t) {
-                        const int src = I8U<TY>::PERM ? (c >> 2) * 16 + 4 * t + (c & 3) : 4 * c + t;
-                        w |= ((uint32_t)qv[src] & 0xffu) << (8 * t);
-                    }
-                    dst[c] = w;
-                }
-            }
-            lds_barrier();
-            uint32_t livem = 0;
-            for (int m = 0; m < mc; ++m)
-                if (gg_moe_tok(A.sorted, p0 + m, A.top_k, A.a_sorted, A.AR) >= 0) livem |= 1u << m;
-            if constexpr (kTri) {   /* three rows a wave (see kI8Tri) */
-                if (UK <= 32) {                       /* block-uniform */
-                    for (int rg = rg0; rg < rg1; rg += 3) {
-                        int nr[3];
-                        bool ok[3];                   /* wave-uniform */
-#pragma unroll
-                        for (int j = 0; j < 3; ++j) {
-                            nr[j] = (rg + j) * 8 + wave;
-                            ok[j] = rg + j < rg1 && nr[j] < A.N;
-                        }
-                        if (!ok[0]) continue;
-                        const int V = lane, Vc = V < UK ? V : UK - 1;   /* idle lanes load a unit they do not use */
-                        uint32_t r3[3][Q::NR > 4 ? Q::NR : 4];
-#pragma unroll
-                        for (int j = 0; j < 3; ++j)
-                            Q::template load<kNt>(wb + (long long)(ok[j] ? nr[j] : nr[0]) * A.w_ld + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, r3[j]);
-                        float acc[3][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f } };
-                        if (V < UK) {
-                            const uint32_t* xp[2] = { (const uint32_t*)(xq + 32 * V), (const uint32_t*)(xq + A.K + 32 * V) };
-                            const int isum[2] = { sq[V], sq[ng + V] };
-#pragma unroll
-                            for (int j = 0; j < 3; ++j) {
-                                if (!ok[j]) continue;
-                                float part[2] = { 0.0f, 0.0f };
-                                I8U<TY>::dot(r3[j], V % Q::UPB, grid, xp, isum, mc, part);
-#pragma unroll
-                                for (int m = 0; m < 2; ++m)
-                                    if (m < mc) acc[j][m] += sx[m * ng + V] * part[m];
-                            }
-                        }
-#pragma unroll
-                        for (int j = 0; j < 3; ++j) {
-                            if (!ok[j]) continue;
-#pragma unroll
-                            for (int m = 0; m < 2; ++m) {
-                                if (m >= mc) continue;
-                                const float v = r4d_wave_sum(acc[j][m]);
-                                if (lane == 0)
-                                    gg_put((uint16_t*)A.y + (long long)(p0 + m) * A.y_ld + nr[j], ((livem >> m) & 1u) ? v : 0.0f);
-                            }
-                        }
-                    }
-                    continue;
-                }
-            }
-            for (int rg = rg0; rg < rg1; ++rg) {
-                const int n = rg * 8 + wave;
-                if (n >= A.N) continue;
-                const uint8_t* wr = wb + (long long)n * A.w_ld;
-                uint32_t own[3][Q::NR > 4 ? Q::NR : 4];
-                uint32_t (&raw)[3][NRW] = kHold ? held : own;
-                if (!(kHold && have)) {
-#pragma unroll
-                    for (int F = 0; F < 3; ++F) {
-                        const int V = lane + 32 * F, Vc = kWide && V >= UK ? UK - 1 : V;
-                        if (kWide || V < UK) Q::template load<kNt>(wr + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, raw[F]);
-                    }
-                }
-                uint32_t nxt[3][NRW];
-                const bool pf = kPipe && rg + 1 < rg1 && n + 8 < A.N;   /* wave-uniform */
-                if (kHold) have = false;
-                if (pf) {
-                    const uint8_t* wn = wr + 8 * A.w_ld;
-#pragma unroll
-                    for (int F = 0; F < 3; ++F) {
-                        const int V = lane + 32 * F, Vc = kWide && V >= UK ? UK - 1 : V;
-                        if (kWide || V < UK) Q::template load<kNt>(wn + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, nxt[F]);
-                    }
-                }
-                float acc[2] = { 0.0f, 0.0f };
-#pragma unroll
-                for (int F = 0; F < 3; ++F) {
-                    const int V = lane + 32 * F;
-                    if (V >= UK) continue;
-                    const uint32_t* xp[2] = { (const uint32_t*)(xq + 32 * V), (const uint32_t*)(xq + A.K + 32 * V) };
-                    float part[2] = { 0.0f, 0.0f };
-                    const int isum[2] = { sq[V], sq[ng + V] };
-                    I8U<TY>::dot(raw[F], V % Q::UPB, grid, xp, isum, mc, part);
-#pragma unroll
-                    for (int m = 0; m < 2; ++m)
-                        if (m < mc) acc[m] += sx[m * ng + V] * part[m];
-                }
-#pragma unroll
-                for (int m = 0; m < 2; ++m) {
-                    if (m >= mc) continue;
-                    const float v = r4d_wave_sum(acc[m]);
-                    if (lane == 0) gg_put((uint16_t*)A.y + (long long)(p0 + m) * A.y_ld + n, ((livem >> m) & 1u) ? v : 0.0f);
-                }
-                if (pf) {
-#pragma unroll
-                    for (int F = 0; F < 3; ++F)
-#pragma unroll
-                        for (int i = 0; i < NRW; ++i) held[F][i] = nxt[F][i];
-                    have = true;
-                }
-            }
-        }
-    }
-    if (CH::on) r4d_chain_done();
+#include "q4g_i8_body.inc"
+}
+/* C1 (Q4G_I8_CU=1, plan 0m item 7; off by default): the same kernel built in CU mode (the compute-unit mode, as
+ * -mcumode, for this function only): a block's waves run on one compute unit's two SIMDs and share its L0 and LDS
+ * instead of a work-group processor's four. Same source, same instructions apart from the mode's own scheduling and
+ * cache use, so the same bits. Launched only for the served forms: OPT 0, WIDE (4), TRI (8) and the silu fold (16, 24). */
+template <int TY, class CH = R4dUnchained, int OPT = 0>
+__global__ __launch_bounds__(kGgThreads) __attribute__((target("cumode"))) void gg_i8_cu_kernel(GgGemvArgs A) {
+#include "q4g_i8_body.inc"
 }
 #endif
 
@@ -1787,6 +1579,15 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
 }
 
 /* moe_gemm_ggml: y[i] = a[row(i)] . w[e(i)]^T over the expert-sorted rows. */
+#ifdef Q4G_I8
+/* One int8 expert launch: gg_i8_kernel, or with C1 (q4g_i8_cu) its CU-mode twin for the forms it is built for. */
+template <int T, class CH, int O>
+int gg_i8_emit(RadStream s, dim3 g8, unsigned lds8, const GgGemvArgs& A) {
+    if constexpr (O == 0 || O == kI8Wide || O == kI8Tri || O == kI8Silu || O == (kI8Silu | kI8Tri))
+        if (q4g_i8_cu) return R4D_EMIT(s, (gg_i8_cu_kernel<T, CH, O>), g8, dim3(kGgThreads), lds8, A);
+    return R4D_EMIT(s, (gg_i8_kernel<T, CH, O>), g8, dim3(kGgThreads), lds8, A);
+}
+#endif
 int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
     if (!a || a->n_t < 5) return R4D_NO(RAD_E_INVAL);
     const RadTensor *A_ = r4d_opt(a, 0), *W = r4d_opt(a, 1), *so = r4d_opt(a, 2), *of = r4d_opt(a, 3),
@@ -1880,9 +1681,12 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
             const long long lds8 = A.x_off + 2 * K + 4 * (K / 32) * 4;
             const long long items8 = L * ipe;
             const dim3 g8((unsigned)(items8 < 256 ? items8 : 256));
-#define GG_I8_EMIT_O(T, O) { if (chain) return R4D_EMIT(s, (gg_i8_kernel<T, r4dchain, O>), g8, dim3(kGgThreads), (unsigned)lds8, A); \
-                                return R4D_EMIT(s, (gg_i8_kernel<T, R4dUnchained, O>), g8, dim3(kGgThreads), (unsigned)lds8, A); }
-#define GG_I8_EMIT_UP(T) { if (q4g_nt_moe && q4g_i8_opt_up() <= 1) { if (q4g_i8_opt_up()) GG_I8_EMIT_O(T, 33) GG_I8_EMIT_O(T, 32) } \
+#define GG_I8_EMIT_O(T, O) { if (chain) return gg_i8_emit<T, r4dchain, O>(s, g8, (unsigned)lds8, A); \
+                                return gg_i8_emit<T, R4dUnchained, O>(s, g8, (unsigned)lds8, A); }
+#define GG_I8_EMIT_UP(T) { if (q4g_i8_hold && !q4g_nt_moe && !q4g_i8_early && !q4g_i8_pipe) { \
+                    if (q4g_i8_wide) { if (q4g_i8_hold == 1) GG_I8_EMIT_O(T, 68) if (q4g_i8_hold == 2) GG_I8_EMIT_O(T, 132) GG_I8_EMIT_O(T, 196) } \
+                    if (q4g_i8_hold == 1) GG_I8_EMIT_O(T, 64) if (q4g_i8_hold == 2) GG_I8_EMIT_O(T, 128) GG_I8_EMIT_O(T, 192) } \
+                if (q4g_nt_moe && q4g_i8_opt_up() <= 1) { if (q4g_i8_opt_up()) GG_I8_EMIT_O(T, 33) GG_I8_EMIT_O(T, 32) } \
                 switch (q4g_i8_opt_up()) { \
                 case 1: GG_I8_EMIT_O(T, 1) case 2: GG_I8_EMIT_O(T, 2) case 3: GG_I8_EMIT_O(T, 3) case 4: GG_I8_EMIT_O(T, 4) \
                 case 5: GG_I8_EMIT_O(T, 5) case 6: GG_I8_EMIT_O(T, 6) case 7: GG_I8_EMIT_O(T, 7) default: GG_I8_EMIT_O(T, 0) } }
