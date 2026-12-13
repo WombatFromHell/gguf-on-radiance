@@ -1,7 +1,72 @@
-# G9 next round: B6 on iq4 types, B14, the quantise cost, own kernel times and counters
+# G9 rounds: G11 (the last build round, plan 0o) first, then the earlier round's sections 1 and 2
 
-Sections 2g (part 1 below) and 2h (part 2) of RUN.md, kept on the branch so llama has them. Run part 1, then part 2.
-The 2f setup they refer to is in `tools/g9/CACHE.md`.
+Section 0 is new (plan 0o). Sections 1 and 2 are RUN.md 2g and 2h, kept on the branch as they were. The 2f setup they
+refer to is in `tools/g9/CACHE.md`.
+
+## 0. G11: B19, B18, CU mode and the WMMA schedules (plan 0o), and the hc source copy (step hc-0)
+
+Pull g9-stack first (`git fetch github && git merge --ff-only github/g9-stack`, head 3278047 or later). Every switch is
+off by default. With all of them off every existing kernel has the same code as at d076284 (checked in the cloud, gfx1201,
+-ffp-contract=off, -DQ4G_I8: 797 of 797 kernels in q4g_kernels.hip and 21 of 21 in q4g_wmma.hip). No new kernel uses
+scratch or spills VGPRs. The new kernels and what each switch does are in
+coder-builds/g11-last/README.md. One plugin build (`BRANCH=3278047`, about 28 min plus the two bench builds) covers all
+of them; the B14.r2 all-off run can share the sitting.
+
+**Kernel benches against the release kernel.** `KBENCH_ENV` puts B1 and B2-W in both columns, so "off" is the release
+kernel and "on" adds the line's switch:
+
+```
+REL="-e Q4G_I8=1 -e Q4G_I8_TRI=1 -e Q4G_I8_WIDE=1"
+KBENCH_ENV="$REL" KBENCH_IDS="B19.h1 B19.h2 B19.h3 B18 C1" BRANCH=3278047 bash tools/g9/g9_sitting.sh kbench
+KBENCH_ENV="$REL" KBENCH_IDS="SGB.1 SGB.2" BRANCH=3278047 bash tools/g9/g9_sitting.sh kbench   # prompt rows, 512 tokens
+BRANCH=3278047 REGS_OLD_HOME=<the 6d6a9b2 home> bash tools/g9/g9_sitting.sh regs                  # no GPU
+```
+
+Checksums must match off against on on every row (the same bits). Keep rule as before: a bench row faster beyond its
+spread, then served.
+
+**Served runs, on top of the release switches**, one form at a time, each byte-identical to H0, three rounds:
+
+```
+BASE_ENV="-e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1 -e Q4G_I8_TRI=1 -e Q4G_I8_WIDE=1"
+BASE_ENV="$BASE_ENV" SHA_QUICK=1 YOLO_IDS=B19.h2 BRANCH=3278047 bash tools/g9/g9_sitting.sh yolo   # the B19 form kbench favours
+BASE_ENV="$BASE_ENV" SHA_QUICK=1 YOLO_IDS=B18 BRANCH=3278047 bash tools/g9/g9_sitting.sh yolo
+BASE_ENV="$BASE_ENV" SHA_QUICK=1 YOLO_IDS=C1 BRANCH=3278047 bash tools/g9/g9_sitting.sh yolo
+BASE_ENV="$BASE_ENV" SHA_QUICK=1 YOLO_IDS=SGB.1 BRANCH=3278047 bash tools/g9/g9_sitting.sh yolo     # judge on prompt time (prefill)
+```
+
+Serve only the forms whose bench rows won, then stack the winners in one yolo run. Notes:
+- B19 is ignored with B2-1 or B2-2 (EARLY, PIPE) and with B8.moe. It stacks on B2-W, which the release has.
+- B18 does not take a type with B6 on, and not B4, B5, B13, B8.dense or B14's rows; with those on it changes nothing.
+- C1 covers the served int8 forms only (OPT 0, WIDE, TRI and the silu fold); with B19, B2-1, B2-2 or B8.moe on, those
+  launches stay in the normal mode.
+- SGB changes the prompt rows only. Decode at depth 1 verifies on the int8 rows, so its ms a step should not move; the
+  number that decides it is prompt time (the bench's 512-token rows, then the served prompt rate).
+
+**Step hc-0, the 2.9.0 hc text (no GPU, read only, CPU a few seconds).** The cloud has no copy of 2.9.0: the public
+GitHub forks are 2.2.0 and 2.6.0, and 2.6.0's bf16 path differs from 2.9.0's (it runs hc_write and hc_read_a on bf16;
+2.9.0 runs hc_read_aw). HC0-HC2 wait for these files:
+
+```
+S=/home/pat/source/radiance
+git -C $S rev-parse HEAD                            # expect acd90986...; stop and say if not
+D=build/g9/hc-src; rm -rf $D; mkdir -p $D
+cp $S/libr4d/r4d_hc_bf16.hip $D/
+sed -n 4300,4470p $S/libr4d/r4d_rows.cpp > $D/r4d_rows-4300-4470.cpp      # the hc rows (bf16 4374-4396 and the E4M3 ones)
+grep -n 'hc_read\|hc_write\|hc_up' $S/libr4d/r4d_rows.cpp > $D/rows-hc-lines.txt
+grep -h '#include "' $D/r4d_hc_bf16.hip | sort -u > $D/includes.txt
+for h in $(sed 's/#include "\(.*\)"/\1/' $D/includes.txt); do
+  [ -f plugins/q4g_kernels/$h ] || cp $S/libr4d/$h $D/ 2>/dev/null || echo "not found: $h" >> $D/includes.txt
+done
+grep -E 'hc_(read|write|up)' build/g9/att-20261213-1844/own-time.txt > $D/hc-kernels-as-run.txt
+grep -n 'hc_read_scratch\|r4d_rad_hc' $S/libr4d/*.cpp $S/libr4d/*.h > $D/hc-scratch-refs.txt
+tar czf build/g9/hc-src.tar.gz -C build/g9 hc-src && ls -l build/g9/hc-src.tar.gz
+```
+
+Pass `build/g9/hc-src.tar.gz` to the coordinator by the route llama's other files take. Don't commit it to g9-stack:
+the repo is public, and only the parts the plugin needs go into the repo (with `LICENSE.radiance` and a THIRD_PARTY.md
+line), not the whole file.
+
 
 ## 1. The next set (plan 0m: B6 on iq4 types only, B14, the quantise cost test)
 

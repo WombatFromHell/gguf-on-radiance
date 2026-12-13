@@ -896,6 +896,14 @@ REGS_RULES = {
     "B8.moe": [("gg_i8_kernel", {2: {"0", "1"}}, "gg_i8_kernel", _orbit(2, 32))],
     "B8.dense": [("gg_gemv_kernel", {2: {"false"}, 5: {"0"}}, "gg_gemv_x_kernel", _plus("8"))],
     "B10": [("gg_i8_kernel", {0: {"2"}}, "gg_i8_kernel", _set(0, "8"))],
+    # G11 (plan 0o): B19's hold forms are OPT bits 6-7 on the gate_up forms; B18, C1 and SGB are kernels of their own.
+    "B19.h1": [("gg_i8_kernel", {0: UP, 2: {"0", "4"}}, "gg_i8_kernel", _orbit(2, 64))],
+    "B19.h2": [("gg_i8_kernel", {0: UP, 2: {"0", "4"}}, "gg_i8_kernel", _orbit(2, 128))],
+    "B19.h3": [("gg_i8_kernel", {0: UP, 2: {"0", "4"}}, "gg_i8_kernel", _orbit(2, 192))],
+    "B18": [("gg_gemv_kernel", {0: DENSE, 1: {"1"}, 2: {"false"}, 3: {"t"}, 5: {"0"}}, "gg_gemv_w4_kernel", lambda a: [a[0], a[4]])],
+    "C1": [("gg_i8_kernel", {2: {"0", "4", "8", "16", "24"}}, "gg_i8_cu_kernel", lambda a: a)],
+    "SGB.1": [("gg_wm_kernel", {}, "gg_wm_sgb_kernel", _plus("1"))],
+    "SGB.2": [("gg_wm_kernel", {}, "gg_wm_sgb_kernel", _plus("2"))],
 }
 REGS_GUESS = {   # the planner's guesses, 13 Dec, for checking against the build
     "B2-2": "about 123-154 VGPRs (README), fewer waves a SIMD", "B2-W": "about 123-154 VGPRs (README), fewer waves a SIMD",
@@ -904,6 +912,8 @@ REGS_GUESS = {   # the planner's guesses, 13 Dec, for checking against the build
     "B10": "a quarter of the waves a SIMD lost", "B1": "fills idle lanes (no register claim)",
     "B6.early.iq4": "iq4_xs 88 to 71 VGPRs", "B6.next.iq4": "iq4_xs 88 to 69 VGPRs", "B6.both.iq4": "iq4_xs 88 to 81 VGPRs",
     "B14.r2": "fills idle lanes like B1", "B14.r3": "fills idle lanes like B1",
+    "B19.h1": "a few more VGPRs (6 scales)", "B19.h2": "about 16 more VGPRs", "B19.h3": "about 48 more VGPRs",
+    "B18": "same VGPRs, twice the blocks", "C1": "same VGPRs, CU mode", "SGB.1": "VGPRs within a few", "SGB.2": "VGPRs within a few",
 }
 VGPR_FILES = ((1536, 24, "192 KB"), (1024, 16, "128 KB"))   # wave32 VGPRs a lane and allocation granule (LLVM's gfx11/12)
 MAX_WAVES, LDS_WGP, SIMD_WGP = 16, 65536, 4
