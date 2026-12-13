@@ -8,8 +8,11 @@
   g9_report.py toks OUT.json FILE...          median tok/s for code/prose/tool/long over FILEs (bench
                                               stdout .txt or result .json); prints "code prose tool long geo"
   g9_report.py speedgate CUR.json BASE.json PCT   exit 1 if any of code/prose/tool/long is more than PCT %
-                                              below BASE (missing values are skipped)
-  g9_report.py faster CUR.json BASE.json PCT  exit 0 if CUR's geomean is at least PCT % above BASE's
+                                              below BASE (H0's medians; /dev/null = the 13 Dec targets)
+  g9_report.py faster CUR.json BASE.json PCT  exit 0 if CUR's geomean is above BASE's by at least PCT % and by
+                                              at least the smallest gain the rounds can tell apart from noise
+  g9_report.py spread TOKS.json [PCT]         round-to-round spread of the geomean, and the rounds a PCT % gain needs
+  g9_report.py selfsweep DIR ROUNDS           with a fixed nonce, every sweep round's texts must match round 1's
   g9_report.py fasterany CUR BASE PCT         exit 0 if a prompt is PCT % faster and none PCT % slower
   g9_report.py kernel BENCH.txt OUT.md        per type/M/E: checksum off vs on, median us; exit 2 if a
                                               checksum differs or a row is missing a checksum
@@ -116,6 +119,26 @@ def cmd_toks(args):
     med = {n: statistics.median(per[n]) for n in NAMES if per.get(n)}
     med["geo"] = geo(med)
     med["runs"] = {n: per.get(n, []) for n in NAMES}
+    # per round, from the sweep JSON: geomean, ms a decode step, draft acceptance (prompts.NAME.steps/step_s/...)
+    geos, mss, acc = [], {}, {}
+    for f in sorted(f for f in files if f.endswith(".json")):
+        p = load(f).get("prompts") if isinstance(load(f), dict) else None
+        if not isinstance(p, dict):
+            continue
+        g = geo({n: p[n].get("decode_tps") for n in NAMES if isinstance(p.get(n), dict)})
+        if g:
+            geos.append(g)
+        for n in NAMES:
+            e = p.get(n) if isinstance(p.get(n), dict) else {}
+            if isinstance(e.get("steps"), (int, float)) and e.get("steps") and isinstance(e.get("step_s"), (int, float)):
+                mss.setdefault(n, []).append(1000.0 * e["step_s"] / e["steps"])
+            if isinstance(e.get("drafted"), (int, float)) and e.get("drafted") and isinstance(e.get("accepted"), (int, float)):
+                acc.setdefault(n, []).append(100.0 * e["accepted"] / e["drafted"])
+    med["geo_runs"] = geos
+    med["geo_sd_pct"] = 100 * statistics.stdev(geos) / statistics.mean(geos) if len(geos) >= 2 else None
+    med["ms_step"] = {n: statistics.median(v) for n, v in mss.items()}
+    med["accept_pct"] = {n: statistics.median(v) for n, v in acc.items()}
+    med["ms_step_runs"], med["accept_runs"] = mss, acc
     json.dump(med, open(outp, "w"), indent=1)
     print(" ".join(fmt(med.get(n)) for n in NAMES + ("geo",)))
 
@@ -142,14 +165,56 @@ def cmd_speedgate(args):
     sys.exit(1 if bad else 0)
 
 
+Z = 1.96 + 0.84   # two-sided 95 %, power 80 %
+
+
+def mdd(cur, base):
+    """The smallest geomean gain, in %, that the two runs' rounds can tell from round-to-round noise, or None."""
+    a, b = cur.get("geo_runs") or [], base.get("geo_runs") or []
+    if len(a) < 2 or len(b) < 2:
+        return None
+    va, vb = (100 * statistics.stdev(a) / statistics.mean(a)) ** 2, (100 * statistics.stdev(b) / statistics.mean(b)) ** 2
+    return Z * math.sqrt(va / len(a) + vb / len(b))
+
+
 def cmd_faster(args):
     cur, base, pct = load(args[0]), load(args[1]), float(args[2])
     c, b = cur.get("geo"), base.get("geo")
     if not isinstance(c, (int, float)) or not isinstance(b, (int, float)):
         print("geomean not measured"); sys.exit(1)
     d = 100 * (c / b - 1)
-    print(f"geomean {c:.2f} against {b:.2f} ({d:+.2f} %)")
-    sys.exit(0 if d >= pct else 1)
+    m = mdd(cur, base)
+    bar = max(pct, m) if m is not None else pct
+    print(f"geomean {c:.2f} against {b:.2f} ({d:+.2f} %); bar {bar:.2f} % "
+          f"(keep bar {pct:.2f} %, smallest gain these rounds can tell {fmt(m, 2)} %)")
+    sys.exit(0 if d >= bar else 1)
+
+
+def cmd_spread(args):
+    t, pct = load(args[0]), float(args[1]) if len(args) > 1 else 0.5
+    g, sd = t.get("geo_runs") or [], t.get("geo_sd_pct")
+    if sd is None:
+        print(f"spread: fewer than 2 rounds with all prompts ({len(g)})"); return
+    need = max(2, math.ceil(2 * (Z * sd / pct) ** 2))
+    print(f"round-to-round spread of the geomean: sd {sd:.2f} % over {len(g)} rounds "
+          f"({', '.join(f'{x:.2f}' for x in g)}); a {pct} % gain needs about {need} rounds a config to tell from noise; "
+          f"with {len(g)} rounds the smallest it can tell is {Z * sd * math.sqrt(2 / len(g)):.2f} %")
+
+
+def cmd_selfsweep(args):
+    """selfsweep DIR ROUNDS: with a fixed nonce, each round's prompt texts must match round 1's."""
+    d, rounds = args[0], int(args[1])
+    first = load(os.path.join(d, "sweep-r1.json")).get("prompts", {})
+    bad = 0
+    for r in range(2, rounds + 1):
+        p = load(os.path.join(d, f"sweep-r{r}.json")).get("prompts", {})
+        for name, ent in first.items():
+            a = ent.get("text") if isinstance(ent, dict) else ent
+            b = p.get(name, {}).get("text") if isinstance(p.get(name), dict) else p.get(name)
+            if a != b:
+                bad += 1; print(f"sweep r{r} {name}: DIFFERS from r1 {first_diff(a, b or '')}")
+    print("sweep rounds match each other" if not bad else "sweep rounds DIFFER from each other")
+    sys.exit(1 if bad else 0)
 
 
 def cmd_fasterany(args):
@@ -337,13 +402,14 @@ def cmd_table(args):
     out = args[0]
     rows = [ln.rstrip("\n").split("\t") for ln in open(os.path.join(out, "rows.tsv"))] \
         if os.path.exists(os.path.join(out, "rows.tsv")) else []
-    hdr = ["Config", "Code", "Prose", "Tool", "Long", "Geomean", "vs off", "Sweep cmp", "Bench cmp", "Kernel", "Peak mem", "Result", "Note"]
+    hdr = ["Config", "Code", "Prose", "Tool", "Long", "Geomean", "Round sd", "vs off", "ms/step c/p/t/l", "Accept % c/p/t/l",
+           "Sweep cmp", "Bench cmp", "Kernel", "Peak mem", "Result", "Note"]
     off = next((load(os.path.join(out, r[0], "toks.json")) for r in rows if r[1] == "off"), {})
     lines = [f"# G9 sitting results ({os.path.basename(os.path.abspath(out))})", "",
              "Depth 1, forced chaining (RADIANCE_AQL_HOST_CHAIN=1). Median of the rounds. Every output is compared "
              "byte for byte with the depth-1 reference. Peak mem: the serving container's non-reclaimable memory (current less file LRU) against its limit.", "",
              "| " + " | ".join(hdr) + " |", "|" + "---|" * len(hdr),
-             "| Target (plan 0d, 13 Dec) | 90.0 | 81.0 | 87.1 | 77.4 | " + fmt(geo(BASELINE), 2) + " | | | | | | | |"]
+             "| Target (plan 0d, 13 Dec) | 90.0 | 81.0 | 87.1 | 77.4 | " + fmt(geo(BASELINE), 2) + " |" + " |" * (len(hdr) - 6)]
     for r in rows:
         label, kind, sweep, bench, kern, result, note = (r + [""] * 7)[:7]
         t = load(os.path.join(out, label, "toks.json"))
@@ -351,8 +417,21 @@ def cmd_table(args):
         vs = "" if kind == "ref" else f"{100 * (g / off['geo'] - 1):+.1f} %" if isinstance(g, (int, float)) and isinstance(off.get("geo"), (int, float)) and kind != "off" else ""
         pk = os.path.join(out, label, "mem.peak")
         peak = open(pk).read().strip() if os.path.exists(pk) else ""
-        cells = [label] + [fmt(t.get(n)) for n in NAMES] + [fmt(g, 2), vs, sweep, bench, kern, peak, result, note]
+        sd = t.get("geo_sd_pct")
+        ms = "/".join(fmt((t.get("ms_step") or {}).get(n)) for n in NAMES) if t.get("ms_step") else ""
+        ac = "/".join(fmt((t.get("accept_pct") or {}).get(n), 0) for n in NAMES) if t.get("accept_pct") else ""
+        cells = [label] + [fmt(t.get(n)) for n in NAMES] + [fmt(g, 2), f"{sd:.2f} %" if isinstance(sd, (int, float)) else "",
+                                                           vs, ms, ac, sweep, bench, kern, peak, result, note]
         lines.append("| " + " | ".join(c.replace("|", "/") for c in cells) + " |")
+    for r in rows:
+        if r[1] == "off":
+            t = load(os.path.join(out, r[0], "toks.json"))
+            if t.get("geo_sd_pct") is not None:
+                sd, n = t["geo_sd_pct"], len(t.get("geo_runs") or [])
+                lines += ["", f"Round sd is the round-to-round spread of the geomean. With all-off's {sd:.2f} % over {n} rounds, "
+                          f"a 0.5 % gain needs about {max(2, math.ceil(2 * (Z * sd / 0.5) ** 2))} rounds a config to tell from noise "
+                          f"(95 %, power 80 %); a switch is kept only if its gain clears both the 0.5 % bar and the smallest "
+                          f"gain its rounds can tell."]
     extra = os.path.join(out, "summary.txt")
     if os.path.exists(extra):
         lines += ["", "```", open(extra).read().rstrip(), "```"]
@@ -362,7 +441,8 @@ def cmd_table(args):
 
 if __name__ == "__main__":
     cmds = {"cmp": cmd_cmp, "toks": cmd_toks, "speedgate": cmd_speedgate, "faster": cmd_faster,
-            "kernel": cmd_kernel, "gbs": cmd_gbs, "table": cmd_table, "same": cmd_same, "selfbench": cmd_selfbench, "fasterany": cmd_fasterany}
+            "kernel": cmd_kernel, "gbs": cmd_gbs, "table": cmd_table, "same": cmd_same, "selfbench": cmd_selfbench, "fasterany": cmd_fasterany,
+            "spread": cmd_spread, "selfsweep": cmd_selfsweep}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__); sys.exit(64)
     cmds[sys.argv[1]](sys.argv[2:])

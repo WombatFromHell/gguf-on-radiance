@@ -33,15 +33,33 @@ under a running `ref` or `run` can break that run. Wait for it to stop first.
 
 ## 2. The reference (H0, about 30 min of GPU)
 
+**The reference recorded on 13 Dec has to be recorded once more.** It was measured with a new nonce every round
+and no warm-up. The script now measures with one fixed nonce and an untimed warm-up, so its speeds and texts
+can't be compared with that run. The script stamps the method in `source.txt` and refuses a reference without
+the same stamp (check mode says so too). Move the old one aside first:
+
 ```
+mv build/ref/g9-d1-ab-i8 build/ref/g9-d1-ab-i8.nonce-per-round
 bash tools/g9/g9_sitting.sh ref
 ```
+
+How every served run is measured now (the reference and the sitting alike):
+- **Warm-up.** After each server start, one untimed pass of the sweep (nonce `w`, so it never primes the timed
+  prompts) fills the page cache and lets the expert placement settle. Its output is `warm-rN.json`. A warm-up
+  that fails, hangs or logs a GPU error stops the sitting like a timed round. `WARMUP=0` turns it off.
+- **Fixed nonce.** Every timed round sends the same prompt text (nonce `1`), so rounds can be compared byte for
+  byte with each other. Each round starts a fresh server, and the prefix cache lives in that server's memory, so
+  a fixed nonce gets no cache hits. `NONCE=round` gives the old per-round nonce.
+- **Spread.** After each config the log prints the round-to-round spread of the geomean and how many rounds a
+  0.5 % gain would need. A switch counts as faster only if its gain clears both `MIN_GAIN_PCT` and the smallest
+  gain its rounds can tell from noise.
 
 Model sha256, then `build/ab-i8` (b4fdbf7, clean; never `serve-i8-5`) served at depth 1 with forced chaining,
 3 rounds, a fresh server each round, as `coder-expert-i8/run_d1.sh` does. No build, no switches. Then the sha256
 again, and it stops. It refuses if a reference already exists. It saves `build/ref/g9-d1-ab-i8/` with
 `sweep-r1..3.json` and `bench-r1..3.json` (the layout `cmp_d1.py` reads) and prints its tok/s against
-90.0 / 81.0 / 87.1 / 77.4. The three mtp_bench runs must match each other, or it stops.
+90.0 / 81.0 / 87.1 / 77.4 (for reading only) and its spread. The three mtp_bench runs must match each other, and
+with the fixed nonce the three sweep rounds must too, or it stops.
 
 ## 2b. The smaller drafter for step 7 (B11; CPU only, before the sitting)
 
@@ -71,7 +89,7 @@ DRAFTER_MODEL=build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad BRANCH=g9-stack bas
 | 0 | Model sha256 against b3877a7d…3f3ba (again at the end, even after a stop). Writes B12's config copy under `build/g9/` | Same hash |
 | 1 | Build once: a git worktree of BRANCH at `build/g9/src-<commit>`, `tests/build_variants.sh i8` in it, plugin home copied to `build/g9/home-<commit>`, `tests/moe_bench.sh -DQ4G_I8` there. Reused if present | Build succeeds |
 | 2 | H0: reused from step 2 above (recorded here only if missing) | |
-| 3 | New build, every switch off | Every prompt's text same as H0, round for round; no prompt more than 3 % below 90.0 / 81.0 / 87.1 / 77.4 |
+| 3 | New build, every switch off | Every prompt's text same as H0, round for round; no prompt's median more than 3 % below H0's recorded median |
 | 4 | Kernel checks, no server, off and on, 3 rounds: moe_bench for B2-1 (EARLY) and B1 (TRI) at M=1 (10 experts) and M=2 (10, 20); G5's four bench lines for B10 | `checksum` lines match |
 | 5 | One switch at a time, 3 rounds each: B2-1, B1, B7.lock, B7.ahead, B7.both, then B10 only if the best iq2_s gate_up stays under 450 GB/s | Same as H0 |
 | 6 | Every switch that passed and was at least 0.5 % faster, together (the fastest B7 form only) | Same as H0 |
@@ -91,8 +109,8 @@ section S says. `STOP_ON_MISMATCH=1` stops instead. On any exit it stops only it
 
 ## What it leaves
 
-- `build/g9/run-<time>/results.md`: one row a config with code / prose / tool / long tok/s, geomean, change
-  against all-off, sweep and bench compare, kernel result, peak container memory and pass or fail. Every serve
+- `build/g9/run-<time>/results.md`: one row a config with code / prose / tool / long tok/s, geomean, round
+  spread, change against all-off, ms a decode step and draft acceptance for each prompt, sweep and bench compare, kernel result, peak container memory and pass or fail. Every serve
   log, output JSON, `cmp.txt` (first differing character) and `mem.log` sits beside it.
 - `build/ref/g9-d1-ab-i8/`: the depth-1 reference, reused by later sittings.
 - `build/g9/src-<commit>` (a git worktree), `build/g9/home-<commit>` and `build/g9/coder-mtp-g8-window.yaml`.

@@ -42,7 +42,7 @@ bad="Q4G_BAD=1" in env
 base=(("code",90.1),("prose",81.2),("tool",87.0),("long",77.5))
 assert sys.argv[1]=="B", "label must be B"
 r=sys.argv[2]
-json.dump({"label":sys.argv[1],"prompts":{n:{"text":f"{n} nonce{r}"+(" X" if bad and n=="long" else ""),"decode_tps":round(b*f+random.random()*0.1,2),"ms":random.random()} for n,b in base}},open(sys.argv[3],"w"))
+json.dump({"label":sys.argv[1],"prompts":{n:{"text":f"{n} nonce{r}"+(" X" if bad and n=="long" else ""),"decode_tps":round(b*f+random.random()*0.1,2),"ms":random.random(),"steps":200,"step_s":round(200/(b*f)/1.6,4),"drafted":200,"accepted":120} for n,b in base}},open(sys.argv[3],"w"))
 print("done")
 EOF
 cat > tests/mtp_bench.py <<EOF
@@ -102,6 +102,13 @@ grep -q 'Q4G_FAST=3' build/g9/run-full/stacked/../sitting.log && ! grep -q 'G8_W
 grep -q 'q4_K | 1 | 0 | same' build/g9/run-full/kernel/B6.early.md && grep -q 'DIFFERS' build/g9/run-full/kernel/B6.next.md || { echo "FAIL: dense bench rows"; exit 1; }
 grep -q 'B8 | .*FAILED | .*dropped' build/g9/run-full/results.md && grep -q 'iq2_s+i8' build/g9/run-full/kernel/B10.md || { echo "FAIL: kernel args/fail"; exit 1; }
 ls build/ref/g9-d1-ab-i8/
+grep -q '^method=nonce=1 warmup=1$' build/ref/g9-d1-ab-i8/source.txt && ls build/g9/run-full/all-off/warm-r1.json >/dev/null \
+  && grep -q 'sweep rounds match' build/g9/run-full/sitting.log && grep -q 'gain needs about' build/g9/run-full/sitting.log || { echo "FAIL: method stamp, warm-up, selfsweep or spread"; exit 1; }
+grep -q '"text": "code nonce1"' build/g9/run-full/all-off/sweep-r2.json && grep -q '"text": "code noncew"' build/g9/run-full/all-off/warm-r2.json \
+  && grep -q '| all-off | .* | [0-9.]*/[0-9.]*/[0-9.]*/[0-9.]* | 60/60/60/60 |' build/g9/run-full/results.md || { echo "FAIL: fixed nonce, warm-up nonce or ms/step and accept columns"; exit 1; }
+rm -rf build/ref/old && cp -r build/ref/g9-d1-ab-i8 build/ref/old && sed -i '/^method=/d' build/ref/old/source.txt
+echo "== a reference recorded the old way is refused"; { REF_DIR=build/ref/old SWITCHES=$W/sw.conf STAMP=old bash "$G9/g9_sitting.sh" run || true; } 2>&1 | grep -E 'STOP: .*this sitting measures with' || { echo "FAIL: old reference reused"; exit 1; }
+echo "== check names the method mismatch"; { REF_DIR=build/ref/old bash "$G9/g9_sitting.sh" check || true; } 2>&1 | grep 'run ref first' || { echo "FAIL: check is silent about the old reference"; exit 1; }
 printf 'B2-1 | -e Q4G_GPUERR=1 | none | G1 | | x\n' > "$W/gpu.conf"
 echo "== check without BRANCH"; { BRANCH='' bash "$G9/g9_sitting.sh" check || true; } 2>&1 | grep -E 'no BRANCH|preflight' || exit 1
 echo "== ref mode, REF_HOME given absolute (as llama reran it)"; { REF_HOME=$PWD/build/ab-i8/radiance_home STAMP=refabs bash "$G9/g9_sitting.sh" check || true; } 2>&1 | grep -E 'saved under build/ref/g9-d1-ab-i8$' || { echo "FAIL: absolute REF_HOME does not map to build/ref/g9-d1-ab-i8"; exit 1; }

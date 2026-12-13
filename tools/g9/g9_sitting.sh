@@ -48,6 +48,9 @@ def_bench='python3 -I tests/mtp_bench.py {out}'
 SERVE_CMD=${SERVE_CMD:-$def_serve}
 SWEEP_CMD=${SWEEP_CMD:-$def_sweep}
 BENCH_CMD=${BENCH_CMD:-$def_bench}
+NONCE=${NONCE:-1}      # the sweep's {round}: the same nonce every round, so rounds repeat exactly; "round" = the round number (before 13 Dec)
+WARMUP=${WARMUP:-1}    # 1: one untimed sweep pass (nonce w) after every server start, before the timed round
+METHOD="nonce=$NONCE warmup=$WARMUP"   # written to the reference's source.txt; a reference with another method isn't reused
 BUILD_CMD=${BUILD_CMD:-tests/build_variants.sh i8}
 BUILT_HOME=${BUILT_HOME:-build/serve-i8-5/radiance_home}   # where BUILD_CMD leaves the plugin home, in the worktree
 MOE_BUILD=${MOE_BUILD:-tests/moe_bench.sh -DQ4G_I8}    # as coder-expert-i8/expert_ab.sh builds it
@@ -250,7 +253,8 @@ preflight() {  # $1 = check|ref|run
     echo "  BENCH_CMD=$BENCH_CMD"; sed -n '1,8p' tests/mtp_bench.py | sed 's/^/    | /'
     echo "  SERVE_CMD=$SERVE_CMD"; grep -nE 'Q4G_HOME|Q4G_ENV|--name|5810' "${SERVE_CMD%% *}" | head -8 | sed 's/^/    | /' || true
     echo "-- reference: REF_HOME=$REF_HOME, saved under $REF_DIR"
-    if ref_exists; then echo "  exists: H0 is reused ($(cat "$REF_DIR/source.txt" 2>/dev/null | tr '\n' ' '))"
+    if ref_exists && ! ref_method_ok; then echo "  exists, but recorded with $(ref_method); this script measures with $METHOD: move it aside and run ref first"
+    elif ref_exists; then echo "  exists: H0 is reused ($(cat "$REF_DIR/source.txt" 2>/dev/null | tr '\n' ' '))"
     else echo "  none yet: H0 is recorded first ($ROUNDS rounds of sweep and mtp_bench, a fresh server each round: $RESTART_EACH_ROUND)"; fi
     echo "-- switches:"
     local i n=0
@@ -379,12 +383,21 @@ serve_down() {  # serve_down LABEL ROUND: stop the server and the memory watch; 
 # serve_run LABEL HOME ENV CONFIG MODEL [EXPECT]: ROUNDS x (sweep, mtp_bench), a fresh server each round unless
 # RESTART_EACH_ROUND=0. EXPECT: ';'-separated lines the first serve log must hold, or the run is skipped (SKIPPED=1).
 serve_run() {
-    local label=$1 home=$2 env=$3 conf=$4 model=$5 expect=${6:-} d="$OUT/$1" r cmd rc up=0 x
+    local label=$1 home=$2 env=$3 conf=$4 model=$5 expect=${6:-} d="$OUT/$1" r cmd rc up=0 x g
     mkdir -p "$d"; rm -f "$d/mem.stop"
     CUR_LABEL=$label; SKIPPED=0
     say "$label: serve (Q4G_HOME=$home, env: $BASE_ENV $env, config $conf)"
     for r in $(seq 1 "$ROUNDS"); do
-        if ((!up)); then serve_up "$label" "$r" "$home" "$env" "$conf" "$model"; up=$r; fi
+        if ((!up)); then
+            serve_up "$label" "$r" "$home" "$env" "$conf" "$model"; up=$r
+            if [[ $WARMUP == 1 ]]; then   # untimed: fills the page cache and lets the expert placement settle
+                cmd=$(fill "$SWEEP_CMD" label "g9-$label-warm" round w out "$d/warm-r$r.json")
+                rc=0; timeout -k 30 "$SWEEP_TIMEOUT" bash -c "$cmd" > "$d/warm-r$r.txt" 2>&1 || rc=$?
+                ((rc == 124 || rc == 137)) && die "$label: warm-up before round $r timed out (hang)"
+                ((rc)) && { mem_check "$label"; die "$label: warm-up before round $r failed ($rc), see $d/warm-r$r.txt"; }
+                g=$(gpu_errors "$d/warm-r$r.txt"); [[ -z $g ]] || die "$label: GPU error in the warm-up: $g"
+            fi
+        fi
         if [[ $r == 1 && -n $expect ]]; then
             local miss="" e; IFS=';' read -r -a x <<< "$expect"
             for e in "${x[@]}"; do e=$(trim "$e"); [[ -z $e ]] || grep -qF -- "$e" "$d/serve-r1.log" || miss+="${miss:+; }$e"; done
@@ -393,7 +406,8 @@ serve_run() {
                 serve_down "$label" 1; CUR_LABEL=""; SKIPPED=1; SKIP_WHY="settings not read (no: $miss)"; return 0
             fi
         fi
-        cmd=$(fill "$SWEEP_CMD" label "g9-$label" round "$r" out "$d/sweep-r$r.json")
+        local nonce=$NONCE; [[ $NONCE == round ]] && nonce=$r
+        cmd=$(fill "$SWEEP_CMD" label "g9-$label" round "$nonce" out "$d/sweep-r$r.json")
         rc=0; timeout -k 30 "$SWEEP_TIMEOUT" bash -c "$cmd" > "$d/sweep-r$r.txt" 2>&1 || rc=$?
         ((rc == 124 || rc == 137)) && die "$label: sweep round $r timed out (hang)"
         ((rc)) && { mem_check "$label"; die "$label: sweep round $r failed ($rc), see $d/sweep-r$r.txt"; }
@@ -401,7 +415,7 @@ serve_run() {
         rc=0; timeout -k 30 "$BENCH_TIMEOUT" bash -c "$cmd" > "$d/bench-r$r.txt" 2>&1 || rc=$?
         ((rc == 124 || rc == 137)) && die "$label: mtp_bench round $r timed out (hang)"
         ((rc)) && { mem_check "$label"; die "$label: mtp_bench round $r failed ($rc), see $d/bench-r$r.txt"; }
-        local g; g=$(gpu_errors "$d/serve-r$up.log" "$d/sweep-r$r.txt" "$d/bench-r$r.txt")
+        g=$(gpu_errors "$d/serve-r$up.log" "$d/sweep-r$r.txt" "$d/bench-r$r.txt")
         [[ -z $g ]] || die "$label: GPU error after round $r: $g"
         mem_check "$label"
         if [[ $RESTART_EACH_ROUND == 1 || $r == "$ROUNDS" ]]; then serve_down "$label" "$up"; up=0; fi
@@ -413,6 +427,7 @@ serve_run() {
     local files=() f
     for f in "$d"/sweep-r*.json "$d"/sweep-r*.txt; do [[ -e $f ]] && files+=("$f"); done
     say "$label: tok/s code prose tool long geo = $($REPORT toks "$d/toks.json" "${files[@]}")"
+    say "$label: $($REPORT spread "$d/toks.json" "$MIN_GAIN_PCT")"
 }
 
 # same_as_ref LABEL: compare every round's outputs with the reference (cmp_d1.py's gate); sets SWEEP_OK BENCH_OK
@@ -426,6 +441,8 @@ same_as_ref() {
     return 0
 }
 
+ref_method() { local m; m=$(sed -n 's/^method=//p' "$REF_DIR/source.txt" 2>/dev/null); printf '%s' "${m:-nonce=round warmup=0 (before 13 Dec)}"; }
+ref_method_ok() { [[ $(ref_method) == "$METHOD" ]]; }
 ref_exists() { local r; for r in $(seq 1 "$ROUNDS"); do [[ -e $REF_DIR/sweep-r$r.json ]] || return 1; done; [[ -e $REF_DIR/bench-r1.json ]]; }
 
 row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$OUT/rows.tsv"; $REPORT table "$OUT" > /dev/null || true; }
@@ -527,7 +544,10 @@ h0_step() {
     local r out
     say "step 2: depth-1 reference (H0) from $REF_HOME"
     if ref_exists; then
-        say "  reusing $REF_DIR (recorded $(stat -c %y "$REF_DIR/sweep-r1.json" | cut -d. -f1))"
+        ref_method_ok || die "$REF_DIR was recorded with $(ref_method) and this sitting measures with $METHOD; move it aside and run: g9_sitting.sh ref"
+        say "  reusing $REF_DIR (recorded $(stat -c %y "$REF_DIR/sweep-r1.json" | cut -d. -f1), $METHOD)"
+        mkdir -p "$OUT/h0-ref"
+        say "  H0 tok/s code prose tool long geo = $($REPORT toks "$OUT/h0-ref/toks.json" "$REF_DIR"/sweep-r*.json)"
         row h0-ref ref ref ref "-" "reused" "$REF_DIR"
         echo "reference: reused $REF_DIR" >> "$OUT/summary.txt"
     else
@@ -537,10 +557,15 @@ h0_step() {
         out=$($REPORT selfbench "$OUT/h0-ref" "$ROUNDS" 2>&1) || {
             row h0-ref ref "-" no "-" "STOPPED" "mtp_bench runs differ"; die "H0: $out: the reference does not repeat"; }
         say "  $out"
+        if [[ $NONCE != round ]]; then   # one nonce every round: the sweep's rounds must repeat too
+            out=$($REPORT selfsweep "$OUT/h0-ref" "$ROUNDS" 2>&1) || {
+                row h0-ref ref no "-" "-" "STOPPED" "sweep rounds differ"; die "H0: $out: the reference does not repeat"; }
+            say "  $out"
+        fi
         mkdir -p "$REF_DIR"
         for r in $(seq 1 "$ROUNDS"); do cp "$OUT/h0-ref/sweep-r$r.json" "$OUT/h0-ref/bench-r$r.json" "$REF_DIR/"; done
-        printf 'REF_HOME=%s\nCONFIG=%s\nBASE_ENV=%s\nROUNDS=%s\nRESTART_EACH_ROUND=%s\nSWEEP_CMD=%s\nrecorded=%s\n' "$REF_HOME" "$CONFIG" "$BASE_ENV" \
-            "$ROUNDS" "$RESTART_EACH_ROUND" "$SWEEP_CMD" "$(date -Is)" > "$REF_DIR/source.txt"
+        printf 'REF_HOME=%s\nCONFIG=%s\nBASE_ENV=%s\nROUNDS=%s\nRESTART_EACH_ROUND=%s\nSWEEP_CMD=%s\nmethod=%s\nrecorded=%s\n' "$REF_HOME" "$CONFIG" "$BASE_ENV" \
+            "$ROUNDS" "$RESTART_EACH_ROUND" "$SWEEP_CMD" "$METHOD" "$(date -Is)" > "$REF_DIR/source.txt"
         echo "reference: recorded in $REF_DIR from $REF_HOME" >> "$OUT/summary.txt"
         row h0-ref ref "ref" "ref" "-" "reference" "$REF_HOME"
         say "  reference saved in $REF_DIR (sweep-r1..$ROUNDS.json, bench-r1..$ROUNDS.json; cmp_d1.py reads the same layout)"
@@ -566,9 +591,9 @@ sitting() {
         row all-off off "$SWEEP_OK" "$BENCH_OK" "-" "FAIL" "output differs with every switch off"
         die "all-off output differs from the reference; nothing else can be judged"
     fi
-    local sg; sg=$($REPORT speedgate "$OUT/all-off/toks.json" /dev/null "$NOISE_PCT" 2>&1) || {
+    local sg; sg=$($REPORT speedgate "$OUT/all-off/toks.json" "$OUT/h0-ref/toks.json" "$NOISE_PCT" 2>&1) || {
         row all-off off yes yes "-" "FAIL" "speed out of noise"
-        say "$sg"; die "all-off is more than $NOISE_PCT % below 90.0/81.0/87.1/77.4 (or not measured)"; }
+        say "$sg"; die "all-off is more than $NOISE_PCT % below H0's medians on a prompt (or not measured)"; }
     grep -qE '^(code|prose|tool): not measured' <<< "$sg" && { row all-off off yes yes "-" "?" "tok/s not parsed"; die "tok/s not parsed from the sweep; set TOKS_RE, then: g9_sitting.sh report $OUT"; }
     say "$sg"
     row all-off off yes yes "-" "pass" ""
@@ -713,6 +738,7 @@ if [[ $MODE == ref ]]; then
     if [[ -e $OUT/h0-ref/toks.json ]]; then
         sg=$($REPORT speedgate "$OUT/h0-ref/toks.json" /dev/null "$NOISE_PCT" 2>&1 || true)
         say "reference speed against 90.0 / 81.0 / 87.1 / 77.4 (for reading; no gate in ref mode):"; say "$sg"
+        say "$($REPORT spread "$OUT/h0-ref/toks.json" "$MIN_GAIN_PCT")"
         echo "$sg" >> "$OUT/summary.txt"
         grep -qE '^(code|prose|tool): not measured' <<< "$sg" \
             && say "WARNING: tok/s not parsed from the sweep output; set TOKS_RE before run (see RUN.md)"
