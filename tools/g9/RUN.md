@@ -148,6 +148,26 @@ Every full hash that matches leaves the stamp, so a run without a stamp, or whos
 inode no longer match it, just hashes in full as before. A hash that differs stops the run and removes the stamp.
 Without `SHA_QUICK=1` nothing changes. `tools/g7/g7_convert.sh` (the drafter conversion) always hashes in full.
 
+## 2e. Registers and occupancy (regs; minutes, no GPU)
+
+```
+BRANCH=6d6a9b2 bash tools/g9/g9_sitting.sh regs
+```
+
+Reads the built `q4g_kernels` library in `build/g9/home-<commit>` (and `REGS_OLD_HOME`, default
+`build/ab-i8/radiance_home`, for comparison): it takes the gfx1201 code objects out of the `.hip_fatbin` offload
+bundles and reads each kernel's VGPRs, SGPRs, spills, LDS and scratch from its metadata note. It builds nothing,
+serves nothing and opens no GPU device, and it skips the card check, so it can run while a served run holds the
+card. Bundles compressed with zstd are opened by Python 3.14 or the `zstd` tool if either is on the host, and
+otherwise by `clang-offload-bundler` in the SDK image, run as `q4g-g9regs` with no devices and no network.
+
+It writes `build/g9/run-<time>/regs.md`: for each switch, its off and on kernel forms side by side (the forms are
+the template arguments the launch code picks: `gg_i8_kernel`'s OPT bits, `gg_gemv_kernel`'s PF bits,
+`gg_gemv_x_kernel`'s fold), with VGPRs, waves a SIMD, SGPRs, spills, LDS and scratch, and the off form's VGPRs in
+the old build. Waves a SIMD is given for a 192 KB and a 128 KB register file, since the notes don't say which RDNA4
+has. The planner's guesses (B6 q4_K 64 to 99 VGPRs, B3 and B5 20 to 25 more, B10 a quarter of the waves) sit beside
+the numbers. Every kernel's counts are also in `regs/new.json` and `regs/old.json`.
+
 ## 2b. The smaller drafter for step 7 (B11; CPU only, before the sitting)
 
 Patrick kept B11 in the sitting. `tools/g7/g7_convert.sh` makes a separate copy of the model with the smaller MTP

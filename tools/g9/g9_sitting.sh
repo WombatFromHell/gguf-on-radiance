@@ -13,6 +13,9 @@
 #   g9_sitting.sh kbench   kernel benches only, no server: build once (or reuse it), then for every switch with a
 #                          kernel bench, checksums and timing off against on, ROUNDS rounds, M=1 and M=2. No reference
 #                          and no model hash needed. Writes OUT/kbench.md (saved us a row, beyond the bench's spread?)
+#   g9_sitting.sh regs     no GPU, no build, no server: registers, spills, LDS and waves a SIMD of every switch's off
+#                          and on kernel forms, read from the built library's code-object notes (BRANCH's build, and
+#                          REGS_OLD_HOME for comparison). Safe while another run holds the card. Writes OUT/regs.md
 #   g9_sitting.sh report OUTDIR   re-render OUTDIR/results.md (after fixing TOKS_RE, say), or OUTDIR/kbench.md
 #
 # Run from the gguf-on-radiance repo root. Required for run, yolo and kbench: BRANCH (check reads it if set; ref ignores it).
@@ -96,6 +99,8 @@ BUILD_TIMEOUT=${BUILD_TIMEOUT:-7200}
 CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
 MEM_EVERY=${MEM_EVERY:-5}                  # seconds between memory samples of the serving container
 MEM_MIN_FREE_MIB=${MEM_MIN_FREE_MIB:-1024} # stop if limit - (current - file LRU) falls under this (Q4G_NGRAM=lock fills the cgroup)
+REGS_OLD_HOME=${REGS_OLD_HOME:-$REF_HOME}   # regs: the build to compare the off forms with (b4fdbf7's); empty skips it
+REGS_NAME=${REGS_NAME:-q4g-g9regs}         # regs: the container that opens compressed bundles (no GPU devices)
 SKIP_SHA=${SKIP_SHA:-0}                    # 1 skips both hashes (only for dry runs)
 # SHA_QUICK=1 (Patrick, 13 Dec): for a sequence of runs. Every full hash that matches MODEL_SHA leaves a stamp (the
 # model's path, size, modified time to the nanosecond and inode). With SHA_QUICK=1 a run's start and end compare the
@@ -142,6 +147,11 @@ gpu_errors() {  # gpu_errors FILE...: GPU error lines in our logs, and amdgpu li
 
 cleanup() {
     local rc=$?
+    if [[ $MODE == regs ]]; then   # touches nothing but its own container: another run may hold the card
+        if running "$REGS_NAME"; then podman rm -f "$REGS_NAME" > /dev/null 2>&1 || true; fi
+        [[ -n $STOPPED && -d ${OUT_ABS:-/nonexistent} ]] && echo "stopped: $STOPPED" >> "$OUT_ABS/summary.txt"
+        exit "$rc"
+    fi
     for n in "$SERVE_NAME" "$BENCH_NAME"; do
         if [[ ${OWN_SERVE:-0} == 1 || $n == "$BENCH_NAME" ]] && running "$n"; then
             say "stopping $n"; podman stop -t 60 "$n" > /dev/null 2>&1 || podman rm -f "$n" > /dev/null 2>&1 || true
@@ -903,6 +913,41 @@ kbench() {
     say "kbench done: see $OUT/kbench.md"
 }
 
+# regs: read-only. Finds q4g_kernels' library in a plugin home, takes the gfx1201 code objects out of its offload
+# bundles (in Python; a zstd bundle this machine can't open goes to the SDK image's clang-offload-bundler, run with
+# no devices and no network), and reads each kernel's resource counts from its metadata note.
+regs_lib() { find "$1" \( -name 'libq4g_kernels*.so*' -o -name 'q4g_kernels*.so*' \) -type f 2>/dev/null | sort | head -1; }
+regs_side() {  # regs_side NAME HOME: OUT/regs/NAME.json
+    local nm=$1 home=$2 so d rc=0
+    so=$(regs_lib "$home"); [[ -n $so ]] || die "regs: no q4g_kernels library under $home"
+    d=$OUT/regs/$nm; mkdir -p "$d"
+    say "regs: $nm: $so"
+    $REPORT regs-extract "$so" "$d" >> "$LOG" 2>&1 || rc=$?
+    if ((rc == 3)); then
+        podman image exists "$SDK_IMAGE" 2>/dev/null || die "regs: $so has zstd bundles and neither python3's compression.zstd, zstd nor $SDK_IMAGE is here"
+        say "regs: $nm: opening compressed bundles in $SDK_IMAGE (no devices, no network)"
+        timeout -k 10 300 podman run --rm --network none --name "$REGS_NAME" --memory 2g -v "$(abs "$d"):/w" "$SDK_IMAGE" sh -ec '
+            B=/opt/rocm/llvm/bin/clang-offload-bundler; [ -x $B ] || B=$(command -v clang-offload-bundler)
+            for f in /w/need-*.bin; do n=${f##*/need-}; n=${n%.bin}
+                for id in $($B --list --type=o --input=$f); do case $id in *gfx1201*)
+                    $B --unbundle --type=o --input=$f --targets=$id --output=/w/co-$n.elf;; esac; done
+            done' >> "$LOG" 2>&1 || die "regs: the SDK image could not open the bundles of $so (see $LOG)"
+        rc=0
+    fi
+    ((rc == 0)) || die "regs: no gfx1201 code object in $so (see $LOG)"
+    $REPORT regs-read "$d" "$OUT/regs/$nm.json" >> "$LOG" 2>&1 || die "regs: no kernel metadata in $d (see $LOG)"
+    say "regs: $nm: $(tail -1 "$LOG")"
+}
+regs() {
+    local old=none
+    [[ -d $NEW_HOME ]] || die "regs: no build at $NEW_HOME; it reads a build, it never makes one (run kbench or yolo first)"
+    regs_side new "$NEW_HOME"
+    if [[ -n $REGS_OLD_HOME && -d $REGS_OLD_HOME ]]; then regs_side old "$REGS_OLD_HOME"; old=$OUT/regs/old.json
+    else say "regs: no old build at '${REGS_OLD_HOME}', the comparison column stays empty"; fi
+    $REPORT regs-table "$OUT/regs/new.json" "$old" "$OUT/regs.md" >> "$LOG" 2>&1 || die "regs: table failed (see $LOG)"
+    say "regs done: see $OUT/regs.md"
+}
+
 plan_out() {
     echo "The sitting, in order (host-runs.md S), from $REPO:"
     echo " 0. model sha256 (also again at the end, even after a stop)"
@@ -923,16 +968,20 @@ plan_out() {
 # ---- main ----------------------------------------------------------------------------------------
 MODE=${1:-}
 case $MODE in
-    check|plan|run|ref|yolo|kbench) ;;
+    check|plan|run|ref|yolo|kbench|regs) ;;
     report) [[ -n ${2:-} ]] || { echo "usage: $0 report OUTDIR"; exit 64; }
             if [[ -e $2/kbench.tsv ]]; then $REPORT kbench "$2"; else $REPORT table "$2"; fi; exit ;;
-    *) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 64 ;;
+    *) sed -n '2,29p' "${BASH_SOURCE[0]}"; exit 64 ;;
 esac
 read_switches
 cd "$REPO"
 settle_paths
 [[ $MODE == plan ]] && { plan_out; exit 0; }
-preflight "$MODE"
+if [[ $MODE == regs ]]; then   # read-only: no card, image or port checks, so it can run beside a served run
+    [[ -n $COMMIT ]] || { echo "regs: set BRANCH to the built commit (BRANCH=6d6a9b2 reads build/g9/home-6d6a9b29c0f7)"; exit 64; }
+else
+    preflight "$MODE"
+fi
 [[ $MODE == check ]] && exit 0
 
 mkdir -p "$OUT"
@@ -958,6 +1007,10 @@ if [[ $MODE == ref ]]; then
     fi
     say "reference done"
     exit 0
+fi
+if [[ $MODE == regs ]]; then
+    say "G9 registers and occupancy: build ${COMMIT:0:12} ($NEW_HOME), output in $OUT"
+    regs; exit 0
 fi
 if [[ $MODE == kbench ]]; then
     say "G9 kernel benches only: branch ${COMMIT:0:12}, output in $OUT"

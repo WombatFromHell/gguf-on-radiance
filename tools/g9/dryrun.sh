@@ -186,6 +186,20 @@ grep -q '^| B2-1 | .*STOPPED during this bench' build/g9/run-kbgpu/kbench.md && 
 echo "== kbench hang stops"; { KBENCH_TIMEOUT=3 SWITCHES=$W/khang.conf STAMP=kbhang bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep -E 'STOP: .*timed out \(hang\)' || { echo "FAIL: kbench hang"; exit 1; }
 echo "== kbench needs BRANCH"; { BRANCH='' bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep 'set BRANCH' || { echo "FAIL: kbench without BRANCH"; exit 1; }
 echo "== report re-renders kbench.md"; bash "$G9/g9_sitting.sh" report build/g9/run-kb | grep -q '^# G9 kernel benches only' || { echo "FAIL: report kbench"; exit 1; }
+echo "== regs: read-only, beside a run that holds the card"
+mkdir -p build/g9/home-$C/radiance_home/kernels build/ab-i8/radiance_home/kernels
+python3 -I "$G9/fake_co.py" build/g9/home-$C/radiance_home/kernels/libq4g_kernels.so new
+python3 -I "$G9/fake_co.py" build/ab-i8/radiance_home/kernels/libq4g_kernels.so old
+sleep 60 & echo $! > "$ST/q4g-serve.pid"; HOLD=$!   # the fake podman now lists q4g-serve as running
+STAMP=regs bash "$G9/g9_sitting.sh" regs > "$W/regs.out" 2>&1 || { tail -20 "$W/regs.out"; kill $HOLD; exit 1; }
+kill -0 $HOLD 2>/dev/null || { echo "FAIL: regs stopped the running server"; exit 1; }
+kill $HOLD; wait $HOLD 2>/dev/null || true; rm -f "$ST/q4g-serve.pid"
+G=build/g9/run-regs/regs.md; sed -n '/^| Switch/,/^$/p' $G
+grep -q '^| B6.early | 1 | 64 → 99 | 16 → 12 / 16 → 9 | 0 | q4_K from 64 to 99 VGPRs |' $G && grep -q '^| B10 | 1 | 93 → 120 | 16 → 12 / 10 → 8 |' $G \
+  && grep -q '^| B6.both | 1 | 64 → 112 | .* | 4 |' $G && grep -q '^| B4 | none (off forms with no on form: 1) |' $G \
+  && grep -q '^| gg_i8_kernel<iq2_s, R4dUnchained, 0> | gg_i8_kernel<iq2_s, R4dUnchained, 1> | 93 → 99 | .* | 93 |$' $G \
+  && grep -q '| not in the old build |$' $G && grep -q '15 kernels from' build/g9/run-regs/sitting.log && ! grep -q 'build:' build/g9/run-regs/sitting.log || { echo "FAIL: regs table"; exit 1; }
+echo "== regs needs a build"; { BRANCH=base0 STAMP=regs2 bash "$G9/g9_sitting.sh" regs || true; } > "$W/regs2.out" 2>&1; grep -q 'STOP: regs: no build at' "$W/regs2.out" || { echo "FAIL: regs without a build"; exit 1; }
 echo "== SHA_QUICK=1 with changed model bytes: stops, stamp removed"; printf 'X' | dd of="$(ls build/model/*.rad)" bs=1 seek=5 conv=notrunc status=none
 { SHA_QUICK=1 YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=quick3 bash "$G9/g9_sitting.sh" yolo || true; } > "$W/quick3.out" 2>&1; grep -q 'STOP: model sha256 differs' "$W/quick3.out" && [[ ! -e build/g9/model-sha.stamp ]] || { echo "FAIL: changed model not caught"; exit 1; }
 "$W/bin/podman" ps | grep -q . && { echo "FAIL: something left resident"; exit 1; }

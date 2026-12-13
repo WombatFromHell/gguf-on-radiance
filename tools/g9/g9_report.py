@@ -22,6 +22,7 @@
                                               checksum differs or a row is missing a checksum
   g9_report.py gbs BENCH.txt TYPE             lowest GB/s for TYPE's gate_up at M=1 (10 experts), off or on
   g9_report.py table OUTDIR                   writes OUTDIR/results.md from OUTDIR/rows.tsv
+  g9_report.py regs-extract LIB.so DIR / regs-read DIR OUT.json / regs-table NEW.json OLD.json OUT.md: the regs mode
   g9_report.py kbench OUTDIR                  writes OUTDIR/kbench.md from OUTDIR/kbench.tsv and kernel/*.txt (bench-only mode)
 
 tok/s comes from the sweep JSON (prompts.NAME.decode_tps, the format coder-expert-i8/cmp_d1.py reads). Otherwise
@@ -30,7 +31,7 @@ the env var TOKS_RE (a regex with named groups `name` and `tps`, applied to each
 fields, then lines like "code ... 90.1 tok/s". If nothing parses the value is "?", and g9_sitting.sh stops at
 its first speed gate so the parser can be fixed and `g9_sitting.sh report OUTDIR` rerun.
 """
-import json, math, os, re, statistics, sys
+import json, math, os, re, statistics, struct, sys, zlib
 
 NAMES = ("code", "prose", "tool", "long")
 BASELINE = {"code": 90.0, "prose": 81.0, "tool": 87.1, "long": 77.4}  # plan 0d, depth 1 forced, 13 Dec
@@ -581,10 +582,423 @@ def cmd_kbench(args):
     print("\n".join(lines))
 
 
+# ---- regs: register and occupancy read-out from the built q4g_kernels library (no GPU) ----------------------------
+# The plugin's device code sits in the .so's .hip_fatbin section as clang offload bundles, plain or compressed
+# ("CCOB"). Each bundle holds one code object a target; the gfx1201 one is an ELF whose NT_AMDGPU_METADATA note is
+# msgpack with every kernel's VGPR, SGPR, spill, LDS and scratch counts.
+BUNDLE, CCOB = b"__CLANG_OFFLOAD_BUNDLE__", b"CCOB"
+
+
+def _elf_sections(b):
+    """(name, type, offset, size) of an ELF64 little-endian file's sections."""
+    if b[:4] != b"\x7fELF" or b[4] != 2 or b[5] != 1:
+        raise ValueError("not an ELF64 little-endian file")
+    shoff, = struct.unpack_from("<Q", b, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", b, 0x3A)
+    secs = [struct.unpack_from("<IIQQQQ", b, shoff + i * shentsize) for i in range(shnum)]
+    stroff = secs[shstrndx][4] if shnum else 0
+    out = []
+    for nm, ty, _fl, _ad, off, sz in secs:
+        e = b.index(b"\0", stroff + nm)
+        out.append((b[stroff + nm:e].decode("ascii", "replace"), ty, off, sz))
+    return out
+
+
+def _zstd(data):
+    try:
+        from compression import zstd   # Python 3.14
+        return zstd.decompress(data)
+    except ImportError:
+        pass
+    import shutil
+    import subprocess
+    if shutil.which("zstd"):
+        return subprocess.run(["zstd", "-dcq"], input=data, stdout=subprocess.PIPE, check=True).stdout
+    return None
+
+
+def _bundles(blob):
+    """Split a fatbin blob into its bundles: (kind, bytes). kind is plain or ccob."""
+    out, i = [], 0
+    while True:
+        p, c = blob.find(BUNDLE, i), blob.find(CCOB, i)
+        cand = [x for x in (p, c) if x >= 0]
+        if not cand:
+            return out
+        j = min(cand)
+        if j == p:
+            n, = struct.unpack_from("<Q", blob, j + 24)
+            end, k = j + 32, j + 32
+            for _ in range(n):
+                off, sz, idl = struct.unpack_from("<QQQ", blob, k)
+                k += 24 + idl
+                end = max(end, j + off + sz)
+            out.append(("plain", blob[j:end]))
+            i = end
+        else:
+            ver, = struct.unpack_from("<H", blob, j + 4)
+            if ver == 1:   # no total size: up to the next bundle
+                nxt = [x for x in (blob.find(BUNDLE, j + 4), blob.find(CCOB, j + 4)) if x >= 0]
+                end = min(nxt) if nxt else len(blob)
+            elif ver == 2:
+                end = j + struct.unpack_from("<I", blob, j + 8)[0]
+            else:
+                end = j + struct.unpack_from("<Q", blob, j + 8)[0]
+            out.append(("ccob", blob[j:end]))
+            i = end
+
+
+def _ccob_open(b):
+    """A compressed bundle's plain bytes, or None when it is zstd and no zstd decoder is on this machine."""
+    ver, meth = struct.unpack_from("<HH", b, 4)
+    hdr = {1: 20, 2: 24}.get(ver, 32)
+    data = b[hdr:]
+    if meth == 0:
+        return zlib.decompress(data)
+    if meth == 1:
+        return _zstd(data)
+    raise ValueError(f"compressed bundle with method {meth}")
+
+
+def _plain_entries(b):
+    n, = struct.unpack_from("<Q", b, 24)
+    k, out = 32, []
+    for _ in range(n):
+        off, sz, idl = struct.unpack_from("<QQQ", b, k)
+        tid = b[k + 24:k + 24 + idl].decode("ascii", "replace")
+        k += 24 + idl
+        out.append((tid, b[off:off + sz]))
+    return out
+
+
+def cmd_regs_extract(args):
+    """regs-extract LIB.so DIR [TARGET]: write DIR/co-N.elf for every TARGET (gfx1201) code object in LIB's bundles.
+    A zstd bundle this machine can't open goes to DIR/need-N.bin; exit 3 if any did (open them in the SDK image)."""
+    so, d = args[0], args[1]
+    tgt = args[2] if len(args) > 2 else "gfx1201"
+    os.makedirs(d, exist_ok=True)
+    b = open(so, "rb").read()
+    secs = {n: (o, s) for n, _t, o, s in _elf_sections(b)}
+    blob = b[secs[".hip_fatbin"][0]:][:secs[".hip_fatbin"][1]] if ".hip_fatbin" in secs else b
+    nco = nneed = 0
+    for n, (kind, bb) in enumerate(_bundles(blob)):
+        if kind == "ccob":
+            plain = _ccob_open(bb)
+            if plain is None:
+                open(os.path.join(d, f"need-{n}.bin"), "wb").write(bb); nneed += 1
+                continue
+            bb = plain
+        for tid, co in _plain_entries(bb):
+            if tgt in tid and co[:4] == b"\x7fELF":
+                open(os.path.join(d, f"co-{n}.elf"), "wb").write(co); nco += 1
+    print(f"{so}: {nco} {tgt} code objects, {nneed} compressed bundles left for the SDK image"
+          f"{' (no .hip_fatbin section: scanned the whole file)' if '.hip_fatbin' not in secs else ''}")
+    sys.exit(3 if nneed else (0 if nco else 2))
+
+
+def _mp(b, i):
+    """A small msgpack reader: (value, next index)."""
+    c = b[i]
+    if c <= 0x7F: return c, i + 1
+    if c >= 0xE0: return c - 256, i + 1
+    if 0x80 <= c <= 0x8F: return _mp_map(b, i + 1, c & 15)
+    if 0x90 <= c <= 0x9F: return _mp_arr(b, i + 1, c & 15)
+    if 0xA0 <= c <= 0xBF: n = c & 31; return b[i + 1:i + 1 + n].decode("utf-8", "replace"), i + 1 + n
+    if c == 0xC0: return None, i + 1
+    if c in (0xC2, 0xC3): return c == 0xC3, i + 1
+    fx = {0xCC: "B", 0xCD: ">H", 0xCE: ">I", 0xCF: ">Q", 0xD0: "b", 0xD1: ">h", 0xD2: ">i", 0xD3: ">q", 0xCA: ">f", 0xCB: ">d"}
+    if c in fx:
+        f = fx[c]; return struct.unpack_from(f, b, i + 1)[0], i + 1 + struct.calcsize(f)
+    ln = {0xD9: ">B", 0xDA: ">H", 0xDB: ">I", 0xC4: ">B", 0xC5: ">H", 0xC6: ">I"}
+    if c in ln:
+        f = ln[c]; n = struct.unpack_from(f, b, i + 1)[0]; j = i + 1 + struct.calcsize(f)
+        v = b[j:j + n]; return (v.decode("utf-8", "replace") if c >= 0xD9 else v), j + n
+    if c in (0xDC, 0xDD):
+        f = ">H" if c == 0xDC else ">I"; n = struct.unpack_from(f, b, i + 1)[0]; return _mp_arr(b, i + 1 + struct.calcsize(f), n)
+    if c in (0xDE, 0xDF):
+        f = ">H" if c == 0xDE else ">I"; n = struct.unpack_from(f, b, i + 1)[0]; return _mp_map(b, i + 1 + struct.calcsize(f), n)
+    raise ValueError(f"msgpack byte {c:#x} at {i}")
+
+
+def _mp_arr(b, i, n):
+    out = []
+    for _ in range(n):
+        v, i = _mp(b, i); out.append(v)
+    return out, i
+
+
+def _mp_map(b, i, n):
+    out = {}
+    for _ in range(n):
+        k, i = _mp(b, i); v, i = _mp(b, i); out[k] = v
+    return out, i
+
+
+def _co_kernels(path):
+    b = open(path, "rb").read()
+    for _n, ty, off, sz in _elf_sections(b):
+        if ty != 7:   # SHT_NOTE
+            continue
+        k = off
+        while k + 12 <= off + sz:
+            nsz, dsz, nty = struct.unpack_from("<III", b, k)
+            name = b[k + 12:k + 12 + nsz].rstrip(b"\0")
+            d0 = k + 12 + ((nsz + 3) & ~3)
+            if name == b"AMDGPU" and nty == 32:
+                md, _ = _mp(b, d0)
+                return md.get("amdhsa.kernels", [])
+            k = d0 + ((dsz + 3) & ~3)
+    return []
+
+
+KEYS = [".vgpr_count", ".sgpr_count", ".vgpr_spill_count", ".sgpr_spill_count", ".group_segment_fixed_size",
+        ".private_segment_fixed_size", ".max_flat_workgroup_size", ".wavefront_size", ".uses_dynamic_stack"]
+
+
+def cmd_regs_read(args):
+    """regs-read DIR OUT.json: every kernel's resource counts from DIR/co-*.elf, keyed by its symbol."""
+    d, out, ks = args[0], args[1], {}
+    for f in sorted(os.listdir(d)):
+        if f.startswith("co-") and f.endswith(".elf"):
+            for k in _co_kernels(os.path.join(d, f)):
+                nm = k.get(".name") or (k.get(".symbol") or "").removesuffix(".kd")
+                ks[nm] = {x: k.get(x) for x in KEYS}
+    json.dump(ks, open(out, "w"), indent=1, sort_keys=True)
+    print(f"{len(ks)} kernels from {d}")
+    sys.exit(0 if ks else 2)
+
+
+# Itanium-mangled template arguments, enough for these kernels' names (ints, bools, plain and nested class names).
+def _src_name(s, i):
+    j = i
+    while s[j].isdigit():
+        j += 1
+    n = int(s[i:j]); return s[j:j + n], j + n
+
+
+def _mtype(s, i):
+    c = s[i]
+    if c.isdigit():
+        nm, j = _src_name(s, i)
+        if j < len(s) and s[j] == "I":
+            a, j = _margs(s, j); nm += "<" + ",".join(a) + ">"
+        return nm, j
+    if c in "PRKVO":
+        t, j = _mtype(s, i + 1); return c + t, j
+    if c == "N":
+        j, parts = i + 1, []
+        while s[j] != "E":
+            if s[j] == "I":
+                a, j = _margs(s, j); parts[-1] += "<" + ",".join(a) + ">"
+            else:
+                t, j = _mtype(s, j); parts.append(t)
+        return "::".join(parts), j + 1
+    if c == "S":
+        if s[i + 1] == "t":
+            t, j = _mtype(s, i + 2); return "std::" + t, j
+        if s[i + 1] in "abiosd":
+            return s[i:i + 2], i + 2
+        k = s.index("_", i); return s[i:k + 1], k + 1   # S_ or S<id>_: a substitution
+    if c == "D":
+        m = re.match(r"DF\d+[b_]?", s[i:])
+        if m: return m.group(0), i + len(m.group(0))
+        return s[i:i + 2], i + 2
+    if c == "u":
+        return _src_name(s, i + 1)
+    if c.islower():
+        return c, i + 1
+    raise ValueError(f"mangled type at {i}: {s[i:i + 8]}")
+
+
+def _marg(s, i):
+    if s[i] == "L":
+        t, j = _mtype(s, i + 1)
+        k = s.index("E", j); v = s[j:k]
+        if t == "b": v = "true" if v == "1" else "false"
+        elif v.startswith("n"): v = "-" + v[1:]
+        return v, k + 1
+    if s[i] == "J":
+        j, a = i + 1, []
+        while s[j] != "E":
+            x, j = _marg(s, j); a.append(x)
+        return "{" + ",".join(a) + "}", j + 1
+    return _mtype(s, i)
+
+
+def _margs(s, i):
+    j, a = i + 1, []
+    while s[j] != "E":
+        x, j = _marg(s, j); a.append(x)
+    return a, j + 1
+
+
+def kname(m):
+    """(template name, [args]) of a mangled kernel name, or (m, None) if it isn't one this reader knows."""
+    try:
+        if not m.startswith("_Z"):
+            return m, None
+        i = 2
+        if m[i] == "N":
+            i += 1; nm = None
+            while m[i] != "E":
+                if m[i] == "I":
+                    a, i = _margs(m, i)
+                    if m[i] == "E": return nm, a
+                else:
+                    nm, i = _src_name(m, i)
+            return nm, []
+        nm, i = _src_name(m, i)
+        if i < len(m) and m[i] == "I":
+            a, _ = _margs(m, i); return nm, a
+        return nm, []
+    except (ValueError, IndexError):
+        return m, None
+
+
+GGTY = {"0": "q4_K", "1": "iq4_xs", "2": "iq2_s", "3": "iq3_s", "4": "q2_0", "5": "iq4_nl", "6": "iq3_xxs", "7": "f32", "8": "iq2_s sb2"}
+UP, DOWN, DENSE = {"2", "3", "6", "8"}, {"4", "5"}, {"0", "1", "5"}
+
+
+def _set(i, v):
+    return lambda a: a[:i] + [v] + a[i + 1:]
+
+
+def _plus(v):
+    return lambda a: a + [v]
+
+
+def _orbit(i, bit):
+    return lambda a: a[:i] + [str(int(a[i]) | bit)] + a[i + 1:]
+
+
+# switch -> rules (off template, {arg index: allowed values}, on template, off args -> on args). The forms are the
+# template arguments g9-stack's launch code picks (q4g_kernels.hip: gg_i8_kernel's OPT bits kI8Early 1, kI8Tri 8,
+# kI8Silu 16, kI8Nt 32; gg_gemv_kernel's PF bits 1 early, 2 next; gg_gemv_x_kernel's XF 1 regroup, 2 silu, 3 act,
+# 4 pair, 8 NT; type 8 is iq2_s in sb2 super-blocks).
+REGS_RULES = {
+    "B2-1": [("gg_i8_kernel", {0: UP, 2: {"0"}}, "gg_i8_kernel", _set(2, "1"))],
+    "B1": [("gg_i8_kernel", {0: DOWN, 2: {"0"}}, "gg_i8_kernel", _set(2, "8"))],
+    "B6.early": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "1"))],
+    "B6.next": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "2"))],
+    "B6.both": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "3"))],
+    "B5": [("gg_gemv_kernel", {2: {"false"}, 5: {"0"}}, "gg_gemv_x_kernel", _plus("1"))],
+    "B3": [("gg_i8_kernel", {0: DOWN, 2: {"0"}}, "gg_i8_kernel", _set(2, "16")),
+           ("gg_gemv_kernel", {2: {"true"}, 5: {"0"}}, "gg_gemv_x_kernel", _plus("2"))],
+    "B4": [("gg_gemv_kernel", {2: {"false"}, 5: {"0"}}, "gg_gemv_x_kernel", _plus("3"))],
+    "B13": [("gg_gemv_kernel", {2: {"false"}, 5: {"0"}}, "gg_gemv_x_kernel", _plus("4"))],
+    "B8.moe": [("gg_i8_kernel", {2: {"0", "1"}}, "gg_i8_kernel", _orbit(2, 32))],
+    "B8.dense": [("gg_gemv_kernel", {2: {"false"}, 5: {"0"}}, "gg_gemv_x_kernel", _plus("8"))],
+    "B10": [("gg_i8_kernel", {0: {"2"}}, "gg_i8_kernel", _set(0, "8"))],
+}
+REGS_GUESS = {   # the planner's guesses, 13 Dec, for checking against the build
+    "B6.early": "q4_K from 64 to 99 VGPRs", "B6.next": "q4_K from 64 to 99 VGPRs", "B6.both": "q4_K from 64 to 99 VGPRs",
+    "B3": "20 to 25 more registers", "B5": "20 to 25 more registers",
+    "B10": "a quarter of the waves a SIMD lost", "B1": "fills idle lanes (no register claim)",
+}
+VGPR_FILES = ((1536, 24, "192 KB"), (1024, 16, "128 KB"))   # wave32 VGPRs a lane and allocation granule (LLVM's gfx11/12)
+MAX_WAVES, LDS_WGP, SIMD_WGP = 16, 65536, 4
+
+
+def waves_vgpr(v, total, gran):
+    if not isinstance(v, int) or v <= 0:
+        return MAX_WAVES
+    return min(MAX_WAVES, total // (-(-v // gran) * gran))
+
+
+def waves_lds(k):
+    lds, wg = k.get(".group_segment_fixed_size") or 0, k.get(".max_flat_workgroup_size") or 256
+    if not lds:
+        return MAX_WAVES
+    return min(MAX_WAVES, (LDS_WGP // lds) * -(-wg // (k.get(".wavefront_size") or 32)) // SIMD_WGP)
+
+
+def waves(k, f):
+    return min(waves_vgpr(k.get(".vgpr_count"), *VGPR_FILES[f][:2]), waves_lds(k))
+
+
+def _klabel(t, a):
+    if a and a[0] in GGTY and t.startswith("gg_"):
+        a = [GGTY[a[0]]] + a[1:]
+    a = ["u16" if x == "t" else x for x in a]
+    return f"{t}<{', '.join(a)}>"
+
+
+def _arrow(a, b):
+    a = "?" if a is None else a; b = "?" if b is None else b
+    return f"{a}" if a == b else f"{a} → {b}"
+
+
+def cmd_regs_table(args):
+    """regs-table NEW.json OLD.json|none OUT.md [SWITCH ...]: per switch, its off and on kernel forms in the new build
+    side by side (VGPRs, waves a SIMD, SGPRs, spills, LDS, scratch), and the off form's VGPRs in the old build."""
+    new = load(args[0]); old = load(args[1]) if args[1] != "none" else {}
+    want = args[3:] or list(REGS_RULES)
+    parsed = {m: kname(m) for m in new}
+    by = {}
+    for m, (t, a) in parsed.items():
+        if a is not None:
+            by[(t, tuple(a))] = m
+    oldby = {}
+    for m in old:
+        t, a = kname(m)
+        if a is not None:
+            oldby[(t, tuple(a))] = m
+    unk = sorted(m for m, (_t, a) in parsed.items() if a is None)
+    L = ["# G9 registers and occupancy (no GPU)", "",
+         f"From the built library's code-object notes: {len(new)} kernels in the new build"
+         + (f", {len(old)} in the old" if old else "") + ". Waves a SIMD is the lower of the VGPR limit and the LDS "
+         "limit (64 KB a WGP, the kernel's launch bound as its block), at most 16 (wave32). RDNA4's register file size "
+         "is not in the notes, so the VGPR limit is given for a 192 KB file (1536 a lane, granule 24) and a 128 KB one "
+         "(1024, granule 16). A form the launch code never picks is not in the build and is not listed.", "",
+         "| Switch | Forms found | VGPRs off → on (largest) | Waves a SIMD 192 KB / 128 KB (lowest) | Spills on | Planner's guess |",
+         "|---|---|---|---|---|---|"]
+    detail = []
+    for sw in want:
+        rows = []
+        miss = 0
+        for ot, cond, nt, fn in REGS_RULES.get(sw, []):
+            for (t, a), m in sorted(by.items()):
+                if t != ot or any(a[i] not in v for i, v in cond.items() if i < len(a)) or any(i >= len(a) for i in cond):
+                    continue
+                on = by.get((nt, tuple(fn(list(a)))))
+                if not on:
+                    miss += 1; continue
+                rows.append((t, list(a), new[m], nt, kname(on)[1], new[on], old.get(oldby.get((t, a), ""), None)))
+        if not rows:
+            L.append(f"| {sw} | none{f' (off forms with no on form: {miss})' if miss else ''} | | | | {REGS_GUESS.get(sw, '')} |")
+            continue
+        vo = max(r[2].get(".vgpr_count") or 0 for r in rows); vn = max(r[5].get(".vgpr_count") or 0 for r in rows)
+        w = [(min(waves(r[2], f) for r in rows), min(waves(r[5], f) for r in rows)) for f in (0, 1)]
+        sp = sum((r[5].get(".vgpr_spill_count") or 0) + (r[5].get(".sgpr_spill_count") or 0) for r in rows)
+        L.append(f"| {sw} | {len(rows)} | {_arrow(vo, vn)} | {_arrow(w[0][0], w[0][1])} / {_arrow(w[1][0], w[1][1])} | {sp} | {REGS_GUESS.get(sw, '')} |")
+        detail += ["", f"## {sw}" + (f" (planner: {REGS_GUESS[sw]})" if sw in REGS_GUESS else ""), "",
+                   "| Off form | On form | VGPRs | Waves 192 KB | Waves 128 KB | SGPRs | Spills v/s | LDS B | Scratch B | Old build off VGPRs |",
+                   "|---|---|---|---|---|---|---|---|---|---|"]
+        for t, a, ko, nt, an, kn, ok in rows:
+            g = lambda k, x: k.get(x)
+            detail.append("| " + " | ".join(c.replace("|", "/") for c in [
+                _klabel(t, a), _klabel(nt, an), _arrow(g(ko, ".vgpr_count"), g(kn, ".vgpr_count")),
+                _arrow(waves(ko, 0), waves(kn, 0)), _arrow(waves(ko, 1), waves(kn, 1)),
+                _arrow(g(ko, ".sgpr_count"), g(kn, ".sgpr_count")),
+                _arrow(f"{g(ko, '.vgpr_spill_count') or 0}/{g(ko, '.sgpr_spill_count') or 0}", f"{g(kn, '.vgpr_spill_count') or 0}/{g(kn, '.sgpr_spill_count') or 0}"),
+                _arrow(g(ko, ".group_segment_fixed_size"), g(kn, ".group_segment_fixed_size")),
+                _arrow(g(ko, ".private_segment_fixed_size"), g(kn, ".private_segment_fixed_size")),
+                str(ok.get(".vgpr_count")) if ok else "not in the old build"]) + " |")
+        if miss:
+            detail.append(f"\nOff forms with no on form in the build (the launch code picks none for them): {miss}.")
+    L += ["", "B7 (n-gram table, host side), B12 (draft window) and the drafter have no kernel of their own."]
+    L += detail
+    if unk:
+        L += ["", f"{len(unk)} kernel names this reader couldn't split into template arguments (listed in the JSON)."]
+    open(args[2], "w").write("\n".join(L) + "\n")
+    print("\n".join(L))
+
+
 if __name__ == "__main__":
     cmds = {"cmp": cmd_cmp, "toks": cmd_toks, "speedgate": cmd_speedgate, "faster": cmd_faster,
             "kernel": cmd_kernel, "gbs": cmd_gbs, "table": cmd_table, "same": cmd_same, "selfbench": cmd_selfbench, "fasterany": cmd_fasterany,
-            "spread": cmd_spread, "selfsweep": cmd_selfsweep, "keep": cmd_keep, "better": cmd_better, "kbench": cmd_kbench}
+            "spread": cmd_spread, "selfsweep": cmd_selfsweep, "keep": cmd_keep, "better": cmd_better, "kbench": cmd_kbench,
+            "regs-extract": cmd_regs_extract, "regs-read": cmd_regs_read, "regs-table": cmd_regs_table}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__); sys.exit(64)
     cmds[sys.argv[1]](sys.argv[2:])
