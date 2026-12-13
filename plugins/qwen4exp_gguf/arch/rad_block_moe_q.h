@@ -67,6 +67,7 @@
 #define RAD_BLOCK_MOE_Q_H
 
 #include "rad_linear.h"
+#include "q4g_fold_types.h"
 #include "rad_block_glm_router.h"
 #include "rad_device.h"
 
@@ -1778,9 +1779,7 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                 c.swiglu_alpha == 0 && c.situ_gate_cap <= 0 && c.situ_up_cap <= 0 && g.world == 1 &&
                 act_bf16() && rad_op_declared(b, "q4g_moe_gemm_ggml_silu")) {
                 const char* const ty = ggml_ty[1];
-                bool served = false;
-                for (const char* t : { "q4_K", "iq4_xs", "iq2_s", "iq3_s", "q2_0", "iq4_nl" })
-                    if (ty && !std::strcmp(ty, t)) served = true;
+                const bool served = q4g_fold_type_ok(ty);
                 if (served) {
                     const int64_t m_hi = c.rows < 16 ? c.rows : 16;
                     const rad_op o = RAD_OP_OPT(
@@ -2332,9 +2331,7 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                 RadEncoding ed{};
                 const char* const ty =
                     weight_enc(b, nm.f("blk.%d.ffn_down_shexp.weight", l), &ed) ? ggml_type_of(ed) : nullptr;
-                bool served = false;
-                for (const char* t : { "q4_K", "iq4_xs", "iq2_s", "iq3_s", "q2_0", "iq4_nl" })
-                    if (ty && !std::strcmp(ty, t)) served = true;
+                const bool served = q4g_fold_type_ok(ty);
                 if (served) {
                     const int64_t m_hi = c.rows < 16 ? c.rows : 16;
                     const rad_op o = RAD_OP_OPT(
@@ -2365,9 +2362,7 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                     weight_enc(b, nm.f("blk.%d.ffn_swiglu_gate_shexp.weight", l), &eg) ? ggml_type_of(eg) : nullptr;
                 const char* const tu =
                     weight_enc(b, nm.f("blk.%d.ffn_up_shexp.weight", l), &eu) ? ggml_type_of(eu) : nullptr;
-                bool served = false;
-                for (const char* t : { "q4_K", "iq4_xs", "iq2_s", "iq3_s", "q2_0", "iq4_nl" })
-                    if (tg && !std::strcmp(tg, t)) served = true;
+                const bool served = q4g_fold_type_ok(tg);
                 if (served && tu && !std::strcmp(tg, tu)) {
                     const int64_t m_hi = c.rows < 16 ? c.rows : 16;
                     const rad_op o = RAD_OP_OPT(

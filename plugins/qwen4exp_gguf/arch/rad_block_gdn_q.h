@@ -36,6 +36,7 @@
 #define RAD_BLOCK_GDN_Q_H
 
 #include "rad_linear.h"
+#include "q4g_fold_types.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -580,9 +581,7 @@ inline int GdnQ::declare(RadBuilder* b, Names& nm, const Geom& geom, const Confi
             rad_op_declared(b, "q4g_gemm_nt_ggml_regroup")) {
             RadEncoding eo{};
             const char* const ty = weight_enc(b, nm.f("blk.%d.ssm_out.weight", l), &eo) ? ggml_type_of(eo) : nullptr;
-            bool served = false;
-            for (const char* t : { "q4_K", "iq4_xs", "iq2_s", "iq3_s", "q2_0", "iq4_nl" })
-                if (ty && !std::strcmp(ty, t)) served = true;
+            const bool served = q4g_fold_type_ok(ty);
             if (served) {
                 const int64_t m_hi = g.max_tok < 16 ? g.max_tok : 16;
                 const rad_op o = RAD_OP_OPT(
