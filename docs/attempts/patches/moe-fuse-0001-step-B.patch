@@ -1,0 +1,1171 @@
+From 80deaf5a711685ff241c2634bc55e32aa129ee19 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 06:29:31 +0000
+Subject: [PATCH 1/2] q4g_kernels: fused int8 MoE decode path, step B
+
+Before: a decode step's routed experts ran three launches a layer under the int8
+prototype (Q4G_I8=1): int8 gate_up (re-quantising the activation in every block),
+the stock silu_mul, and int8 down (re-quantising the SwiGLU product in every block).
+
+After: q4g_quant_i8 quantises the normed input once a token, q4g_moe_i8 (act silu)
+runs gate_up with SwiGLU and the product's int8 codes in its epilogue, and
+q4g_moe_i8 (act none) runs down over those codes. The codes and every output row are
+formed by gg_i8_kernel's own arithmetic in the same order, so the outputs are the
+same bits as the three-launch chain.
+
+How: plugins/q4g_kernels/q4g_i8f.h (new, under Q4G_I8) holds the quantise kernel and
+gg_i8f_kernel<TY, TS1, TS2, ACT, SH, CH>, each with its chained form. The plugin adds
+the two ops' schemas and rows (priority 30). tests/moe_bench gains the fuseb mode,
+which compares both chains bit for bit and times them. qwen4exp_gguf's MoE block
+declares and issues the path behind Q4G_MOE_FUSE=b, up to Q4G_MOE_FUSE_ROWS tokens
+(default 2); the arch part is not compiled here. The kernel's shared-expert work
+items (SH) are in the template, but no shared type pair is instantiated until step A.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/q4g_kernels/q4g_i8f.h                | 518 +++++++++++++++++++
+ plugins/q4g_kernels/q4g_kernels.hip          |   9 +
+ plugins/q4g_kernels/q4g_plugin.cpp           |  87 +++-
+ plugins/q4g_kernels/q4g_schema.h             |  36 ++
+ plugins/qwen4exp_gguf/arch/rad_block_moe_q.h |  82 ++-
+ plugins/qwen4exp_gguf/qwen4exp_gguf.cpp      |  21 +
+ tests/moe_bench.cpp                          |  13 +-
+ tests/moe_bench.sh                           |   2 +-
+ tests/moe_bench_fuse.h                       | 184 +++++++
+ 9 files changed, 943 insertions(+), 9 deletions(-)
+ create mode 100644 plugins/q4g_kernels/q4g_i8f.h
+ create mode 100644 tests/moe_bench_fuse.h
+
+diff --git a/plugins/q4g_kernels/q4g_i8f.h b/plugins/q4g_kernels/q4g_i8f.h
+new file mode 100644
+index 0000000..829508d
+--- /dev/null
++++ b/plugins/q4g_kernels/q4g_i8f.h
+@@ -0,0 +1,518 @@
++/* q4g_i8f.h -- the fused int8 expert path (Coder MoE fusion, steps B and A). Included by q4g_kernels.hip at the end of
++ * its namespace, under Q4G_I8, so every helper of the int8 prototype is in scope.
++ *
++ * Step B: the activation is quantised once a token (q4g_quant_i8) instead of once a block of gg_i8_kernel, and the
++ * routed gate_up launch ends with the activation (silu(gate) * up, as stock silu_mul) and quantises its own output for
++ * the down launch, so the separate silu_mul launch and the down kernel's restaging go. The codes are formed by exactly
++ * gg_i8_kernel's staging arithmetic, in the same order, and every output row is the same wave sum over the same lanes,
++ * so the outputs are the same bits as gg_i8_kernel -> silu_mul -> gg_i8_kernel.
++ *
++ * Step A: the shared expert rides in the same launches as an extra expert: its gate and up rows (gate_up launch,
++ * reading the same token codes) and its down rows (down launch, reading its own codes from the gate_up epilogue) are
++ * work items after the routed ones. It becomes int8 like the routed experts (today it runs the exact gemm_nt_ggml).
++ *
++ * gg_i8f_kernel<TY, TS1, TS2, ACT, SH, CH>
++ *   TY   routed weight type; TS1 / TS2 the shared gate / up types (gate_up) or TS1 the shared down type (down)
++ *   ACT  1: gate_up with the silu epilogue and quantised output; 0: a plain projection (down)
++ *   SH   1: shared-expert items follow the routed ones */
++#pragma once
++
++/* ===== unit loaders: Gg<T>::load (step A adds the shared expert's q4_K and iq4_xs). */
++template <int T> struct I8L {
++    static constexpr int NR = Gg<T>::NR;
++    __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) { Gg<T>::load(b, u, r); }
++};
++
++/* ===== one quantised 32-value group, exactly as gg_i8_kernel stages it: scale am / 127, codes rint(v * 127 / am)
++ * clamped to +-127, their integer sum. `perm`: plane order (I8U<GG_Q2_0>), byte 4 c + t holds value 16 (c >> 2) +
++ * 4 t + (c & 3). */
++__device__ __forceinline__ void gg_q8_group(const float* v, bool perm, uint32_t* dst, float* sx, int* sq) {
++    float am = 0.0f;
++#pragma unroll
++    for (int c = 0; c < 32; ++c) am = fmaxf(am, fabsf(v[c]));
++    const float inv = am > 0.0f ? 127.0f / am : 0.0f;
++    *sx = am / 127.0f;
++    int qv[32];
++    int qs = 0;
++#pragma unroll
++    for (int c = 0; c < 32; ++c) {
++        const int q = (int)__builtin_rintf(v[c] * inv);
++        qv[c] = q > 127 ? 127 : q < -127 ? -127 : q;
++        qs += qv[c];
++    }
++    *sq = qs;
++#pragma unroll
++    for (int c = 0; c < 8; ++c) {
++        uint32_t w = 0;
++#pragma unroll
++        for (int t = 0; t < 4; ++t) {
++            const int src = perm ? (c >> 2) * 16 + 4 * t + (c & 3) : 4 * c + t;
++            w |= ((uint32_t)qv[src] & 0xffu) << (8 * t);
++        }
++        dst[c] = w;
++    }
++}
++
++/* ===== q4g_quant_i8: q[m, :] and a[m, :] (ng scales, then ng sums as int bits) for each bf16 row. A thread a group. */
++struct GgQ8Args {
++    const uint16_t* x;
++    long long x_ld;
++    uint8_t* q;
++    float* a;
++    int M, K, perm, x_al;
++};
++/* CH `r4dchain`: the chained form (r4d_chain.h); a block past the rows still adds to the counter. */
++template <class CH>
++__global__ __launch_bounds__(256) void gg_quant_i8_kernel(GgQ8Args A) {
++    if (CH::on) r4d_chain_wait();
++    const int ng = A.K / 32, m = (int)blockIdx.y, g = (int)blockIdx.x * 256 + (int)threadIdx.x;
++    if (m < A.M && g < ng) {
++        const uint16_t* xr = A.x + (long long)m * A.x_ld;
++        float v[32];
++#pragma unroll
++        for (int c = 0; c < 4; ++c) gg_x8(xr + g * 32 + 8 * c, A.x_al != 0, v + 8 * c);
++        float sx;
++        int sq;
++        gg_q8_group(v, A.perm != 0, (uint32_t*)(A.q + (long long)m * A.K + 32 * g), &sx, &sq);
++        A.a[(long long)m * 2 * ng + g] = sx;
++        ((int*)A.a)[(long long)m * 2 * ng + ng + g] = sq;
++    }
++    if (CH::on) r4d_chain_done();
++}
++
++/* ===== the fused expert kernel */
++struct GgI8fArgs {
++    /* routed */
++    const uint8_t* xq;                   /* input codes [AR, K] (token rows, or sorted slots with a_sorted) */
++    const float* xa;                     /* their scales and sums [AR, 2 K / 32] */
++    const uint8_t* w;
++    const uint8_t* const* wtab;
++    long long w_ld, w_es;
++    uint16_t* y;                         /* ACT 0: the output [T, N]; ACT 1: eff [T, N / 2], or null */
++    long long y_ld;
++    uint8_t* yq;                         /* ACT 1: eff's codes [T, N / 2] */
++    float* ya;                           /* ACT 1: their scales and sums [T, 2 (N / 2) / 32] */
++    const int32_t* sorted;
++    const int32_t* off;
++    int M, N, K;                         /* M = T, the sorted slots; N the weight rows (2 n_ff for ACT 1) */
++    int rgpi, ipe;                       /* ACT 0: row groups of 8 rows; ACT 1: column groups of 32 */
++    int n_expert, top_k, a_sorted, AR, perm_out;
++    /* shared (SH): gate_up reads sw1 (gate) and sw2 (up) rows, down reads sw1 */
++    const uint8_t* sw1;
++    const uint8_t* sw2;
++    long long s_ld1, s_ld2;
++    const uint8_t* sxq;
++    const float* sxa;
++    uint16_t* sy;                        /* ACT 0: the shared output [s_M, s_N]; ACT 1: its eff or null */
++    long long sy_ld;
++    uint8_t* syq;
++    float* sya;
++    int s_M, s_N, s_rgpi, s_ipe, s_perm_out;
++    int tab1_off, tab2_off, tab3_off, live_off, x_off;
++};
++
++/* One weight row against the staged codes of mc (<= 2) rows: gg_i8_kernel's inner loop, unchanged. */
++template <int TT>
++__device__ __forceinline__ void gg_i8row(const uint8_t* wr, const uint32_t* grid, const uint8_t* xq, const float* sx,
++                                         const int* sq, int K, int mc, int lane, float* res) {
++    using Q = Gg<TT>;
++    using L = I8L<TT>;
++    const int ng = K / 32, UK = K / 32;
++    uint32_t raw[3][L::NR > 4 ? L::NR : 4];
++#pragma unroll
++    for (int F = 0; F < 3; ++F) {
++        const int V = lane + 32 * F;
++        if (V < UK) L::load(wr + (long long)(V / Q::UPB) * Q::BB, V % Q::UPB, raw[F]);
++    }
++    float acc[2] = { 0.0f, 0.0f };
++#pragma unroll
++    for (int F = 0; F < 3; ++F) {
++        const int V = lane + 32 * F;
++        if (V >= UK) continue;
++        const uint32_t* xp[2] = { (const uint32_t*)(xq + 32 * V), (const uint32_t*)(xq + K + 32 * V) };
++        float part[2] = { 0.0f, 0.0f };
++        const int isum[2] = { sq[V], sq[ng + V] };
++        I8U<TT>::dot(raw[F], V % Q::UPB, grid, xp, isum, mc, part);
++#pragma unroll
++        for (int m = 0; m < 2; ++m)
++            if (m < mc) acc[m] += sx[m * ng + V] * part[m];
++    }
++#pragma unroll
++    for (int m = 0; m < 2; ++m) res[m] = m < mc ? r4d_wave_sum(acc[m]) : 0.0f;
++}
++
++/* Rows p0, p0 + 1 of a code buffer into LDS: the codes, scales and sums; a row of -1 stages zeros (what gg_i8_kernel's
++ * staging makes of a dropped slot's zero row). */
++__device__ __forceinline__ void gg_i8f_stage(const uint8_t* q, const float* a, const int* rows, int mc, int K,
++                                             uint8_t* xq, float* sx, int* sq, int tid) {
++    const int ng = K / 32, kw = K / 4;
++    for (int idx = tid; idx < mc * kw; idx += kGgThreads) {
++        const int m = idx / kw, c = idx - m * kw;
++        ((uint32_t*)xq)[m * kw + c] = rows[m] >= 0 ? ((const uint32_t*)q)[(long long)rows[m] * kw + c] : 0u;
++    }
++    for (int idx = tid; idx < mc * ng; idx += kGgThreads) {
++        const int m = idx / ng, g = idx - m * ng;
++        const long long b = (long long)rows[m] * 2 * ng;
++        sx[m * ng + g] = rows[m] >= 0 ? a[b + g] : 0.0f;
++        sq[m * ng + g] = rows[m] >= 0 ? ((const int*)a)[b + ng + g] : 0;
++    }
++}
++
++/* The silu epilogue's value: gate and up rounded to bf16 as the gate_up kernel writes them (gg_put), then stock
++ * silu_mul's formula and rounding. */
++__device__ __forceinline__ uint16_t gg_silu_bf16(float g, float u) {
++    const float gb = __uint_as_float(bf16_hi_rne_nan(g) & 0xffff0000u), ub = __uint_as_float(bf16_hi_rne_nan(u) & 0xffff0000u);
++    return f32_to_bf16((gb / (1.0f + expf(-gb))) * ub);
++}
++__device__ __forceinline__ float gg_wave_max(float v) {
++#pragma unroll
++    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor(v, o, 32));
++    return v;
++}
++__device__ __forceinline__ int gg_wave_isum(int v) {
++#pragma unroll
++    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor(v, o, 32);
++    return v;
++}
++
++/* ACT 1, one column group of 32 output columns for rows p0 .. p0 + mc - 1: each wave four columns (gate row c and up
++ * row c of the same output column), the bf16 eff to `y` and LDS, then waves 0 and 1 quantise the group into `yq`
++ * exactly as gg_q8_group would from those bf16 values. */
++template <int TG, int TU>
++__device__ __forceinline__ void gg_i8f_cg(const uint8_t* wg, long long ldg, const uint8_t* wu, long long ldu,
++                                          const uint32_t* gridg, const uint32_t* gridu, const uint8_t* xq, const float* sx,
++                                          const int* sq, int K, int n_ff, int cg, int p0, int mc, uint32_t livem,
++                                          uint16_t* y, long long y_ld, uint8_t* yq, float* ya, bool perm, float* ebuf,
++                                          int lane, int wave) {
++#pragma unroll 1
++    for (int j = 0; j < 4; ++j) {
++        const int c = 32 * cg + 4 * wave + j;
++        /* the gate row, then the up row, one at a time (two rows in flight at once need half as many waves again) */
++        float g[2] = { 0.0f, 0.0f }, u[2] = { 0.0f, 0.0f };
++#pragma unroll 1
++        for (int k = 0; k < 2; ++k) {
++            float res[2];
++            if constexpr (TG == TU) {
++                gg_i8row<TG>(k ? wu + (long long)c * ldu : wg + (long long)c * ldg, k ? gridu : gridg, xq, sx, sq, K, mc, lane, res);
++            } else {
++                if (k == 0) gg_i8row<TG>(wg + (long long)c * ldg, gridg, xq, sx, sq, K, mc, lane, res);
++                else gg_i8row<TU>(wu + (long long)c * ldu, gridu, xq, sx, sq, K, mc, lane, res);
++            }
++            if (k == 0) { g[0] = res[0]; g[1] = res[1]; } else { u[0] = res[0]; u[1] = res[1]; }
++        }
++#pragma unroll
++        for (int m = 0; m < 2; ++m) {
++            if (m >= mc) continue;
++            const bool live = (livem >> m) & 1u;
++            const uint16_t e = gg_silu_bf16(live ? g[m] : 0.0f, live ? u[m] : 0.0f);
++            if (lane == 0) {
++                if (y) y[(long long)(p0 + m) * y_ld + c] = e;
++                ebuf[m * 32 + 4 * wave + j] = __uint_as_float((uint32_t)e << 16);
++            }
++        }
++    }
++    lds_barrier();
++    if (wave < mc) {
++        const int m = wave, ng2 = n_ff / 32;
++        const float v = ebuf[m * 32 + lane];
++        const float am = gg_wave_max(fabsf(v));
++        const float inv = am > 0.0f ? 127.0f / am : 0.0f;
++        const int q0 = (int)__builtin_rintf(v * inv);
++        const int q = q0 > 127 ? 127 : q0 < -127 ? -127 : q0;
++        const int qs = gg_wave_isum(q);
++        const int rem = lane & 15;
++        const int pos = perm ? 16 * (lane >> 4) + 4 * (rem & 3) + (rem >> 2) : lane;
++        yq[(long long)(p0 + m) * n_ff + 32 * cg + pos] = (uint8_t)(q & 0xff);
++        if (lane == 0) {
++            ya[(long long)(p0 + m) * 2 * ng2 + cg] = am / 127.0f;
++            ((int*)ya)[(long long)(p0 + m) * 2 * ng2 + ng2 + cg] = qs;
++        }
++    }
++    lds_barrier();
++}
++
++/* Occupancy hint, off by default: -DQ4G_I8F_WAVES=1 asks for 16 waves a SIMD on the routed forms (at most 96
++ * registers) and 8 on the shared forms. On gfx1201 with clang 20 the 96-register cap spills the routed gate_up
++ * and down forms to scratch (16 to 80 bytes a lane), so the default lets the compiler choose; try it on the card. */
++#ifndef Q4G_I8F_WAVES
++#define Q4G_I8F_WAVES 0
++#endif
++template <int TY, int TS1, int TS2, int ACT, int SH, class CH = R4dUnchained>
++__global__ __launch_bounds__(kGgThreads)
++#if Q4G_I8F_WAVES
++__attribute__((amdgpu_waves_per_eu(SH ? 8 : 16)))
++#endif
++void gg_i8f_kernel(GgI8fArgs A) {
++    if (CH::on) r4d_chain_wait();
++    extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
++    __shared__ int s_nlive;
++    __shared__ float s_ebuf[64];
++    const int tid = (int)threadIdx.x, lane = tid & 31, wave = tid >> 5;
++    gg_load_table<TY>(gg_smem + A.tab1_off);
++    if (SH) {
++        gg_load_table<TS1>(gg_smem + A.tab2_off);
++        if (ACT) gg_load_table<TS2>(gg_smem + A.tab3_off);
++    }
++    const uint32_t* grid1 = (const uint32_t*)(gg_smem + A.tab1_off);
++    const uint32_t* grid2 = (const uint32_t*)(gg_smem + A.tab2_off);
++    const uint32_t* grid3 = (const uint32_t*)(gg_smem + A.tab3_off);
++    int* live = (int*)(gg_smem + A.live_off);
++    uint8_t* xq = gg_smem + A.x_off;
++    float* sx = (float*)(gg_smem + A.x_off + 2 * A.K);
++    int* sq = (int*)(gg_smem + A.x_off + 2 * A.K + 8 * (A.K / 32));
++    const int n_ff = A.N / 2;
++    const int nrg = ACT ? n_ff / 32 : (A.N + 7) / 8;
++    if (wave == 0) {
++        int cnt = 0;
++        for (int e0 = 0; e0 < A.n_expert; e0 += 32) {
++            const int e = e0 + lane;
++            int s0 = 0, t0 = 0;
++            if (e < A.n_expert) gg_range(A.off, e, A.n_expert, A.M, &s0, &t0);
++            const bool nz = e < A.n_expert && t0 > s0;
++            const uint32_t bal = __builtin_amdgcn_ballot_w32(nz);
++            if (nz) live[cnt + __builtin_popcount(bal & ((1u << lane) - 1u))] = e;
++            cnt += __builtin_popcount(bal);
++        }
++        if (lane == 0) s_nlive = cnt;
++    }
++    __syncthreads();
++    const int n_routed = s_nlive * A.ipe;
++    const int n_items = n_routed + (SH ? A.s_ipe : 0);
++    for (int it = (int)blockIdx.x; it < n_items; it += (int)gridDim.x) {
++        if (!SH || it < n_routed) {
++            const int e = live[it / A.ipe], ri = it - (it / A.ipe) * A.ipe;
++            int rs, re;
++            gg_range(A.off, e, A.n_expert, A.M, &rs, &re);
++            const uint8_t* wb = A.wtab ? A.wtab[e] : A.w + (long long)e * A.w_es;
++            const int rg0 = ri * A.rgpi, rg1 = min(rg0 + A.rgpi, nrg);
++            for (int p0 = rs; p0 < re; p0 += 2) {
++                const int mc = min(2, re - p0);
++                int rows[2];
++                uint32_t livem = 0;
++                for (int m = 0; m < 2; ++m) {
++                    rows[m] = m < mc ? gg_moe_tok(A.sorted, p0 + m, A.top_k, A.a_sorted, A.AR) : -1;
++                    if (rows[m] >= 0) livem |= 1u << m;
++                }
++                lds_barrier();
++                gg_i8f_stage(A.xq, A.xa, rows, mc, A.K, xq, sx, sq, tid);
++                lds_barrier();
++                if (ACT) {
++                    for (int cg = rg0; cg < rg1; ++cg)
++                        gg_i8f_cg<TY, TY>(wb, A.w_ld, wb + (long long)n_ff * A.w_ld, A.w_ld, grid1, grid1, xq, sx, sq, A.K, n_ff,
++                                          cg, p0, mc, livem, A.y, A.y_ld, A.yq, A.ya, A.perm_out != 0, s_ebuf, lane, wave);
++                } else {
++                    for (int rg = rg0; rg < rg1; ++rg) {
++                        const int n = rg * 8 + wave;
++                        if (n >= A.N) continue;
++                        float v[2];
++                        gg_i8row<TY>(wb + (long long)n * A.w_ld, grid1, xq, sx, sq, A.K, mc, lane, v);
++#pragma unroll
++                        for (int m = 0; m < 2; ++m) {
++                            if (m >= mc) continue;
++                            if (lane == 0) gg_put(A.y + (long long)(p0 + m) * A.y_ld + n, ((livem >> m) & 1u) ? v[m] : 0.0f);
++                        }
++                    }
++                }
++            }
++        } else if constexpr (SH != 0) {
++            const int ri = it - n_routed;
++            const int snrg = ACT ? A.s_N / 32 : (A.s_N + 7) / 8;
++            const int rg0 = ri * A.s_rgpi, rg1 = min(rg0 + A.s_rgpi, snrg);
++            for (int p0 = 0; p0 < A.s_M; p0 += 2) {
++                const int mc = min(2, A.s_M - p0);
++                const int rows[2] = { p0, mc > 1 ? p0 + 1 : -1 };
++                lds_barrier();
++                gg_i8f_stage(A.sxq, A.sxa, rows, mc, A.K, xq, sx, sq, tid);
++                lds_barrier();
++                if (ACT) {
++                    for (int cg = rg0; cg < rg1; ++cg)
++                        gg_i8f_cg<TS1, TS2>(A.sw1, A.s_ld1, A.sw2, A.s_ld2, grid2, grid3, xq, sx, sq, A.K, A.s_N, cg, p0, mc,
++                                            3u, A.sy, A.sy_ld, A.syq, A.sya, A.s_perm_out != 0, s_ebuf, lane, wave);
++                } else {
++                    for (int rg = rg0; rg < rg1; ++rg) {
++                        const int n = rg * 8 + wave;
++                        if (n >= A.s_N) continue;
++                        float v[2];
++                        gg_i8row<TS1>(A.sw1 + (long long)n * A.s_ld1, grid2, xq, sx, sq, A.K, mc, lane, v);
++#pragma unroll
++                        for (int m = 0; m < 2; ++m)
++                            if (m < mc && lane == 0) gg_put(A.sy + (long long)(p0 + m) * A.sy_ld + n, v[m]);
++                    }
++                }
++            }
++        }
++    }
++    if (CH::on) r4d_chain_done();
++}
++
++/* ===== host side */
++/* The instantiated (routed, shared gate or down, shared up, ACT, SH) sets. Step B instantiates no shared pair, so a
++ * launch with sw1 is refused (RAD_E_UNSUPPORTED) until step A adds them. */
++#ifndef Q4G_I8F_PAIRS
++#define Q4G_I8F_PAIRS(X)                                                                                             \
++    X(GG_IQ2_S, GG_IQ2_S, GG_IQ2_S, 1, 0) X(GG_IQ3_S, GG_IQ3_S, GG_IQ3_S, 1, 0) X(GG_IQ3_XXS, GG_IQ3_XXS, GG_IQ3_XXS, 1, 0) \
++    X(GG_IQ4_NL, GG_IQ4_NL, GG_IQ4_NL, 0, 0) X(GG_Q2_0, GG_Q2_0, GG_Q2_0, 0, 0)
++#endif
++bool gg_i8f_perm(int t) { return t == GG_Q2_0; }
++bool gg_i8f_unit(int t) {
++    return t == GG_IQ2_S || t == GG_IQ3_S || t == GG_IQ3_XXS || t == GG_IQ4_NL || t == GG_Q2_0;
++}
++
++/* q4g_quant_i8: x bf16 [M, K] -> q [M, K] codes, a f32 [M, 2 K / 32]. */
++int gg_quant_i8(const RadArgs* a, RadStream s) {
++    if (!a || a->n_t < 3) return R4D_NO(RAD_E_INVAL);
++    const RadTensor *x = r4d_opt(a, 0), *q = r4d_opt(a, 1), *qa = r4d_opt(a, 2);
++    if (!x || !q || !qa || !x->data || !q->data || !qa->data) return R4D_NO(RAD_E_INVAL);
++    const long long K = r4d_geti_or(a, "K", 0);
++    if (K <= 0 || K % 32 || K > 0x7fffffffLL) return R4D_NO(RAD_E_SHAPE);
++    if (x->dtype != RAD_BF16 || (q->dtype != RAD_I8 && q->dtype != RAD_U8) || qa->dtype != RAD_F32) return R4D_NO(RAD_E_DTYPE);
++    if (x->rank != 2 || x->shape[1] != K || !gg_inner1(x)) return R4D_NO(RAD_E_SHAPE);
++    const long long M = x->shape[0];
++    if (M <= 0 || M > 65535 || r4d_numel(q) < M * K || r4d_numel(qa) < M * 2 * (K / 32) || !r4d_contig(q) || !r4d_contig(qa) ||
++        ((uintptr_t)q->data & 3u) || ((uintptr_t)qa->data & 3u))
++        return R4D_NO(RAD_E_SHAPE);
++    GgQ8Args A{};
++    A.x = (const uint16_t*)x->data; A.x_ld = M > 1 ? x->stride[0] : K;
++    A.q = (uint8_t*)q->data; A.a = (float*)qa->data;
++    A.M = (int)M; A.K = (int)K; A.perm = r4d_geti_or(a, "perm", 0) != 0 ? 1 : 0;
++    A.x_al = gg_al16(x->data, A.x_ld) ? 1 : 0;
++    const dim3 g((unsigned)((K / 32 + 255) / 256), (unsigned)M);
++    if (r4d_geti_or(a, "chain", 0) != 0 && r4d_chain_rows_ok(M))
++        return R4D_EMIT(s, (gg_quant_i8_kernel<r4dchain>), g, dim3(256), 0, A);
++    return R4D_EMIT(s, (gg_quant_i8_kernel<R4dUnchained>), g, dim3(256), 0, A);
++}
++
++/* A weight operand of the shared expert: one plain matrix [rows, row bytes] of type t. */
++int gg_i8f_wmat(const RadTensor* w, const GgType* gt, long long rows, long long K, long long* ld) {
++    if (!w || !w->data || !gt || w->dtype != RAD_U8 || w->rank != 2 || w->shape[0] < rows || K % gt->qk) return RAD_E_SHAPE;
++    const long long rb = K / gt->qk * gt->bb;
++    if (w->shape[1] != rb || !gg_inner1(w) || ((uintptr_t)w->data & 1u)) return RAD_E_SHAPE;
++    *ld = rows > 1 ? (long long)w->stride[0] : rb;
++    return *ld < rb ? RAD_E_STRIDE : RAD_OK;
++}
++bool gg_i8f_codes(const RadTensor* q, const RadTensor* qa, long long rows, long long K) {
++    return q && qa && q->data && qa->data && (q->dtype == RAD_I8 || q->dtype == RAD_U8) && qa->dtype == RAD_F32 &&
++           q->rank == 2 && q->shape[1] == K && qa->rank == 2 && qa->shape[1] == 2 * (K / 32) &&
++           r4d_contig(q) && r4d_contig(qa) && r4d_numel(q) >= rows * K && r4d_numel(qa) >= rows * 2 * (K / 32) &&
++           !((uintptr_t)q->data & 3u) && !((uintptr_t)qa->data & 3u);
++}
++
++/* q4g_moe_i8: moe_gemm_ggml's int8 decode band over pre-quantised codes; act "silu" for a gate_up (N = 2 n_ff, gate
++ * first) whose output is eff's codes; shared-expert items with sw1 present. See q4g_schema.h for the operands. */
++int gg_moe_i8(const RadArgs* a, RadStream s) {
++    if (!a || a->n_t < 6) return R4D_NO(RAD_E_INVAL);
++    const RadTensor *XQ = r4d_opt(a, 0), *W = r4d_opt(a, 1), *so = r4d_opt(a, 2), *of = r4d_opt(a, 3), *Y = r4d_opt(a, 4),
++                    *XA = r4d_opt(a, 5), *YQ = r4d_opt(a, 6), *YA = r4d_opt(a, 7), *S1 = r4d_opt(a, 8), *S2 = r4d_opt(a, 9),
++                    *SXQ = r4d_opt(a, 10), *SXA = r4d_opt(a, 11), *SY = r4d_opt(a, 12), *SYQ = r4d_opt(a, 13),
++                    *SYA = r4d_opt(a, 14);
++    if (!XQ || !W || !so || !of || !XA || !W->data || !so->data || !of->data) return R4D_NO(RAD_E_INVAL);
++    const GgType* gt = gg_type(r4d_gets(a, "type"));
++    if (!gt || !gg_i8f_unit(gt->t)) return R4D_NO(RAD_E_DTYPE);
++    const char* act_s = r4d_gets(a, "act");
++    const int act = act_s && !std::strcmp(act_s, "silu") ? 1 : 0;
++    if (act_s && !act && std::strcmp(act_s, "none")) return R4D_NO(RAD_E_UNSUPPORTED);
++    const long long N = r4d_geti_or(a, "N", 0), K = r4d_geti_or(a, "K", 0);
++    const long long ne = r4d_geti_or(a, "n_expert", 0), top_k = r4d_geti_or(a, "top_k", 0);
++    const char* ord = r4d_gets(a, "a_order");
++    const bool a_sorted = ord && !std::strcmp(ord, "sorted");
++    if (ord && !a_sorted && std::strcmp(ord, "token")) return R4D_NO(RAD_E_UNSUPPORTED);
++    if (N <= 0 || K <= 0 || K % gt->qk || K % 32 || K > 3072 || ne <= 0 || ne > kGgMaxExpert || top_k <= 0 || N > 0x7fffffffLL)
++        return R4D_NO(RAD_E_SHAPE);
++    const long long n_ff = act ? N / 2 : 0;
++    if (act && (N % 64 || n_ff > 3072)) return R4D_NO(RAD_E_SHAPE);
++    if (so->dtype != RAD_I32 || of->dtype != RAD_I32 || !r4d_contig(so) || !r4d_contig(of)) return R4D_NO(RAD_E_DTYPE);
++    const long long T = r4d_numel(so);
++    if (T <= 0 || T > 0x7fffffffLL || r4d_numel(of) < ne + 1) return R4D_NO(RAD_E_SHAPE);
++    const long long AR = XQ->rank >= 1 ? XQ->shape[0] : 0;
++    if (AR <= 0 || !gg_i8f_codes(XQ, XA, AR, K)) return R4D_NO(RAD_E_SHAPE);
++    const long long tokens = a_sorted ? (T + top_k - 1) / top_k : AR;
++    if (tokens > Q4G_I8_MAXM) return R4D_NO(RAD_E_SHAPE);
++    if (W->dtype != RAD_U8 || W->rank != 3 || W->shape[0] < ne || W->shape[1] != N) return R4D_NO(RAD_E_SHAPE);
++    const long long rb = K / gt->qk * gt->bb;
++    if (W->shape[2] != rb) return R4D_NO(RAD_E_SHAPE);
++    const bool table = W->stride[0] == 0;
++    if (!table && ((uintptr_t)W->data & 1u)) return R4D_NO(RAD_E_STRIDE);
++    GgI8fArgs A{};
++    A.xq = (const uint8_t*)XQ->data; A.xa = (const float*)XA->data;
++    A.w = table ? nullptr : (const uint8_t*)W->data;
++    A.wtab = table ? (const uint8_t* const*)W->data : nullptr;
++    A.w_ld = rb; A.w_es = N * rb;
++    A.sorted = (const int32_t*)so->data; A.off = (const int32_t*)of->data;
++    A.M = (int)T; A.N = (int)N; A.K = (int)K;
++    A.n_expert = (int)ne; A.top_k = (int)top_k; A.a_sorted = a_sorted ? 1 : 0; A.AR = (int)AR;
++    A.perm_out = r4d_geti_or(a, "perm_out", 0) != 0 ? 1 : 0;
++    const long long ycols = act ? n_ff : N;
++    if (Y && Y->data) {
++        if (Y->dtype != RAD_BF16 || Y->rank != 2 || Y->shape[0] < T || Y->shape[1] != ycols || !gg_inner1(Y)) return R4D_NO(RAD_E_SHAPE);
++        A.y = (uint16_t*)Y->data; A.y_ld = T > 1 ? Y->stride[0] : ycols;
++    } else if (!act) {
++        return R4D_NO(RAD_E_INVAL);
++    }
++    if (act) {
++        if (!gg_i8f_codes(YQ, YA, T, n_ff)) return R4D_NO(RAD_E_SHAPE);
++        A.yq = (uint8_t*)YQ->data; A.ya = (float*)YA->data;
++    }
++    /* the shared expert */
++    const bool sh = S1 && S1->data;
++    int st1 = gt->t, st2 = gt->t;
++    long long s_items = 0, s_nrg = 0;
++    const long long L = ne < T ? ne : T;
++    const long long nrg = act ? n_ff / 32 : (N + 7) / 8;
++    if (sh) {
++        const GgType* g1 = gg_type(r4d_gets(a, "s_type1"));
++        /* gate_up with no sw2: sw1 holds the gate rows then the up rows (a joined ffn_gate_up_shexp). */
++        const bool joined = act && !(S2 && S2->data);
++        const GgType* g2 = act && !joined ? gg_type(r4d_gets(a, "s_type2")) : g1;
++        if (!g1 || !g2 || !gg_i8f_unit(g1->t) || !gg_i8f_unit(g2->t)) return R4D_NO(RAD_E_DTYPE);
++        st1 = g1->t; st2 = g2->t;
++        if (act && (gg_i8f_perm(st1) != gg_i8f_perm(gt->t) || gg_i8f_perm(st2) != gg_i8f_perm(gt->t))) return R4D_NO(RAD_E_UNSUPPORTED);
++        const long long sN = r4d_geti_or(a, "s_N", 0);
++        if (sN <= 0 || (act && (sN % 32 || sN > 3072))) return R4D_NO(RAD_E_SHAPE);
++        if (gg_i8f_wmat(S1, g1, joined ? 2 * sN : sN, K, &A.s_ld1) != RAD_OK) return R4D_NO(RAD_E_SHAPE);
++        if (act && !joined && gg_i8f_wmat(S2, g2, sN, K, &A.s_ld2) != RAD_OK) return R4D_NO(RAD_E_SHAPE);
++        const long long sM = SXQ && SXQ->rank >= 1 ? SXQ->shape[0] : 0;
++        if (sM <= 0 || sM > Q4G_I8_MAXM || !gg_i8f_codes(SXQ, SXA, sM, K)) return R4D_NO(RAD_E_SHAPE);
++        A.sw1 = (const uint8_t*)S1->data;
++        A.sw2 = !act ? nullptr : joined ? A.sw1 + sN * A.s_ld1 : (const uint8_t*)S2->data;
++        if (joined) A.s_ld2 = A.s_ld1;
++        A.sxq = (const uint8_t*)SXQ->data; A.sxa = (const float*)SXA->data;
++        A.s_M = (int)sM; A.s_N = (int)sN;
++        A.s_perm_out = r4d_geti_or(a, "s_perm_out", 0) != 0 ? 1 : 0;
++        if (SY && SY->data) {
++            const long long sc = sN;
++            if (SY->dtype != RAD_BF16 || SY->rank != 2 || SY->shape[0] < sM || SY->shape[1] != sc || !gg_inner1(SY)) return R4D_NO(RAD_E_SHAPE);
++            A.sy = (uint16_t*)SY->data; A.sy_ld = sM > 1 ? SY->stride[0] : sc;
++        } else if (!act) {
++            return R4D_NO(RAD_E_INVAL);
++        }
++        if (act) {
++            if (!gg_i8f_codes(SYQ, SYA, sM, sN)) return R4D_NO(RAD_E_SHAPE);
++            A.syq = (uint8_t*)SYQ->data; A.sya = (float*)SYA->data;
++        }
++        s_nrg = act ? sN / 32 : (sN + 7) / 8;
++    }
++    /* Work items: about 256 over the routed and shared rows together; how rows are split does not change any output. */
++    long long rgpi = (L * nrg + s_nrg + 255) / 256;
++    if (rgpi < 1) rgpi = 1;
++    const long long ipe = (nrg + rgpi - 1) / rgpi;
++    A.rgpi = (int)rgpi; A.ipe = (int)ipe;
++    if (sh) { A.s_rgpi = (int)rgpi; A.s_ipe = (int)((s_nrg + rgpi - 1) / rgpi); s_items = A.s_ipe; }
++    A.tab1_off = 0;
++    A.tab2_off = (int)gg_r16(gg_tab_bytes(gt->t));
++    A.tab3_off = A.tab2_off + (int)(sh ? gg_r16(gg_tab_bytes(st1)) : 0);
++    A.live_off = A.tab3_off + (int)(sh && act ? gg_r16(gg_tab_bytes(st2)) : 0);
++    A.x_off = A.live_off + (int)gg_r16(ne * 4);
++    const long long lds = A.x_off + 2 * K + 16 * (K / 32);
++    const long long items = L * ipe + s_items;
++    const dim3 g((unsigned)(items < 256 ? items : 256));
++    const bool chain = r4d_geti_or(a, "chain", 0) != 0 && r4d_chain_rows_ok(tokens);
++    const int shi = sh ? 1 : 0, ty = gt->t;
++#define GG_I8F_X(TY, TS1, TS2, ACT, SH)                                                                            \
++    if (ty == TY && act == ACT && shi == SH && (!SH || (st1 == TS1 && (!ACT || st2 == TS2)))) {                    \
++        if (chain) return R4D_EMIT(s, (gg_i8f_kernel<TY, TS1, TS2, ACT, SH, r4dchain>), g, dim3(kGgThreads), (unsigned)lds, A); \
++        return R4D_EMIT(s, (gg_i8f_kernel<TY, TS1, TS2, ACT, SH, R4dUnchained>), g, dim3(kGgThreads), (unsigned)lds, A); \
++    }
++    Q4G_I8F_PAIRS(GG_I8F_X)
++#undef GG_I8F_X
++    return R4D_NO(RAD_E_UNSUPPORTED);
++}
+diff --git a/plugins/q4g_kernels/q4g_kernels.hip b/plugins/q4g_kernels/q4g_kernels.hip
+index 316f56c..9becf8c 100644
+--- a/plugins/q4g_kernels/q4g_kernels.hip
++++ b/plugins/q4g_kernels/q4g_kernels.hip
+@@ -1369,10 +1369,19 @@ __global__ __launch_bounds__(256) void q4g_regroup_kernel(const uint16_t* x, lon
+     if (CH::on) r4d_chain_done();
+ }
+ 
++#ifdef Q4G_I8
++#include "q4g_i8f.h"
++#endif
++
+ }  // namespace
+ 
+ extern "C" int q4g_gemm_nt_ggml(const RadArgs* a, RadStream s) { return gg_gemm(a, s, "N", "K", false, true); }
+ extern "C" int q4g_moe_gemm_ggml(const RadArgs* a, RadStream s) { return gg_moe(a, s, true); }
++#ifdef Q4G_I8
++/* The fused int8 expert path (q4g_i8f.h): the token quantiser and the expert kernel over its codes. */
++extern "C" int q4g_quant_i8(const RadArgs* a, RadStream s) { return gg_quant_i8(a, s); }
++extern "C" int q4g_moe_i8(const RadArgs* a, RadStream s) { return gg_moe_i8(a, s); }
++#endif
+ 
+ /* embed_lookup_ggml: the id's row dequantised, times `mult`, rounded once. A negative id or one
+  * outside [vocab_offset, vocab_offset + n_vocab) writes a zero row (libref also refuses an id past
+diff --git a/plugins/q4g_kernels/q4g_plugin.cpp b/plugins/q4g_kernels/q4g_plugin.cpp
+index f4e69ab..b3c4ab8 100644
+--- a/plugins/q4g_kernels/q4g_plugin.cpp
++++ b/plugins/q4g_kernels/q4g_plugin.cpp
+@@ -15,6 +15,10 @@ int q4g_gemm_nt_ggml(const RadArgs*, RadStream);
+ int q4g_moe_gemm_ggml(const RadArgs*, RadStream);
+ int q4g_embed_lookup_ggml(const RadArgs*, RadStream);
+ int q4g_ssm_regroup(const RadArgs*, RadStream);
++#ifdef Q4G_I8
++int q4g_quant_i8(const RadArgs*, RadStream);
++int q4g_moe_i8(const RadArgs*, RadStream);
++#endif
+ int q4g_ggml_layout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*, int,
+                     RadLayout*);
+ int q4g_ggml_relayout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*,
+@@ -134,6 +138,67 @@ const RadKernelInfo kRegroup = {
+     .domain = RAD_DOMAIN_DEVICE, .priority = 30, .constraints = cRegroup, .n_constraints = 2,
+     .launch = q4g_ssm_regroup, .opd_shape = q4g::shape_regroup,
+ };
++#ifdef Q4G_I8
++/* The fused int8 expert path. q4g_moe_i8 reads the routed experts at operand 1, as moe_gemm_ggml does, and the shared
++ * expert's matrices at operands 8 and 9, as gemm_nt_ggml reads them at its operand 1: the hooks answer for those as
++ * the typed ones do for operand 1 under the matrix's own type (s_type1 / s_type2), so every weight keeps the one
++ * stored form all its readers agree on. */
++struct TypedP {
++    std::vector<RadParam> v;
++    TypedP(const RadParam* p, int n, const char* key) {
++        const char* ty = nullptr;
++        for (int i = 0; i < n; ++i)
++            if (p[i].kind == RAD_P_STR && !std::strcmp(p[i].key, key)) ty = p[i].sval;
++        for (int i = 0; i < n; ++i)
++            if (std::strcmp(p[i].key, "type")) v.push_back(p[i]);
++        if (ty) v.push_back(RAD_STR("type", ty));
++    }
++};
++const char* moe_i8_key(int op) { return op == 1 ? "type" : op == 8 ? "s_type1" : op == 9 ? "s_type2" : nullptr; }
++int moe_i8_layout(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const RadTensor* pl, int np,
++                  RadLayout* out) {
++    const char* k = moe_i8_key(op);
++    if (!k) return RAD_E_DTYPE;
++    TypedP q(p, n, k);
++    return q4g_ggml_layout(q.v.data(), (int)q.v.size(), 1, e, sel, pl, np, out);
++}
++int moe_i8_relayout(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const RadTensor* pl, int np,
++                    void* dst, int64_t nb) {
++    const char* k = moe_i8_key(op);
++    if (!k) return RAD_E_DTYPE;
++    TypedP q(p, n, k);
++    return q4g_ggml_relayout(q.v.data(), (int)q.v.size(), 1, e, sel, pl, np, dst, nb);
++}
++int moe_i8_unrelayout(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const void* src, int64_t nb,
++                      const RadTensor* pl, int np) {
++    const char* k = moe_i8_key(op);
++    if (!k) return RAD_E_DTYPE;
++    TypedP q(p, n, k);
++    return q4g_ggml_unrelayout(q.v.data(), (int)q.v.size(), 1, e, sel, src, nb, pl, np);
++}
++const RadConstraint cQuantI8[] = { RAD_CGE("M", 1), RAD_CLE("M", Q4G_I8_MAXM), RAD_CGE("K", 32), RAD_CDIV("K", 32),
++                                   RAD_CLE("K", 3072), RAD_CIN("dtype", "bf16") };
++const RadConstraint cMoeI8[] = { RAD_CGE("M", 1), RAD_CLE("M", Q4G_I8_MAXM), RAD_CGE("N", 1), RAD_CGE("K", 32),
++                                 RAD_CDIV("K", 32), RAD_CLE("K", 3072), RAD_CGE("n_expert", 1), RAD_CLE("n_expert", 1024),
++                                 RAD_CGE("top_k", 1), RAD_CIN("a_order", "token sorted"),
++                                 RAD_CIN("type", "iq2_s iq3_s iq3_xxs iq4_nl q2_0"), RAD_CIN("act", "none silu"),
++                                 RAD_CIN("dtype", "bf16") };
++const RadKernelInfo kFused[] = {
++    { .name = "q4g_quant_i8", .op = "q4g_quant_i8", .family = "moe",
++      .computes = "int8 codes of a token's activation, once for every expert that reads it", .shape = "see constraints",
++      .dtypes = "bf16", .domain = RAD_DOMAIN_DEVICE, .priority = 30, .constraints = cQuantI8,
++      .n_constraints = N_OF(cQuantI8), .launch = q4g_quant_i8 },
++    { .name = "q4g_moe_i8", .op = "q4g_moe_i8", .family = "moe",
++      .computes = "int8 experts over pre-quantised codes; gate_up with silu_mul and the down's codes; the shared expert",
++      .shape = "see constraints", .dtypes = "bf16", .domain = RAD_DOMAIN_DEVICE, .priority = 30, .constraints = cMoeI8,
++      .n_constraints = N_OF(cMoeI8), .launch = q4g_moe_i8, .layout = moe_i8_layout, .relayout = moe_i8_relayout,
++      .unrelayout = moe_i8_unrelayout },
++};
++const RadOpSchema* const kFusedSchemas[] = { &kQ4gQuantI8Schema, &kQ4gMoeI8Schema };
++constexpr int kNF = N_OF(kFused);
++#else
++constexpr int kNF = 0;
++#endif
+ const RadPluginInfo kInfo = { RAD_PLUGIN_KERNEL, "q4g_kernels", "0.1.0",
+                               "GGUF q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 blocks", "gfx1201" };
+ }  // namespace
+@@ -150,16 +215,30 @@ extern "C" int rad_kernel_chain(int) {
+     static const int v = [] { const char* e = std::getenv("Q4G_NO_CHAIN"); return (e && *e && std::strcmp(e, "0")) ? 0 : 2; }();
+     return v;
+ }
+-extern "C" int rad_kernel_count(void) { return kN + 1; }
++extern "C" int rad_kernel_count(void) { return kN + 1 + kNF; }
+ extern "C" const RadKernelInfo* rad_kernel_at(int i) {
+-    return i < 0 || i > kN ? nullptr : i < kN ? &kStandard[i] : &kRegroup;
++    if (i < 0 || i > kN + kNF) return nullptr;
++    if (i < kN) return &kStandard[i];
++    if (i == kN) return &kRegroup;
++#ifdef Q4G_I8
++    return &kFused[i - kN - 1];
++#else
++    return nullptr;
++#endif
+ }
+ static const RadKernelSchemaSubset& subset() {
+     static const RadKernelSchemaSubset s = rad_build_kernel_schema_subset(kStandard, kN);
+     return s;
+ }
+-extern "C" int rad_kernel_schema_count(void) { return subset().count + 1; }
++extern "C" int rad_kernel_schema_count(void) { return subset().count + 1 + kNF; }
+ extern "C" const RadOpSchema* rad_kernel_schema_at(int i) {
+     const int n = subset().count;
+-    return i < 0 || i > n ? nullptr : i < n ? subset().items[i] : &kQ4gRegroupSchema;
++    if (i < 0 || i > n + kNF) return nullptr;
++    if (i < n) return subset().items[i];
++    if (i == n) return &kQ4gRegroupSchema;
++#ifdef Q4G_I8
++    return kFusedSchemas[i - n - 1];
++#else
++    return nullptr;
++#endif
+ }
+diff --git a/plugins/q4g_kernels/q4g_schema.h b/plugins/q4g_kernels/q4g_schema.h
+index adbfcec..c3b652b 100644
+--- a/plugins/q4g_kernels/q4g_schema.h
++++ b/plugins/q4g_kernels/q4g_schema.h
+@@ -13,3 +13,39 @@ static const RadOpSchema kQ4gRegroupSchema = {
+     "q4g_ssm_regroup", kQ4gRegroupP, 5, kQ4gRegroupO, 2,
+     "y[M, n_head_v * head_v]: head p = r * n_group + k takes x's head k * (n_head_v / n_group) + r",
+ };
++
++#ifdef Q4G_I8
++/* The fused int8 expert path (q4g_i8f.h): two ops no other library declares. */
++static const RadParamSpec kQ4gQuantI8P[] = {
++    { "M", RAD_P_INT, RAD_REQUIRED, 0 }, { "K", RAD_P_INT, RAD_REQUIRED, 0 },
++    { "perm", RAD_P_INT, RAD_OPTIONAL, 0 }, { "dtype", RAD_P_STR, RAD_REQUIRED, 0 },
++};
++static const RadOperandSpec kQ4gQuantI8O[] = { { "x", RAD_OPD_IN, 0 }, { "q", RAD_OPD_OUT, 0 }, { "a", RAD_OPD_OUT, 0 } };
++static const RadOpSchema kQ4gQuantI8Schema = {
++    "q4g_quant_i8", kQ4gQuantI8P, 4, kQ4gQuantI8O, 3,
++    "q[M, K] int8 codes and a[M, 2 K / 32] (scales, then sums as int bits) of x per 32 values: scale amax / 127, "
++    "codes rint(x * 127 / amax); perm 1 stores each group in q2_0's plane order",
++};
++static const RadParamSpec kQ4gMoeI8P[] = {
++    { "M", RAD_P_INT, RAD_REQUIRED, 0 },       { "N", RAD_P_INT, RAD_REQUIRED, 0 },
++    { "K", RAD_P_INT, RAD_REQUIRED, 0 },       { "n_expert", RAD_P_INT, RAD_REQUIRED, 0 },
++    { "top_k", RAD_P_INT, RAD_REQUIRED, 0 },   { "a_order", RAD_P_STR, RAD_REQUIRED, 0 },
++    { "type", RAD_P_STR, RAD_REQUIRED, 0 },    { "act", RAD_P_STR, RAD_REQUIRED, 0 },
++    { "perm_out", RAD_P_INT, RAD_OPTIONAL, 0 }, { "s_type1", RAD_P_STR, RAD_OPTIONAL, 0 },
++    { "s_type2", RAD_P_STR, RAD_OPTIONAL, 0 }, { "s_N", RAD_P_INT, RAD_OPTIONAL, 0 },
++    { "s_perm_out", RAD_P_INT, RAD_OPTIONAL, 0 }, { "dtype", RAD_P_STR, RAD_REQUIRED, 0 },
++};
++static const RadOperandSpec kQ4gMoeI8O[] = {
++    { "xq", RAD_OPD_IN, 0 },      { "w", RAD_OPD_WTAB, 0 },     { "sorted", RAD_OPD_IN, 0 },  { "off", RAD_OPD_IN, 0 },
++    { "y", RAD_OPD_OUT, 1 },      { "xa", RAD_OPD_IN, 0 },      { "yq", RAD_OPD_OUT, 1 },     { "ya", RAD_OPD_OUT, 1 },
++    { "sw1", RAD_OPD_WEIGHT, 1 }, { "sw2", RAD_OPD_WEIGHT, 1 }, { "sxq", RAD_OPD_IN, 1 },     { "sxa", RAD_OPD_IN, 1 },
++    { "sy", RAD_OPD_OUT, 1 },     { "syq", RAD_OPD_OUT, 1 },    { "sya", RAD_OPD_OUT, 1 },
++};
++static const RadOpSchema kQ4gMoeI8Schema = {
++    "q4g_moe_i8", kQ4gMoeI8P, 14, kQ4gMoeI8O, 15,
++    "moe_gemm_ggml's int8 decode band over q4g_quant_i8 codes (xq, xa). act none: y[T, N]. act silu (gate_up, N = 2 "
++    "n_ff, gate rows first): eff = silu(gate) * up as stock silu_mul, to y[T, n_ff] if present and as codes yq / ya "
++    "for the down launch (perm_out: q2_0 plane order). With sw1: the shared expert as extra work items over all s_M "
++    "token rows of sxq / sxa (silu: gate sw1, up sw2, s_N columns, eff to sy / syq / sya; none: sw1 [s_N, K] to sy)",
++};
++#endif
+diff --git a/plugins/qwen4exp_gguf/arch/rad_block_moe_q.h b/plugins/qwen4exp_gguf/arch/rad_block_moe_q.h
+index d09f170..879f55f 100644
+--- a/plugins/qwen4exp_gguf/arch/rad_block_moe_q.h
++++ b/plugins/qwen4exp_gguf/arch/rad_block_moe_q.h
+@@ -411,6 +411,11 @@ struct MoeQ {
+         ActQ  sff{};         /* [max_tok, n_ff_shared] */
+         rad_buf sout    = 0;   /* [max_tok, n_embd]           bf16 */
+         rad_buf sgate   = 0;   /* [max_tok, 1]                bf16 */
++        /* Q4G_MOE_FUSE (q4g_kernels built with Q4G_I8): the int8 pairs of the fused decode path,
++         * codes then (scales, sums as int bits) per 32 values. Absent, the path is not declared.
++         *   fxq / fxa  [rows, n_embd] i8 / [rows, 2 n_embd / 32] f32   the normed input, once a token
++         *   feq / fea  [rows * top_k, n_ff_exp] / [.., 2 n_ff_exp / 32] the routed SwiGLU product */
++        rad_buf fxq = 0, fxa = 0, feq = 0, fea = 0;
+     };
+ 
+     /* Checkpoint names. `experts` is a prefix ("....mlp.experts") from which per-expert names are
+@@ -524,6 +529,12 @@ struct MoeQ {
+      * no quantiser for it. Set before declare. */
+     bool   hr_in = false;
+     rad_op op_gu = 0, op_dn = 0, op_gather = 0;
++    /* Q4G_MOE_FUSE=b: on a step of at most `fuse_rows` tokens, `q4g_quant_i8` quantises the
++     * normed input once, `q4g_moe_i8` (act silu) runs gate_up with SwiGLU and the product's int8
++     * pair in its epilogue, and `q4g_moe_i8` (act none) the down projection over that pair: three
++     * launches for gate_up, silu_mul and down, with the same output bytes. */
++    rad_op  op_fq = 0, op_fgu = 0, op_fdn = 0;
++    int64_t fuse_rows = 0;
+     /* The routed arm's activations are int8: rotated codes with an f32 scale per (row, group),
+      * which the grouped GEMMs meet with the iu8 WMMA (the `a8i8` and `i8a8h` dtypes). The
+      * architecture asks for it by feeding `Wire::eff` int8 (ActQ::q8_fed with q8_rot); int8
+@@ -2351,6 +2362,59 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
+     RAD_ARCH_TRY(decl_exp_bias(src.experts_down_bias, nm.f("blk.%d.ffn_down_exps.bias", l),
+                                g.n_embd, w.edn, &w_dn_bias, &op_dn_bias));
+ 
++    /* ---- Q4G_MOE_FUSE: the fused int8 decode path (see op_fq). Declared only where its output
++     * bytes are the stock path's: GGUF-block experts with plain SiLU, no expert bias, protected
++     * experts or calibration tap, one rank, and both ops resolved by a library (q4g_kernels built
++     * with Q4G_I8). The types must be ones q4g_i8f.h instantiates, checked here because an op
++     * declared and left unresolved fails the build. Read once at declare. */
++    op_fq = op_fgu = op_fdn = 0;
++    fuse_rows = 0;
++    if (const char* fz = std::getenv("Q4G_MOE_FUSE")) {
++        auto in = [](const char* t, const char* const* list) {
++            for (; t && *list; ++list)
++                if (!std::strcmp(t, *list)) return true;
++            return false;
++        };
++        static const char* const kFuseGu[] = { "iq2_s", "iq3_s", "iq3_xxs", nullptr };
++        static const char* const kFuseDn[] = { "iq4_nl", "q2_0", nullptr };
++        int64_t fr = 2;   /* q4g_kernels' Q4G_I8_MAXM default; the two must agree */
++        if (const char* e = std::getenv("Q4G_MOE_FUSE_ROWS")) fr = std::atoll(e);
++        if (fr > c.rows) fr = c.rows;
++        const bool ok = !std::strcmp(fz, "b") && fr >= 1 && c.expert_ggml && g.world == 1 &&
++                        w.fxq && w.fxa && w.feq && w.fea && in(ggml_ty[0], kFuseGu) &&
++                        in(ggml_ty[1], kFuseDn) && !c.ungated && !c.situ && c.swiglu_limit <= 0 &&
++                        !c.swiglu_step && c.swiglu_alpha == 0.0 && c.situ_gate_cap <= 0 &&
++                        c.situ_up_cap <= 0 && !op_gu_bias && !op_dn_bias && !op_pgu && !op_gram_gu &&
++                        g.n_embd % 32 == 0 && g.n_embd <= 3072 && c.n_ff_exp % 32 == 0 &&
++                        rad_op_declared(b, "q4g_quant_i8") && rad_op_declared(b, "q4g_moe_i8");
++        if (ok) {
++            const int dn_perm = !std::strcmp(ggml_ty[1], "q2_0");
++            op_fq = rw(b, RAD_OP(b, "q4g_quant_i8",
++                                 RAD_PARAMS(RAD_RANGE("M", 1, fr), RAD_INT("K", g.n_embd),
++                                            RAD_INT("perm", 0), RAD_STR("dtype", "bf16")),
++                                 RAD_NOWEIGHTS),
++                       {w.h.x}, {w.fxq, w.fxa});
++            op_fgu = rw(b, rad_decl_op(b, "q4g_moe_i8",
++                                       RAD_PARAMS(RAD_RANGE("M", 1, fr), RAD_INT("N", 2 * c.n_ff_exp),
++                                                  RAD_INT("K", g.n_embd), RAD_INT("n_expert", ne),
++                                                  RAD_INT("top_k", c.top_k), RAD_STR("a_order", "token"),
++                                                  RAD_STR("type", ggml_ty[0]), RAD_STR("act", "silu"),
++                                                  RAD_INT("perm_out", dn_perm), RAD_STR("dtype", "bf16")),
++                                       w_gu.data(), (int)ne),
++                        {w.fxq, w.fxa, w.sorted, w.eoff}, {w.feq, w.fea});
++            op_fdn = rw(b, rad_decl_op(b, "q4g_moe_i8",
++                                       RAD_PARAMS(RAD_RANGE("M", 1, fr), RAD_INT("N", g.n_embd),
++                                                  RAD_INT("K", c.n_ff_exp), RAD_INT("n_expert", ne),
++                                                  RAD_INT("top_k", c.top_k), RAD_STR("a_order", "sorted"),
++                                                  RAD_STR("type", ggml_ty[1]), RAD_STR("act", "none"),
++                                                  RAD_STR("dtype", "bf16")),
++                                       w_dn.data(), (int)ne),
++                        {w.feq, w.fea, w.sorted, w.eoff}, {w.edn});
++            if (!op_fq || !op_fgu || !op_fdn) return RAD_E_INVAL;
++            fuse_rows = fr;
++        }
++    }
++
+     if (op_topk_scatter && !w_router_bias && !c.shared_ungated && rad_op_declared(b, "router_gemm_topk_scatter")) {
+         router_fused_rows = topk_scatter_rows < kMoeRouterFusedRows ? topk_scatter_rows
+                                                                     : kMoeRouterFusedRows;
+@@ -2528,6 +2592,8 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
+     /* `ne` is this rank's expert count, `ne_all` the model's: logits and top-k are model-wide,
+      * everything after the scatter is this rank's slice. */
+     const int64_t ne = c.n_expert, ne_all = c.n_expert_all, k = c.top_k;
++    /* The fused int8 path (Q4G_MOE_FUSE) on a short enough pass. */
++    const bool fz = op_fgu && rows <= fuse_rows;
+     const bool shared = op_sgate != 0;
+ 
+     if (!ext_in) nq_h.step(c_, T, r0, rows);
+@@ -2681,7 +2747,13 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
+             rad_issue(c_, co.op[which], o, (int)n, rows);
+         }
+     };
+-    if (act_bf16())
++    if (fz) {
++        RAD_ISSUE_N(c_, op_fq, rows, brow_slice(w.h.x, r0, rows, g.n_embd), brows(w.fxq, rows),
++                    brows(w.fxa, rows));
++        RAD_ISSUE_N(c_, op_fgu, rows, brows(w.fxq, rows), RAD_WTAB(w_gu[0], ne),
++                    brows(w.sorted, rows * k), brows(w.eoff, ne + 1), RAD_NONE,
++                    brows(w.fxa, rows), brows(w.feq, rows * k), brows(w.fea, rows * k));
++    } else if (act_bf16())
+         RAD_ISSUE_N(c_, op_gu, rows, brow_slice(w.h.x, r0, rows, g.n_embd),
+                     RAD_WTAB(w_gu[0], ne), brows(w.sorted, rows * k), brows(w.eoff, ne + 1),
+                     brows(w.egu, rows * k));
+@@ -2695,7 +2767,7 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
+         shared_up(c_, T, r0, rows,
+                   (rfused && router_fused_gate) || (sfused && sigmoid_scatter_gate));
+     if (beside && beside->fn && r0 == 0 && !sh_router) beside->fn(c_, beside->arg);
+-    gq_exp.step(c_, w.egu, rows * k, 0, rows * k);
++    if (!fz) gq_exp.step(c_, w.egu, rows * k, 0, rows * k);
+     if (shared && c.split_shared)
+         RAD_ISSUE_N(c_, op_sh_act, rows, brow_slice(w.sgu, r0, rows, c.n_ff_shared),
+                     brow_slice(w.sup, r0, rows, c.n_ff_shared),
+@@ -2715,7 +2787,11 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
+      * coupling, chain 1 / 2 / 3 (two / three / four rows): -0.28% / -0.21% / -0.25% a step. */
+     const bool sh_dn_first = shared && T >= sh_down_first_lo && T <= sh_down_first_hi;
+     if (sh_dn_first) sh_down.step(c_, w.sff, w.sout, T, r0, rows);
+-    if (act_bf16())
++    if (fz)
++        RAD_ISSUE_N(c_, op_fdn, rows, brows(w.feq, rows * k), RAD_WTAB(w_dn[0], ne),
++                    brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k),
++                    brows(w.fea, rows * k));
++    else if (act_bf16())
+         RAD_ISSUE_N(c_, op_dn, rows, brows(w.eff.x, rows * k), RAD_WTAB(w_dn[0], ne),
+                     brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k));
+     else
+diff --git a/plugins/qwen4exp_gguf/qwen4exp_gguf.cpp b/plugins/qwen4exp_gguf/qwen4exp_gguf.cpp
+index 6930bff..ae5a9d7 100644
+--- a/plugins/qwen4exp_gguf/qwen4exp_gguf.cpp
++++ b/plugins/qwen4exp_gguf/qwen4exp_gguf.cpp
+@@ -227,6 +227,8 @@ struct Model {
+     rad_buf b_rlogits = 0, b_eids = 0, b_ew = 0, b_sorted = 0, b_eoff = 0, b_ecnt = 0;
+     rad_buf b_egu = 0, b_edn = 0, b_emoe = 0, b_sgu = 0, b_sout = 0, b_sgate = 0;
+     rad_buf b_gz = 0, b_gre = 0, b_sg = 0, b_su = 0;   /* GGUF's split halves */
++    /* Q4G_MOE_FUSE's int8 pairs (MoeQ::Wire::fxq): input, routed product. */
++    rad_buf b_fxq = 0, b_fxa = 0, b_feq = 0, b_fea = 0;
+     rad_buf b_qgf = 0;                                 /* GGUF: AttnGatedQ::Wire::qg_flat */
+     ActQ  a_eff{}, a_sff{};
+     /* The rotated codes of the block input, for the routed arm only: `q` and `s` are used and `x`
+@@ -1189,6 +1191,24 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
+             RAD_ARCH_TRY(m.a_hr.declare_qs(b, nm, g, "moe_hr", g.n_embd));
+     }
+     m.b_edn     = decl_b(b, nm.f("moe_edn"),    g.act_dtype, {ER, g.n_embd});
++    /* Q4G_MOE_FUSE=b: the fused decode path's int8 pairs, as tall
++     * as its row bound (Q4G_MOE_FUSE_ROWS, default 2, at most a pass). Declared only with the
++     * switch on, so a model built without it declares nothing new; MoeQ declares the path only
++     * where its types and options allow (rad_block_moe_q.h, op_fq). */
++    if (const char* fz = std::getenv("Q4G_MOE_FUSE")) {
++        if (!std::strcmp(fz, "b")) {
++            int64_t fr = 2;
++            if (const char* e = std::getenv("Q4G_MOE_FUSE_ROWS")) fr = std::atoll(e);
++            if (fr > m.moecfg.rows) fr = m.moecfg.rows;
++            if (fr >= 1 && g.n_embd % 32 == 0 && m.moecfg.n_ff_exp % 32 == 0) {
++                const int64_t ff = m.moecfg.n_ff_exp, fk = fr * m.moecfg.top_k;
++                m.b_fxq = decl_b(b, nm.f("moe_fxq"), RAD_I8,  {fr, g.n_embd});
++                m.b_fxa = decl_b(b, nm.f("moe_fxa"), RAD_F32, {fr, 2 * g.n_embd / 32});
++                m.b_feq = decl_b(b, nm.f("moe_feq"), RAD_I8,  {fk, ff});
++                m.b_fea = decl_b(b, nm.f("moe_fea"), RAD_F32, {fk, 2 * ff / 32});
++            }
++        }
++    }
+     m.b_emoe    = decl_b(b, nm.f("moe_out"),    g.act_dtype, {T, g.n_embd});
+     if (m.moecfg.n_ff_shared > 0) {
+         m.b_sgu   = decl_b(b, nm.f("moe_sgu"),   g.act_dtype, {T, 2 * m.moecfg.n_ff_shared});
+@@ -1343,6 +1363,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
+     mw.ecnt_pitch = m.moecfg.n_expert_all;
+     mw.egu = m.b_egu; mw.eff = m.a_eff; mw.edn = m.b_edn; mw.moe = m.b_emoe;
+     mw.sgu = m.b_sgu; mw.sff = m.a_sff; mw.sout = m.b_sout; mw.sgate = m.b_sgate;
++    mw.fxq = m.b_fxq; mw.fxa = m.b_fxa; mw.feq = m.b_feq; mw.fea = m.b_fea;
+ 
+     HyperConn::Wire hw{};
+     hw.h = m.b_h; hw.x = m.a_x; hw.inj = m.b_inj;
+diff --git a/tests/moe_bench.cpp b/tests/moe_bench.cpp
+index 3233785..0aabbb9 100644
+--- a/tests/moe_bench.cpp
++++ b/tests/moe_bench.cpp
+@@ -2,7 +2,13 @@
+  * outside the server: random weights of the real shapes, a fresh random routing a launch (experts drawn at
+  * random from 256 so no cache flatters it), median and spread of batches of launches.
+  *   moe_bench TYPE N K TOKENS EXPERTS_USED [table|stacked]     e.g. iq2_s 1280 2560 1 10 table
+- * TYPE: iq2_s iq3_s q2_0 (the types this plugin serves for decode). Built by tests/moe_bench.sh. */
++ * TYPE: iq2_s iq3_s q2_0 (the types this plugin serves for decode). Built by tests/moe_bench.sh.
++ *
++ * The fused int8 path (q4g_i8f.h; build with -DQ4G_I8, e.g. tests/moe_bench.sh -DQ4G_I8 fuseb ...):
++ *   moe_bench fuseb  GATE DOWN NFF K TOKENS EXPERTS_USED
++ *     step B: int8 gate_up -> silu_mul -> int8 down (today's launches) against q4g_quant_i8 -> q4g_moe_i8 (silu) ->
++ *     q4g_moe_i8 (down). Gate: max abs error 0 on eff and on the output.
++ *   e.g. fuseb iq2_s iq4_nl 640 2560 1 10 */
+ #include <hip/hip_runtime.h>
+ #include <algorithm>
+ #include <cstdint>
+@@ -16,11 +22,16 @@
+ 
+ extern "C" int q4g_moe_gemm_ggml(const RadArgs* a, RadStream s);
+ extern int q4g_proto_i8;      /* prototype switch (build with -DQ4G_I8) */
++extern "C" int q4g_quant_i8(const RadArgs* a, RadStream s);
++extern "C" int q4g_moe_i8(const RadArgs* a, RadStream s);
+ 
+ #define HIP(x) do { const hipError_t e_ = (x); if (e_ != hipSuccess) { \
+     std::fprintf(stderr, "%s: %s\n", #x, hipGetErrorString(e_)); std::exit(2); } } while (0)
+ 
++#include "moe_bench_fuse.h"
++
+ int main(int argc, char** argv) {
++    if (argc > 1 && !std::strcmp(argv[1], "fuseb")) return fuse_main(argc, argv);
+     if (argc < 6) { std::fprintf(stderr, "usage: moe_bench TYPE N K TOKENS EXPERTS_USED [table|stacked]\n"); return 1; }
+     const char* ty = argv[1];
+     const int N = std::atoi(argv[2]), K = std::atoi(argv[3]), M = std::atoi(argv[4]), used = std::atoi(argv[5]);
+diff --git a/tests/moe_bench.sh b/tests/moe_bench.sh
+index f3435af..3f0a84e 100755
+--- a/tests/moe_bench.sh
++++ b/tests/moe_bench.sh
+@@ -10,7 +10,7 @@ exec podman run --rm --network none --name q4g-moebench --memory 8g \
+   --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
+   -v "$here:/p" localhost/radiance-sdk:2.9.0 sh -ec '
+     k=/p/plugins/q4g_kernels; b=/p/build/moe_bench'"${defs:+_$(echo $defs | tr -dc 'A-Za-z0-9=')}"'
+-    if [ ! -x $b ] || [ -n "$(find $k /p/tests/moe_bench.cpp /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then
++    if [ ! -x $b ] || [ -n "$(find $k /p/tests/moe_bench.cpp /p/tests/moe_bench_fuse.h /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then
+       hipcc --offload-arch=gfx1201 -O3 -std=c++20 -ffp-contract=off '"$defs"' -I $k -I /opt/radiance/include/radiance \
+         -include /p/tests/wmma_shim.h -x hip $k/q4g_wmma.hip -x hip $k/q4g_kernels.hip -x hip /p/tests/moe_bench.cpp -o $b -ldl
+     fi
+diff --git a/tests/moe_bench_fuse.h b/tests/moe_bench_fuse.h
+new file mode 100644
+index 0000000..075f993
+--- /dev/null
++++ b/tests/moe_bench_fuse.h
+@@ -0,0 +1,184 @@
++/* moe_bench_fuse.h -- moe_bench's fuseb mode (see moe_bench.cpp's head). Included by moe_bench.cpp. */
++#pragma once
++
++namespace fz {
++
++#define FZ_HIP(x) HIP(x)
++
++/* The stock silu_mul's arithmetic (libr4d r4d_model_bf16.hip silu_mul_body): gate first, then up. */
++__device__ __forceinline__ float fz_bf(uint16_t h) { return __uint_as_float((uint32_t)h << 16); }
++__device__ __forceinline__ uint16_t fz_rne(float f) {
++    const uint32_t u = __float_as_uint(f);
++    return (uint16_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
++}
++__global__ void fz_silu_mul(const uint16_t* gt, const uint16_t* up, long long ld, uint16_t* y, long long y_ld, int n, int rows) {
++    const int m = (int)blockIdx.y, i = (int)(blockIdx.x * 256 + threadIdx.x);
++    if (m >= rows || i >= n) return;
++    const float g = fz_bf(gt[(long long)m * ld + i]);
++    y[(long long)m * y_ld + i] = fz_rne((g / (1.0f + expf(-g))) * fz_bf(up[(long long)m * ld + i]));
++}
++
++struct Ty { const char* name; int qk, bb; };
++inline Ty ty_of(const char* t) {
++    if (!std::strcmp(t, "iq2_s")) return { t, 256, 82 };
++    if (!std::strcmp(t, "iq3_s")) return { t, 256, 110 };
++    if (!std::strcmp(t, "iq3_xxs")) return { t, 256, 98 };
++    if (!std::strcmp(t, "q2_0")) return { t, 64, 18 };
++    if (!std::strcmp(t, "iq4_nl")) return { t, 32, 18 };
++    if (!std::strcmp(t, "q4_K")) return { t, 256, 144 };
++    if (!std::strcmp(t, "iq4_xs")) return { t, 256, 136 };
++    std::fprintf(stderr, "type %s?\n", t);
++    std::exit(1);
++}
++
++uint64_t g_seed = 88172645463325252ull;
++/* rows x K random blocks of type t with small scales (q4_K: d and dmin), `count` matrices back to back. */
++uint8_t* make_w(const Ty& t, long long rows, long long K, int count, long long* rb_out) {
++    const long long rb = K / t.qk * t.bb, bytes = rb * rows * count;
++    std::vector<uint8_t> w((size_t)bytes);
++    for (size_t i = 0; i < w.size(); i += 8) {
++        g_seed ^= g_seed << 13; g_seed ^= g_seed >> 7; g_seed ^= g_seed << 17;
++        std::memcpy(&w[i], &g_seed, std::min<size_t>(8, w.size() - i));
++    }
++    for (size_t b = 0; b + t.bb <= w.size(); b += (size_t)t.bb) {
++        const uint16_t d = 0x2800 + (uint16_t)(b % 0x1000);
++        std::memcpy(&w[b], &d, 2);
++        if (!std::strcmp(t.name, "q4_K")) { const uint16_t dm = 0x2000 + (uint16_t)(b % 0x800); std::memcpy(&w[b + 2], &dm, 2); }
++    }
++    uint8_t* dw;
++    FZ_HIP(hipMalloc(&dw, w.size()));
++    FZ_HIP(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
++    *rb_out = rb;
++    return dw;
++}
++template <class T> T* dalloc(size_t n) { T* p; FZ_HIP(hipMalloc(&p, n * sizeof(T) + 256)); FZ_HIP(hipMemset(p, 0, n * sizeof(T) + 256)); return p; }
++RadTensor tz(void* d, uint32_t dt, std::initializer_list<int64_t> shape, std::initializer_list<int64_t> stride) {
++    RadTensor r{}; r.data = d; r.dtype = dt; r.rank = (uint32_t)shape.size();
++    std::copy(shape.begin(), shape.end(), r.shape); std::copy(stride.begin(), stride.end(), r.stride); return r;
++}
++RadParam pi(const char* k, long long v) { RadParam p{}; p.key = k; p.kind = RAD_P_INT; p.ival = v; return p; }
++RadParam ps(const char* k, const char* v) { RadParam p{}; p.key = k; p.kind = RAD_P_STR; p.sval = v; return p; }
++int call(int (*fn)(const RadArgs*, RadStream), const std::vector<RadTensor>& t, const std::vector<RadParam>& p) {
++    RadArgs a{}; a.t = t.data(); a.n_t = (int)t.size(); a.p = p.data(); a.n_p = (int)p.size();
++    const int rc = fn(&a, nullptr);
++    if (rc) { std::fprintf(stderr, "launch refused (%d)\n", rc); std::exit(3); }
++    return rc;
++}
++std::vector<uint16_t> fetch(const uint16_t* d, size_t n) {
++    FZ_HIP(hipDeviceSynchronize());
++    std::vector<uint16_t> h(n);
++    FZ_HIP(hipMemcpy(h.data(), d, n * 2, hipMemcpyDeviceToHost));
++    return h;
++}
++float hf(uint16_t v) { uint32_t u = (uint32_t)v << 16; float f; std::memcpy(&f, &u, 4); return f; }
++struct Err { double num = 0, den = 0, mx = 0; long long nan = 0; };
++void cmp(Err& e, const std::vector<uint16_t>& a, const std::vector<uint16_t>& b, int rows, int cols, long long ld) {
++    for (int i = 0; i < rows; ++i) for (int n = 0; n < cols; ++n) {
++        const float fa = hf(a[(size_t)i * ld + n]), fb = hf(b[(size_t)i * ld + n]);
++        if (fa != fa || fb != fb) { if ((fa != fa) != (fb != fb) || a[(size_t)i * ld + n] != b[(size_t)i * ld + n]) ++e.nan; continue; }
++        e.num += (double)(fa - fb) * (fa - fb); e.den += (double)fa * fa; e.mx = std::max(e.mx, (double)std::fabs(fa - fb));
++    }
++}
++template <class F> float time_us(F&& f, int R) {
++    for (int i = 0; i < 50; ++i) f(i % R);
++    FZ_HIP(hipDeviceSynchronize());
++    hipEvent_t a, b; FZ_HIP(hipEventCreate(&a)); FZ_HIP(hipEventCreate(&b));
++    std::vector<float> us;
++    for (int rp = 0; rp < 21; ++rp) {
++        FZ_HIP(hipEventRecord(a, 0));
++        for (int i = 0; i < 200; ++i) f((rp * 200 + i) % R);
++        FZ_HIP(hipEventRecord(b, 0)); FZ_HIP(hipEventSynchronize(b));
++        float ms; FZ_HIP(hipEventElapsedTime(&ms, a, b)); us.push_back(ms * 1000.0f / 200);
++    }
++    std::sort(us.begin(), us.end());
++    return us[10];
++}
++
++}  // namespace fz
++
++int fuse_main(int argc, char** argv) {
++    using namespace fz;
++    if (argc < 8) { std::fprintf(stderr, "usage: see moe_bench.cpp\n"); return 1; }
++    const Ty tg = ty_of(argv[2]), td = ty_of(argv[3]);
++    const int nff = std::atoi(argv[4]), K = std::atoi(argv[5]), M = std::atoi(argv[6]), used = std::atoi(argv[7]);
++    const int E = 256, top_k = used / M > 0 ? used / M : 1, T = M * top_k, N = 2 * nff;
++    const int perm_d = !std::strcmp(td.name, "q2_0");
++    /* routed weights: gate_up [E, 2 nff, K] (gate rows first), down [E, K, nff], as expert tables */
++    long long rbg, rbd;
++    uint8_t* wg = make_w(tg, N, K, E, &rbg);
++    uint8_t* wd = make_w(td, K, nff, E, &rbd);
++    std::vector<const uint8_t*> tg_h(E), td_h(E);
++    for (int e = 0; e < E; ++e) { tg_h[e] = wg + (long long)e * N * rbg; td_h[e] = wd + (long long)e * K * rbd; }
++    const uint8_t **dtg = dalloc<const uint8_t*>(E), **dtd = dalloc<const uint8_t*>(E);
++    FZ_HIP(hipMemcpy(dtg, tg_h.data(), E * sizeof(void*), hipMemcpyHostToDevice));
++    FZ_HIP(hipMemcpy(dtd, td_h.data(), E * sizeof(void*), hipMemcpyHostToDevice));
++    /* activations */
++    std::vector<uint16_t> x((size_t)M * K);
++    { std::mt19937 xr(11); std::normal_distribution<float> nd(0.0f, 1.0f); for (auto& v : x) { const float f = nd(xr); uint32_t u; std::memcpy(&u, &f, 4); v = (uint16_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16); } }
++    uint16_t* dx = dalloc<uint16_t>(x.size());
++    FZ_HIP(hipMemcpy(dx, x.data(), x.size() * 2, hipMemcpyHostToDevice));
++    /* routings, as moe_bench's main */
++    const int R = 64;
++    std::vector<int32_t> srt((size_t)R * T), off((size_t)R * (E + 1));
++    std::mt19937 rng(7);
++    for (int r = 0; r < R; ++r) {
++        std::vector<int> ex(E); for (int e = 0; e < E; ++e) ex[e] = e;
++        std::shuffle(ex.begin(), ex.end(), rng); ex.resize(used > T ? T : used); std::sort(ex.begin(), ex.end());
++        std::vector<int> cnt(E, 0);
++        for (int i = 0; i < T; ++i) cnt[ex[i % ex.size()]]++;
++        for (int e = 0; e < E; ++e) off[(size_t)r * (E + 1) + e + 1] = off[(size_t)r * (E + 1) + e] + cnt[e];
++        for (int i = 0; i < T; ++i) srt[(size_t)r * T + i] = i;
++    }
++    if (T > 1) srt[(size_t)1 * T + T - 1] = -1;   /* routing 1 drops its last slot: a zero row on both paths */
++    int32_t* ds = dalloc<int32_t>(srt.size()); int32_t* df = dalloc<int32_t>(off.size());
++    FZ_HIP(hipMemcpy(ds, srt.data(), srt.size() * 4, hipMemcpyHostToDevice));
++    FZ_HIP(hipMemcpy(df, off.data(), off.size() * 4, hipMemcpyHostToDevice));
++    /* buffers */
++    uint16_t *egu = dalloc<uint16_t>((size_t)T * N), *eff = dalloc<uint16_t>((size_t)T * nff), *yr = dalloc<uint16_t>((size_t)T * K);
++    uint16_t *eff2 = dalloc<uint16_t>((size_t)T * nff), *yf = dalloc<uint16_t>((size_t)T * K);
++    uint8_t *xq = dalloc<uint8_t>((size_t)M * K), *eq = dalloc<uint8_t>((size_t)T * nff);
++    float *xa = dalloc<float>((size_t)M * 2 * (K / 32)), *ea = dalloc<float>((size_t)T * 2 * (nff / 32));
++    const RadTensor Wg = tz(dtg, RAD_U8, { E, N, rbg }, { 0, rbg, 1 }), Wd = tz(dtd, RAD_U8, { E, K, rbd }, { 0, rbd, 1 });
++    auto so = [&](int r) { return tz(ds + (size_t)r * T, RAD_I32, { T }, { 1 }); };
++    auto of = [&](int r) { return tz(df + (size_t)r * (E + 1), RAD_I32, { E + 1 }, { 1 }); };
++    const RadTensor none{};
++    /* today's launches */
++    auto unfused = [&](int r) {
++        q4g_proto_i8 = 1;
++        call(q4g_moe_gemm_ggml, { tz(dx, RAD_BF16, { M, K }, { K, 1 }), Wg, so(r), of(r), tz(egu, RAD_BF16, { T, N }, { N, 1 }) },
++             { ps("type", tg.name), pi("N", N), pi("K", K), pi("n_expert", E), pi("top_k", top_k), ps("a_order", "token") });
++        hipLaunchKernelGGL(fz_silu_mul, dim3((nff + 255) / 256, T), dim3(256), 0, 0, egu, egu + nff, (long long)N, eff, (long long)nff, nff, T);
++        call(q4g_moe_gemm_ggml, { tz(eff, RAD_BF16, { T, nff }, { nff, 1 }), Wd, so(r), of(r), tz(yr, RAD_BF16, { T, K }, { K, 1 }) },
++             { ps("type", td.name), pi("N", K), pi("K", nff), pi("n_expert", E), pi("top_k", top_k), ps("a_order", "sorted") });
++    };
++    /* the fused launches */
++    auto fused = [&](int r) {
++        call(q4g_quant_i8, { tz(dx, RAD_BF16, { M, K }, { K, 1 }), tz(xq, RAD_I8, { M, K }, { K, 1 }), tz(xa, RAD_F32, { M, 2 * (K / 32) }, { 2 * (K / 32), 1 }) },
++             { pi("M", M), pi("K", K), pi("perm", 0) });
++        std::vector<RadTensor> t = { tz(xq, RAD_I8, { M, K }, { K, 1 }), Wg, so(r), of(r), tz(eff2, RAD_BF16, { T, nff }, { nff, 1 }),
++                                     tz(xa, RAD_F32, { M, 2 * (K / 32) }, { 2 * (K / 32), 1 }), tz(eq, RAD_I8, { T, nff }, { nff, 1 }),
++                                     tz(ea, RAD_F32, { T, 2 * (nff / 32) }, { 2 * (nff / 32), 1 }) };
++        std::vector<RadParam> p = { ps("type", tg.name), pi("M", M), pi("N", N), pi("K", K), pi("n_expert", E), pi("top_k", top_k), ps("a_order", "token"),
++                                    ps("act", "silu"), pi("perm_out", perm_d) };
++        call(q4g_moe_i8, t, p);
++        t = { tz(eq, RAD_I8, { T, nff }, { nff, 1 }), Wd, so(r), of(r), tz(yf, RAD_BF16, { T, K }, { K, 1 }),
++              tz(ea, RAD_F32, { T, 2 * (nff / 32) }, { 2 * (nff / 32), 1 }), none, none };
++        p = { ps("type", td.name), pi("M", M), pi("N", K), pi("K", nff), pi("n_expert", E), pi("top_k", top_k), ps("a_order", "sorted"), ps("act", "none") };
++        call(q4g_moe_i8, t, p);
++    };
++    Err e_eff, e_y;
++    for (int r = 0; r < 4; ++r) {
++        unfused(r);
++        const auto a_eff = fetch(eff, (size_t)T * nff), a_y = fetch(yr, (size_t)T * K);
++        fused(r);
++        cmp(e_eff, a_eff, fetch(eff2, (size_t)T * nff), T, nff, nff);
++        cmp(e_y, a_y, fetch(yf, (size_t)T * K), T, K, K);
++    }
++    const bool ok_b = e_eff.mx == 0 && e_y.mx == 0 && e_eff.nan == 0 && e_y.nan == 0;
++    std::printf("routed eff: max abs error %.3g (%lld NaN mismatches); routed output: max abs error %.3g (%lld)  %s\n", e_eff.mx, e_eff.nan, e_y.mx, e_y.nan,
++                ok_b ? "PASS (bit-identical)" : "FAIL");
++    const float tu = time_us(unfused, R), tf = time_us(fused, R);
++    std::printf("%s %s/%s nff=%d K=%d tokens=%d experts=%d: unfused %.1f us, fused %.1f us a layer (%+.1f %%)\n", argv[1], tg.name, td.name, nff, K, M, used,
++                tu, tf, 100.0 * (tf - tu) / tu);
++    return ok_b ? 0 : 4;
++}
+-- 
+2.43.0
+

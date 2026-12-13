@@ -1,0 +1,75 @@
+From 77377d107c3478d64b2423ddccc3266042ea05c3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 06:01:22 +0000
+Subject: [PATCH 2/2] q4g_i8: int8 routed kernel uses the same per-item record
+
+gg_i8_kernel resolves its work item with gg_item and reads the sorted order,
+activations and live mask from the argument segment at each pass, as the
+routed gemv kernel does after the previous commit. Outputs unchanged.
+
+Optional: with the cloud's clang 20 the int8 kernels spill 0-3 SGPRs before
+and 0 after, so this only pays if the SDK compiler spills them. Keep it only
+if tests/spill_count.py on the SDK build shows gg_i8_kernel spills that this
+removes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/q4g_kernels/q4g_kernels.hip | 21 +++++++++------------
+ 1 file changed, 9 insertions(+), 12 deletions(-)
+
+diff --git a/plugins/q4g_kernels/q4g_kernels.hip b/plugins/q4g_kernels/q4g_kernels.hip
+index 292a231..c207fe4 100644
+--- a/plugins/q4g_kernels/q4g_kernels.hip
++++ b/plugins/q4g_kernels/q4g_kernels.hip
+@@ -738,7 +738,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
+     uint8_t* xq = gg_smem + A.x_off;
+     float* sx = (float*)(gg_smem + A.x_off + 2 * A.K);
+     int* sq = (int*)(gg_smem + A.x_off + 2 * A.K + 8 * (A.K / 32));
+-    const int ng = A.K / 32, UK = A.K / 32, nrg = (A.N + 7) / 8;
++    const int ng = A.K / 32, UK = A.K / 32;
+     if (wave == 0) {
+         int cnt = 0;
+         for (int e0 = 0; e0 < A.n_expert; e0 += 32) {
+@@ -755,21 +755,20 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
+     __syncthreads();
+     const int n_items = s_nlive * A.ipe;
+     for (int it = (int)blockIdx.x; it < n_items; it += (int)gridDim.x) {
+-        const int e = live[it / A.ipe], ri = it - (it / A.ipe) * A.ipe;
+-        int rs, re;
+-        gg_range(A.off, e, A.n_expert, A.M, &rs, &re);
+-        const uint8_t* wb = A.wtab ? A.wtab[e] : A.w + (long long)e * A.w_es;
+-        const int rg0 = ri * A.rgpi, rg1 = min(rg0 + A.rgpi, nrg);
+-        for (int p0 = rs; p0 < re; p0 += 2) {
++        const GgItem I = gg_item<8>(live, it);
++        const int re = I.re, rg0 = I.rg0, rg1 = I.rg1;
++        const uint8_t* wb = I.wb;
++        for (int p0 = I.rs; p0 < re; p0 += 2) {
+             const int mc = min(2, re - p0);
+             lds_barrier();
++            const GgGemvArgs& P = gg_kargs();          /* the sorted order and activations, this pass */
+             for (int idx = tid; idx < mc * ng; idx += kGgThreads) {
+                 const int m = idx / ng, g = idx - m * ng;
+-                const uint16_t* xr = gg_xrow<true>(A, p0 + m);
++                const uint16_t* xr = gg_xrow<true>(P, p0 + m);
+                 float v[32];
+                 if (xr) {
+ #pragma unroll
+-                    for (int c = 0; c < 4; ++c) gg_x8(xr + g * 32 + 8 * c, A.x_al != 0, v + 8 * c);
++                    for (int c = 0; c < 4; ++c) gg_x8(xr + g * 32 + 8 * c, P.x_al != 0, v + 8 * c);
+                 } else {
+ #pragma unroll
+                     for (int c = 0; c < 32; ++c) v[c] = 0.0f;
+@@ -801,9 +800,7 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
+                 }
+             }
+             lds_barrier();
+-            uint32_t livem = 0;
+-            for (int m = 0; m < mc; ++m)
+-                if (gg_moe_tok(A.sorted, p0 + m, A.top_k, A.a_sorted, A.AR) >= 0) livem |= 1u << m;
++            const uint32_t livem = gg_livem(p0, mc);
+             for (int rg = rg0; rg < rg1; ++rg) {
+                 const int n = rg * 8 + wave;
+                 if (n >= A.N) continue;
+-- 
+2.43.0
+
