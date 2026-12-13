@@ -878,6 +878,8 @@ def _orbit(i, bit):
 REGS_RULES = {
     "B2-1": [("gg_i8_kernel", {0: UP, 2: {"0"}}, "gg_i8_kernel", _set(2, "1"))],
     "B1": [("gg_i8_kernel", {0: DOWN, 2: {"0"}}, "gg_i8_kernel", _set(2, "8"))],
+    "B2-2": [("gg_i8_kernel", {0: UP, 2: {"0"}}, "gg_i8_kernel", _set(2, "2"))],
+    "B2-W": [("gg_i8_kernel", {0: UP, 2: {"0"}}, "gg_i8_kernel", _set(2, "4"))],
     "B6.early": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "1"))],
     "B6.next": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "2"))],
     "B6.both": [("gg_gemv_kernel", {0: DENSE, 2: {"false"}, 5: {"0"}}, "gg_gemv_kernel", _set(5, "3"))],
@@ -896,6 +898,7 @@ REGS_RULES = {
     "B10": [("gg_i8_kernel", {0: {"2"}}, "gg_i8_kernel", _set(0, "8"))],
 }
 REGS_GUESS = {   # the planner's guesses, 13 Dec, for checking against the build
+    "B2-2": "about 123-154 VGPRs (README), fewer waves a SIMD", "B2-W": "about 123-154 VGPRs (README), fewer waves a SIMD",
     "B6.early": "q4_K from 64 to 99 VGPRs", "B6.next": "q4_K from 64 to 99 VGPRs", "B6.both": "q4_K from 64 to 99 VGPRs",
     "B3": "20 to 25 more registers", "B5": "20 to 25 more registers",
     "B10": "a quarter of the waves a SIMD lost", "B1": "fills idle lanes (no register claim)",
