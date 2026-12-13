@@ -50,7 +50,7 @@ SWEEP_CMD=${SWEEP_CMD:-$def_sweep}
 BENCH_CMD=${BENCH_CMD:-$def_bench}
 BUILD_CMD=${BUILD_CMD:-tests/build_variants.sh i8}
 BUILT_HOME=${BUILT_HOME:-build/serve-i8-5/radiance_home}   # where BUILD_CMD leaves the plugin home, in the worktree
-MOE_BUILD=${MOE_BUILD:-tests/moe_bench.sh -DQ4G_I8 iq2_s 1280 2560 1 10 table}
+MOE_BUILD=${MOE_BUILD:-tests/moe_bench.sh -DQ4G_I8}    # as coder-expert-i8/expert_ab.sh builds it
 MOE_BIN=${MOE_BIN:-build/moe_bench_DQ4G_I8}
 DENSE_BUILD=${DENSE_BUILD:-"TODO(G2 README)"}                 # builds the dense-row bench in the worktree
 DENSE_BENCH=${DENSE_BENCH:-"TODO(G2 README)"}                 # e.g. /p/build/dense_bench_DQ4G_I8 {type} {n} {k} {m}
@@ -79,7 +79,7 @@ MEM_MIN_FREE_MIB=${MEM_MIN_FREE_MIB:-1024} # stop if limit - (current - file LRU
 SKIP_SHA=${SKIP_SHA:-0}                    # 1 skips both hashes (only for dry runs)
 
 MOE_DIMS=("iq2_s 1280 2560" "iq3_s 1280 2560" "iq3_xxs 1280 2560" "iq4_nl 2560 640" "q2_0 2560 640")
-MOE_MS=("1 10" "2 20")
+MOE_MS=("1 10" "2 10" "2 20")            # tokens and experts used, as expert_ab.sh runs them
 
 # ---- small helpers -------------------------------------------------------------------------------
 STARTED=$(date +%s)
@@ -305,8 +305,11 @@ mem_monitor() {
         [[ -e $d/mem.peak ]] && peak=$(cut -d' ' -f1 "$d/mem.peak")
         local oom0; oom0=$(awk '$1=="oom_kill"{print $2}' "$base/memory.events" 2>/dev/null); oom0=${oom0:-0}
         while kill -0 "$SERVE_PID" 2>/dev/null && [[ -r $base/memory.current ]]; do
-            cur=$(( $(cat "$base/memory.current") >> 20 ))
-            max=$(cat "$base/memory.max"); [[ $max == max ]] && max=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) << 10 )); max=$(( max >> 20 ))
+            cur=$(cat "$base/memory.current" 2>/dev/null); max=$(cat "$base/memory.max" 2>/dev/null)
+            [[ $max == max ]] && max=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) << 10 ))
+            # a sample that can't be read (the cgroup going away at a stop) is skipped, never taken as 0
+            if [[ ! $cur =~ ^[0-9]+$ || ! $max =~ ^[1-9][0-9]*$ ]]; then sleep "$MEM_EVERY"; continue; fi
+            cur=$(( cur >> 20 )); max=$(( max >> 20 ))
             af=$(awk '$1=="active_file"{print $2}' "$base/memory.stat"); inf=$(awk '$1=="inactive_file"{print $2}' "$base/memory.stat")
             nr=$(( cur - ((${af:-0} + ${inf:-0}) >> 20) )); free=$(( max - nr ))
             oom=$(awk '$1=="oom_kill"{print $2}' "$base/memory.events" 2>/dev/null); oom=${oom:-0}
@@ -427,6 +430,23 @@ mismatch() {  # mismatch LABEL WHAT: drop or stop
 }
 
 # ---- kernel checks -------------------------------------------------------------------------------
+# kline HEAD CMD: one sh line for the bench container: run CMD, stop the container if it fails, else print HEAD and
+# CMD's output on one line (the form g9_report.py kernel reads).
+kline() { printf 'o=$(%s) || { echo "bench failed (exit $?): %s"; exit 9; }; echo "%s $(echo "$o" | tr "\\n" " ")"; ' "$2" "${2//[\"\$\`]/}" "$1"; }
+
+# kbench_run ID STATE ROUND FILE ENVFLAGS... -- CMDS: one bench container. A hang or a GPU error stops the sitting;
+# any other failure (a usage error, say) drops the switch: KRES=FAILED, return 1.
+kbench_run() {
+    local id=$1 st=$2 r=$3 f=$4 rc=0 envs=() g; shift 4
+    while [[ $1 != -- ]]; do envs+=("$1"); shift; done; shift
+    timeout -k 30 "$KBENCH_TIMEOUT" podman run --rm --network none --name "$BENCH_NAME" --memory 8g \
+        --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
+        "${envs[@]}" -v "$REPO/$WT:/p" "$SDK_IMAGE" sh -c "$1" >> "$f" 2>&1 || rc=$?
+    ((rc == 124 || rc == 137)) && die "$id: kernel bench ($st, round $r) timed out (hang)"
+    g=$(gpu_errors "$f"); [[ -z $g ]] || die "$id: GPU error in the kernel bench: $g"
+    if ((rc)); then KRES=FAILED; CUR_LABEL=""; say "$id: kernel bench ($st, round $r) failed ($rc), see $f: dropped"; return 1; fi
+    return 0
+}
 kernel_check() {  # kernel_check ID ENV SPEC -> sets KRES (same | DIFFERS | skipped ... | none)
     local id=$1 env=$2 spec=$3 f="$OUT/kernel/$1.txt" r st cfg mu ty want=()
     KRES=none
@@ -443,14 +463,26 @@ kernel_check() {  # kernel_check ID ENV SPEC -> sets KRES (same | DIFFERS | skip
                 ty=${cfg%% *}
                 [[ " ${want[*]} " == *" $ty "* ]] || continue
                 for mu in "${MOE_MS[@]}"; do
-                    cmds+="echo \"$r $st $ty ${mu% *} ${mu#* } \$(/p/$MOE_BIN $cfg $mu table | tr '\n' ' ')\"; "
+                    cmds+=$(kline "$r $st $ty ${mu% *} ${mu#* }" "/p/$MOE_BIN $cfg $mu table")
                 done
             done
             # shellcheck disable=SC2086
-            timeout -k 30 "$KBENCH_TIMEOUT" podman run --rm --network none --name "$BENCH_NAME" --memory 8g \
-                --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
-                $KBENCH_ENV $onenv -v "$REPO/$WT:/p" "$SDK_IMAGE" sh -c "$cmds" \
-                >> "$f" 2>&1 || die "$id: moe bench ($st, round $r) failed or timed out, see $f"
+            kbench_run "$id" "$st" "$r" "$f" $KBENCH_ENV $onenv -- "$cmds" || return 0
+        done; done
+    elif [[ $spec == args:* ]]; then   # args:A;B;...: the bench binary's own argument lists (G5's B10 lines)
+        local lines a x
+        IFS=';' read -r -a lines <<< "${spec#args:}"
+        for r in $(seq 1 "$ROUNDS"); do for st in off on; do
+            local onenv=""; [[ $st == on ]] && onenv=$env
+            local cmds=""
+            for a in "${lines[@]}"; do
+                a=$(trim "$a"); [[ $a =~ ^[a-z0-9_]+( [0-9]+){4}( [a-z0-9]+)*$ ]] || die "$id: bad args line in switches.conf: $a"
+                read -r -a x <<< "$a"
+                local tag=${x[0]}; ((${#x[@]} > 6)) && tag+="+${x[*]:6}"; tag=${tag// /+}
+                cmds+=$(kline "$r $st $tag ${x[3]} ${x[4]}" "/p/$MOE_BIN $a")
+            done
+            # shellcheck disable=SC2086
+            kbench_run "$id" "$st" "$r" "$f" $KBENCH_ENV $onenv -- "$cmds" || return 0
         done; done
     elif [[ $spec == dense:* ]]; then
         if is_todo "$DENSE_BENCH"; then KRES="skipped (no dense bench yet)"; return; fi
@@ -462,14 +494,11 @@ kernel_check() {  # kernel_check ID ENV SPEC -> sets KRES (same | DIFFERS | skip
                 IFS=: read -r ty n k <<< "$w"
                 for m in 1 2; do
                     line=$(fill "$DENSE_BENCH" type "$ty" n "$n" k "$k" m "$m")
-                    cmds+="echo \"$r $st $ty $m 0 \$($line | tr '\n' ' ')\"; "
+                    cmds+=$(kline "$r $st $ty $m 0" "$line")
                 done
             done
             # shellcheck disable=SC2086
-            timeout -k 30 "$KBENCH_TIMEOUT" podman run --rm --network none --name "$BENCH_NAME" --memory 8g \
-                --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
-                $KBENCH_ENV $onenv -v "$REPO/$WT:/p" "$SDK_IMAGE" sh -c "$cmds" \
-                >> "$f" 2>&1 || die "$id: dense bench ($st, round $r) failed or timed out, see $f"
+            kbench_run "$id" "$st" "$r" "$f" $KBENCH_ENV $onenv -- "$cmds" || return 0
         done; done
     else
         KRES="skipped (unknown spec $spec)"; return
@@ -545,6 +574,7 @@ sitting() {
         if is_todo "$env"; then KERN[$id]="not written"; continue; fi
         kernel_check "$id" "$env" "${SW_KERN[$i]}"; KERN[$id]=$KRES
         [[ $KRES == DIFFERS ]] && mismatch "$id" "kernel checksum differs"
+        [[ $KRES == FAILED ]] && row "$id" single "-" "-" FAILED "dropped" "kernel bench failed, see kernel/$id.txt"
     done
     local gbs; gbs=$( [[ -e $OUT/kernel/B2-1.txt ]] && $REPORT gbs "$OUT/kernel/B2-1.txt" iq2_s || echo "?")
     say "  best iq2_s gate_up at M=1: $gbs GB/s (B10 rule: under $B10_GBS)"
@@ -564,6 +594,7 @@ sitting() {
             if [[ $b10 != 1 ]]; then row B10 single "-" "-" "-" "not run" "experts at $gbs GB/s"; continue; fi
         fi
         if [[ ${KERN[$id]} == DIFFERS ]]; then row "$id" single "-" "-" DIFFERS "dropped" "kernel checksum"; continue; fi
+        [[ ${KERN[$id]} == FAILED ]] && continue
         serve_run "$id" "$NEW_HOME" "$env" "$conf" "$MODEL"
         same_as_ref "$id"
         if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then
@@ -615,6 +646,7 @@ sitting() {
         [[ -n $conf ]] && ! is_todo "$env" || continue
         if [[ $RUN_LATE != 1 ]]; then row "$id" late "-" "-" "-" "not run" "RUN_LATE=0"; continue; fi
         if [[ ${KERN[$id]} == DIFFERS ]]; then row "$id" late "-" "-" DIFFERS "dropped" "kernel checksum"; continue; fi
+        [[ ${KERN[$id]} == FAILED ]] && continue
         serve_run "$id" "$NEW_HOME" "$env" "$conf" "$MODEL" "${SW_EXPECT[$i]}"
         if ((SKIPPED)); then row "$id" late "-" "-" "${KERN[$id]}" "not run" "$SKIP_WHY"; continue; fi
         same_as_ref "$id"

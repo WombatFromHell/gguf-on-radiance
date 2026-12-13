@@ -1,87 +1,115 @@
 # G9: one test sitting on llama (run sheet)
 
 One script runs host-runs.md section S end to end and writes one table: `g9_sitting.sh`.
-Written 12 Dec 2026 (Brisbane 13 Dec) in the cloud. **Nothing here has run on the GPU.** It was checked with
-shellcheck and a full dry run on a fake repo with a fake podman (`dryrun.sh`).
+Written 13 Dec 2026 (Brisbane) in the cloud. **Nothing here has run on the GPU.** It was checked with shellcheck
+and a full dry run on a fake repo with a fake podman (`dryrun.sh`, every stop rule and every row kind).
 
-## Files
+On the `g9-stack` branch these files sit in `tools/g9/`. Every command below runs from the repo root,
+`~/source/gguf-on-radiance`.
 
-| File | What it is |
-|---|---|
-| `g9_sitting.sh` | The sitting: `check`, `plan`, `run`, `report OUTDIR` |
-| `switches.conf` | One line a patch switch, in test order. G1's four are filled in; the rest say `TODO(...)` and are skipped until their READMEs name the switch |
-| `g9_report.py` | Compare, tok/s parsing, kernel checksum tables, the results table (standard library only) |
-| `dryrun.sh` | The cloud dry run; `bash dryrun.sh` rebuilds a fake repo under /tmp and runs four scenarios |
-
-## Before the sitting (no GPU)
-
-1. Get the test branch from GitHub. The cloud keeps every finished patch, and these scripts under `tools/g9/`, on
-   `g9-stack` (from dev b4fdbf7; what each commit holds is in the cloud's `coder-builds/g9-stack/README.md`).
-   From the repo root on llama:
-   ```
-   git fetch github
-   git switch g9-stack 2>/dev/null || git switch -c g9-stack --track github/g9-stack
-   git pull --ff-only github g9-stack      # picks up patches added since the last fetch
-   ```
-   `git switch` refuses if local edits would be overwritten; nothing is merged into main or dev.
-2. Run the check step from the repo root:
-   ```
-   BRANCH=g9-stack bash tools/g9/g9_sitting.sh check
-   ```
-   It reads the whole model once for the sha256 and changes nothing. Read three things in its output:
-   - **The sweep and bench usage lines.** I could not read `tests/mtp_sweep.py` or `tests/mtp_bench.py` from the cloud. The defaults are
-     `python3 -I tests/mtp_sweep.py {label} 1 {out}` (from the DFlash2 sheet) and `python3 -I tests/mtp_bench.py {out}`.
-     If they differ, set `SWEEP_CMD` / `BENCH_CMD`.
-   - **The env line.** `BASE_ENV` is `-e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1`. If the 13 Dec sweep also set
-     `Q4G_I8_TYPES` or anything else, add it, or the all-off build won't match the reference.
-   - **The card is free.** It stops if any q4g or radiance container runs or port 5810 answers. It never stops them.
-
-## The sitting (about 3 h of GPU)
+## 1. Get the branch and check (no GPU, a few minutes)
 
 ```
-BRANCH=g9-stack bash tools/g9/g9_sitting.sh run
+cd ~/source/gguf-on-radiance
+git status --short          # must print nothing; if it lists files, stop here and say what it shows
+git fetch github
+git switch g9-stack          # first time: git switch -c g9-stack --track github/g9-stack
+git merge --ff-only github/g9-stack   # brings the local branch up to the pushed head
+git log --oneline b4fdbf7..HEAD
+bash tools/g9/g9_sitting.sh check
 ```
+
+Don't fetch-and-merge while a `g9_sitting.sh` run is going: bash reads the script as it runs, so changing it
+under a running `ref` or `run` can break that run. Wait for it to stop first.
+
+`check` changes nothing. It reads the whole model once for the sha256 and stops on its own. Read four things:
+
+- **"preflight ok"** and **"no BRANCH: only ref can run"** at the end (BRANCH is set only for the sitting).
+- **The card is free.** It stops if any q4g or radiance container runs or port 5810 answers. It never stops them.
+- **The helper usage lines.** The sweep call is the expert group's: `python3 -I tests/mtp_sweep.py B {round} {out}`,
+  and `python3 -I tests/mtp_bench.py {out}`. If the printed head of either script says otherwise, set
+  `SWEEP_CMD` / `BENCH_CMD`.
+- **The B12 config preview.** The two added lines must land under the Coder's model entry, 4 spaces in.
+
+## 2. The reference (H0, about 30 min of GPU)
+
+```
+bash tools/g9/g9_sitting.sh ref
+```
+
+Model sha256, then `build/ab-i8` (b4fdbf7, clean; never `serve-i8-5`) served at depth 1 with forced chaining,
+3 rounds, a fresh server each round, as `coder-expert-i8/run_d1.sh` does. No build, no switches. Then the sha256
+again, and it stops. It refuses if a reference already exists. It saves `build/ref/g9-d1-ab-i8/` with
+`sweep-r1..3.json` and `bench-r1..3.json` (the layout `cmp_d1.py` reads) and prints its tok/s against
+90.0 / 81.0 / 87.1 / 77.4. The three mtp_bench runs must match each other, or it stops.
+
+## 2b. The smaller drafter for step 7 (B11; CPU only, before the sitting)
+
+Patrick kept B11 in the sitting. `tools/g7/g7_convert.sh` makes a separate copy of the model with the smaller MTP
+head; it never writes `build/model/`, and checks the model's sha256 before and after. It fetches about 5 GB from
+huggingface.co (`HF_TOKEN` if gated). Details are in `tools/g7/README.md`.
+
+```
+GGUF=MODELDIR/...IQ1_M-00001-of-00002.gguf MMPROJ=MODELDIR/mmproj-Qwen3.8-Flash-Next-BF16.gguf bash tools/g7/g7_convert.sh all e3
+```
+
+If its plan step refuses e3, run `bash tools/g7/g7_convert.sh convert e3d4` and use `build/g7/e3d4/` below. The
+output is `build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad` (same file name, so `serve/coder-mtp.yaml` works as is).
+
+## 3. The sitting (about 4 to 5 h of GPU)
+
+```
+cat build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad > /dev/null     # the copy's page cache starts cold
+DRAFTER_MODEL=build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad BRANCH=g9-stack bash tools/g9/g9_sitting.sh run
+```
+
+`DRAFTER_CONFIG` stays empty. Leave `DRAFTER_MODEL` out to skip step 7. B11's expected gain is small (about
+0.2 %, under the 0.5 % bar), and its output must still match H0 byte for byte.
 
 | Step | What runs | Gate |
 |---|---|---|
-| 0 | Model sha256 against b3877a7d…3f3ba (again at the end, even after a stop) | Same hash |
-| 1 | Build once: a git worktree of BRANCH at `build/g9/src-<commit>`, `tests/build_variants.sh i8` in it, plugin home copied to `build/g9/home-<commit>`, and `moe_bench` built there. Reused if present | Build succeeds |
-| 2 | H0, only if `build/ref/g9-d1-ab-i8/` is missing: `build/ab-i8` (b4fdbf7, clean) at depth 1, 3 rounds of the sweep and of mtp_bench, each kept as its own reference | Rounds match each other |
-| 3 | New build, every switch off | Same as H0, and no prompt more than 3 % below 90.0 / 81.0 / 87.1 / 77.4 |
-| 4 | Kernel checks, no server: moe_bench int8, off and on, M=1 (10 experts) and M=2 (20), 3 rounds | `checksum` lines match |
-| 5 | One switch at a time, 3 rounds each. B10 runs only if iq2_s gate_up stays under 450 GB/s | Same as H0 |
-| 6 | Every switch that passed and was at least 0.5 % faster, together (the faster B7 form only) | Same as H0 |
+| 0 | Model sha256 against b3877a7d…3f3ba (again at the end, even after a stop). Writes B12's config copy under `build/g9/` | Same hash |
+| 1 | Build once: a git worktree of BRANCH at `build/g9/src-<commit>`, `tests/build_variants.sh i8` in it, plugin home copied to `build/g9/home-<commit>`, `tests/moe_bench.sh -DQ4G_I8` there. Reused if present | Build succeeds |
+| 2 | H0: reused from step 2 above (recorded here only if missing) | |
+| 3 | New build, every switch off | Every prompt's text same as H0, round for round; no prompt more than 3 % below 90.0 / 81.0 / 87.1 / 77.4 |
+| 4 | Kernel checks, no server, off and on, 3 rounds: moe_bench for B2-1 (EARLY) and B1 (TRI) at M=1 (10 experts) and M=2 (10, 20); G5's four bench lines for B10 | `checksum` lines match |
+| 5 | One switch at a time, 3 rounds each: B2-1, B1, B7.lock, B7.ahead, B7.both, then B10 only if the best iq2_s gate_up stays under 450 GB/s | Same as H0 |
+| 6 | Every switch that passed and was at least 0.5 % faster, together (the fastest B7 form only) | Same as H0 |
 | 7 | B11's drafter, if `DRAFTER_MODEL` is set | Same as H0, and faster |
+| 8 | B12, optional (`RUN_LATE=0` skips it): the adaptive window on a config copy, never stacked | Its two startup lines in the serve log; same as H0; a prompt 0.5 % faster and none slower |
 
-Every served run uses `serve/coder-mtp.yaml` as it is (depth 1) and must log `chained launches: on`.
+Every served run must log `chained launches: on`. Lines still marked TODO in `switches.conf` (B3 to B6, B8) are
+listed as "not run". PIPE and WIDE are commented out: the expert README keeps them off.
 
-**It stops the sitting, with no retry,** on a timeout (hang), a GPU error (serve log, bench output or amdgpu
-lines in the kernel log), a server that exits, a bench script that fails, chaining not on, H0 rounds that differ,
-the all-off build differing from H0 or running slow, or the stacked run differing. **A single switch** whose output
-or kernel checksum differs is dropped and the sitting goes on, as section S says; `STOP_ON_MISMATCH=1` stops
-instead. On any exit it stops only its own containers (`q4g-serve`, `q4g-g9bench`), re-hashes the model and writes
-the table.
+**It stops the sitting, with no retry,** on a timeout (hang), a GPU error (serve log, bench output or amdgpu lines
+in the kernel log), a server that exits, a bench script that fails, chaining not on, the container's memory
+running short (under 1 GiB left, or an OOM kill; the lock form of B7 fills most of the 31 GB container), the
+all-off build differing from H0 or running slow, or the stacked run differing. **A single switch** whose output or
+kernel checksum differs, or whose kernel bench fails without a GPU error, is dropped and the sitting goes on, as
+section S says. `STOP_ON_MISMATCH=1` stops instead. On any exit it stops only its own containers (`q4g-serve`,
+`q4g-g9bench`), re-hashes the model and writes the table.
 
 ## What it leaves
 
 - `build/g9/run-<time>/results.md`: one row a config with code / prose / tool / long tok/s, geomean, change
-  against all-off, sweep and bench compare, kernel result and pass or fail. Every log and output JSON sits beside it.
-- `build/ref/g9-d1-ab-i8/`: the depth-1 reference (sweep.json, bench.json, source.txt), reused by later sittings.
-- `build/g9/src-<commit>` (a git worktree) and `build/g9/home-<commit>`. Nothing in `serve/`, `build/ab-i8` or
-  `build/serve-i8-5` is touched. Nothing is pushed or merged.
+  against all-off, sweep and bench compare, kernel result, peak container memory and pass or fail. Every serve
+  log, output JSON, `cmp.txt` (first differing character) and `mem.log` sits beside it.
+- `build/ref/g9-d1-ab-i8/`: the depth-1 reference, reused by later sittings.
+- `build/g9/src-<commit>` (a git worktree), `build/g9/home-<commit>` and `build/g9/coder-mtp-g8-window.yaml`.
+  Nothing in `serve/`, `build/ab-i8` or `build/serve-i8-5` is touched. Nothing is pushed or merged.
 
 ## What I couldn't check from the cloud
 
-- **Output formats.** If the sweep's JSON holds timings, H0 stops with "rerun with COMPARE=text". If tok/s can't
-  be read from the sweep's output, step 3 stops; set `TOKS_RE` (a regex with groups `name` and `tps`) and run
-  `g9_sitting.sh report build/g9/run-<time>` to redo the table from the saved files.
 - **`tools/serve.sh` taking a `Q4G_HOME` under `build/g9/`.** It took `build/...` paths before; the new home is
   copied under `build/` for that reason.
 - **The worktree build.** If `tests/build_variants.sh` needs untracked files from the main checkout, step 1 stops.
-- **The dense bench (B6).** G2 adds it; set `DENSE_BUILD` and `DENSE_BENCH` once its README says how. Until then B6
-  is served without a kernel check, and `cmp` still guards its output.
+- **G5's bench lines** end in `table i8`, as its README writes them for `moe_bench.sh`. If the binary refuses that,
+  B10 is dropped with "kernel bench failed", and the sitting goes on.
+- **The dense bench (B6).** G2 adds it; set `DENSE_BUILD` and `DENSE_BENCH` once its README says how.
 - **Timeouts:** server start 25 min, sweep round 30 min, bench round 15 min, each kernel bench 10 min. Change them
   with `START_TIMEOUT`, `SWEEP_TIMEOUT`, `BENCH_TIMEOUT`, `KBENCH_TIMEOUT`.
+- **tok/s** is read from `prompts.<name>.decode_tps` in the sweep JSON. If that fails, step 3 stops; set
+  `TOKS_RE` and run `g9_sitting.sh report build/g9/run-<time>` to redo the table from the saved files.
 
 ## Last step
 

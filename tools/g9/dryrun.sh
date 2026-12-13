@@ -50,7 +50,7 @@ json.dump({"code":"c","tool":"t"+("Y" if "Q4G_BAD=1" in env else "")},open(sys.a
 EOF
 cat > tests/moe_bench.sh <<'EOF'
 #!/bin/sh
-mkdir -p build; printf '#!/bin/sh\nck=abc; [ "$Q4G_KBAD" = 1 ] && ck=def\nus=40; [ -n "$Q4G_FAST" ] && us=35\necho "checksum $ck"; echo "median $us us"\n' > build/moe_bench_DQ4G_I8
+mkdir -p build; printf '#!/bin/sh\n[ "$Q4G_KFAIL" = 1 ] && exit 2\nck=abc; [ "$Q4G_KBAD" = 1 ] && ck=def\nus=40; [ -n "$Q4G_FAST" ] && us=35\necho "checksum $ck"; echo "median $us us"\n' > build/moe_bench_DQ4G_I8
 chmod +x build/moe_bench_DQ4G_I8
 EOF
 printf '#!/bin/sh\nmkdir -p build/serve-i8-5/radiance_home\n' > tests/build_variants.sh
@@ -78,6 +78,8 @@ B6          | TODO(G2)       | none            | G2 | | not written: skipped
 B7.place    | -e Q4G_FAST=1  | none            | G4 | | form a
 B7.prefetch | -e Q4G_FAST=3  | none            | G4 | | form b, faster: the one stacked
 B9          | -e Q4G_NOOP=1  | none            | G5 | | same speed: not stacked
+B8          | -e Q4G_KFAIL=1 | moe:iq2_s       | G6 | | kernel bench fails: dropped
+B10         | -e Q4G_FAST=1  | args:iq2_s 1280 2560 1 10 table i8;iq2_s 1280 2560 64 640 table | G5 | | args lines
 B12         | -e G8_WINDOW=1 | none            | G8 | build/g9/b12.yaml | late item | draft-window: adaptive; draft-depth0: on | draft depth 0: a step drafts nothing; --draft-depth0 on: the adaptive window
 B13         | -e G8_X=1      | none            | G8 | build/g9/b13.yaml | settings not read | draft-foo: on | draft depth 0: a step drafts nothing
 EOF
@@ -88,6 +90,7 @@ sed -n '/^| Config/,/^$/p' build/g9/run-full/results.md
 echo "== B12 config copy"; tail -3 build/g9/b12.yaml; git status --short serve/ | grep . && { echo "FAIL: serve/ changed"; exit 1; }
 grep -q 'B12 | .*pass' build/g9/run-full/results.md && grep -q 'B13 | .*settings not read' build/g9/run-full/results.md || { echo "FAIL: B12/B13 rows"; exit 1; }
 grep -q 'Q4G_FAST=3' build/g9/run-full/stacked/../sitting.log && ! grep -q 'G8_WINDOW' <(grep 'stacked: serve' build/g9/run-full/sitting.log) || { echo "FAIL: stack"; exit 1; }
+grep -q 'B8 | .*FAILED | .*dropped' build/g9/run-full/results.md && grep -q 'iq2_s+i8' build/g9/run-full/kernel/B10.md || { echo "FAIL: kernel args/fail"; exit 1; }
 ls build/ref/g9-d1-ab-i8/
 printf 'B2-1 | -e Q4G_GPUERR=1 | none | G1 | | x\n' > "$W/gpu.conf"
 echo "== check without BRANCH"; { BRANCH='' bash "$G9/g9_sitting.sh" check || true; } 2>&1 | grep -E 'no BRANCH|preflight' || exit 1
