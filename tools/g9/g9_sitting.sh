@@ -97,6 +97,13 @@ CGROUP_ROOT=${CGROUP_ROOT:-/sys/fs/cgroup}
 MEM_EVERY=${MEM_EVERY:-5}                  # seconds between memory samples of the serving container
 MEM_MIN_FREE_MIB=${MEM_MIN_FREE_MIB:-1024} # stop if limit - (current - file LRU) falls under this (Q4G_NGRAM=lock fills the cgroup)
 SKIP_SHA=${SKIP_SHA:-0}                    # 1 skips both hashes (only for dry runs)
+# SHA_QUICK=1 (Patrick, 13 Dec): for a sequence of runs. Every full hash that matches MODEL_SHA leaves a stamp (the
+# model's path, size, modified time to the nanosecond and inode). With SHA_QUICK=1 a run's start and end compare the
+# model with that stamp instead of reading the whole file (about 6 minutes a run); when there is no stamp or it no
+# longer matches, it hashes the whole file as usual. Hash the whole file before the first run and after the last
+# with `g9_sitting.sh check`. Default 0: a full hash at the start and end of every run. tools/g7 always hashes fully.
+SHA_QUICK=${SHA_QUICK:-0}
+MODEL_STAMP=${MODEL_STAMP:-build/g9/model-sha.stamp}
 
 MOE_DIMS=("iq2_s 1280 2560" "iq3_s 1280 2560" "iq3_xxs 1280 2560" "iq4_nl 2560 640" "q2_0 2560 640")
 MOE_MS=("1 10" "2 10" "2 20")            # tokens and experts used, as expert_ab.sh runs them
@@ -144,10 +151,16 @@ cleanup() {
     if [[ -n ${SERVE_PID:-} ]] && kill -0 "$SERVE_PID" 2>/dev/null; then kill -TERM -- "-$SERVE_PID" 2>/dev/null || true; fi
     if [[ $MODE == run || $MODE == ref || $MODE == yolo || $MODE == kbench ]] && [[ -d ${OUT_ABS:-/nonexistent} ]]; then
         if [[ $SKIP_SHA != 1 && ${SHA_START_OK:-0} == 1 ]]; then
-            say "model sha256 at the end (no GPU work runs during it)"
-            local s; s=$(model_sha)
-            if [[ $s == "$MODEL_SHA" ]]; then say "model sha256: same as at the start"; echo "model sha256 at end: ok" >> "$OUT_ABS/summary.txt"
-            else say "model sha256: CHANGED ($s)"; echo "model sha256 at end: CHANGED $s" >> "$OUT_ABS/summary.txt"; fi
+            if [[ $SHA_QUICK == 1 ]] && stamp_ok; then
+                say "model at the end: size, modified time and inode as the full hash of $(stamp_when) left them (SHA_QUICK=1, no hash)"
+                echo "model at end: unchanged since the full hash of $(stamp_when) (SHA_QUICK=1: size, mtime, inode)" >> "$OUT_ABS/summary.txt"
+            else
+                [[ $SHA_QUICK == 1 ]] && say "SHA_QUICK=1, but the model's size, modified time or inode changed during the run: full hash"
+                say "model sha256 at the end (no GPU work runs during it)"
+                local s; s=$(model_sha)
+                if [[ $s == "$MODEL_SHA" ]]; then say "model sha256: same as at the start"; echo "model sha256 at end: ok" >> "$OUT_ABS/summary.txt"; stamp_write
+                else say "model sha256: CHANGED ($s)"; echo "model sha256 at end: CHANGED $s" >> "$OUT_ABS/summary.txt"; rm -f "$(abs "$MODEL_STAMP")"; fi
+            fi
         fi
         [[ -n $STOPPED ]] && echo "stopped: $STOPPED" >> "$OUT_ABS/summary.txt"
         if running "$SERVE_NAME" || running "$BENCH_NAME"; then echo "left resident: yes, check podman ps" >> "$OUT_ABS/summary.txt"
@@ -204,6 +217,11 @@ make_config_copies() {  # run/ref only: write each missing config copy as CONFIG
 # because podman reads a relative -v source as a named volume and refuses it)
 # model_sha: the model's sha256, read with O_DIRECT so the read doesn't fill the page cache and push out the n-gram
 # table (ngram-placement: disk) right before timing; a plain read if the file system refuses O_DIRECT. Sets SHA_HOW.
+model_stat() { stat -Lc '%s %y %i' "$MODEL"; }
+stamp_line() { printf '%s %s %s' "$MODEL_SHA" "$(abs "$MODEL")" "$(model_stat)"; }
+stamp_write() { mkdir -p "$(dirname "$(abs "$MODEL_STAMP")")"; stamp_line > "$(abs "$MODEL_STAMP")"; }
+stamp_ok() { [[ -e $(abs "$MODEL_STAMP") && $(cat "$(abs "$MODEL_STAMP")") == "$(stamp_line)" ]]; }
+stamp_when() { stat -c %y "$(abs "$MODEL_STAMP")" | cut -d. -f1; }
 model_sha() {
     local h
     if h=$(dd if="$MODEL" iflag=direct bs=16M status=none 2>/dev/null | sha256sum); then SHA_HOW="O_DIRECT, page cache untouched"
@@ -308,7 +326,11 @@ preflight() {  # $1 = check|ref|run
     if [[ $1 == check && $SKIP_SHA != 1 ]]; then
         echo "-- model sha256 (reads the whole file)"
         local s; s=$(model_sha)
-        if [[ $s == "$MODEL_SHA" ]]; then echo "  ok"; else echo "  DIFFERENT"; exit 65; fi
+        if [[ $s == "$MODEL_SHA" ]]; then echo "  ok (stamp for SHA_QUICK=1 written to $MODEL_STAMP)"; stamp_write
+        else rm -f "$(abs "$MODEL_STAMP")"; echo "  DIFFERENT"; exit 65; fi
+    elif [[ $1 != check && $SHA_QUICK == 1 && $SKIP_SHA != 1 ]]; then
+        if stamp_ok; then echo "-- SHA_QUICK=1: the model matches the full hash of $(stamp_when) by size, modified time and inode; no hash at start or end"
+        else echo "-- SHA_QUICK=1, but no matching stamp in $MODEL_STAMP: this run hashes the whole file at the start (and writes the stamp)"; fi
     fi
     echo "preflight ok"
 }
@@ -623,9 +645,16 @@ kernel_check() {  # kernel_check ID ENV SPEC -> sets KRES (same | DIFFERS | skip
 
 sha_start() {
     say "step 0: model sha256 at the start"
-    if [[ $SKIP_SHA == 1 ]]; then say "  skipped (SKIP_SHA=1)"; else
+    if [[ $SKIP_SHA == 1 ]]; then say "  skipped (SKIP_SHA=1)"
+    elif [[ $SHA_QUICK == 1 ]] && stamp_ok; then
+        SHA_START_OK=1
+        echo "model at start: unchanged since the full hash of $(stamp_when) (SHA_QUICK=1: size, mtime, inode)" >> "$OUT/summary.txt"
+        say "  SHA_QUICK=1: size, modified time and inode as the full hash of $(stamp_when) left them; no hash"
+    else
+        [[ $SHA_QUICK == 1 ]] && say "  SHA_QUICK=1, but no stamp in $MODEL_STAMP matches the model: full hash"
         local s; s=$(model_sha)
-        [[ $s == "$MODEL_SHA" ]] || die "model sha256 differs from $MODEL_SHA"
+        [[ $s == "$MODEL_SHA" ]] || { rm -f "$(abs "$MODEL_STAMP")"; die "model sha256 differs from $MODEL_SHA"; }
+        stamp_write
         # the subshell's SHA_HOW is lost, so test O_DIRECT again (reads one block)
         local how="O_DIRECT, page cache untouched"
         dd if="$MODEL" iflag=direct bs=16M count=1 status=none of=/dev/null 2>/dev/null || how="plain read (O_DIRECT refused; it fills the page cache, and the throwaway round refills it)"

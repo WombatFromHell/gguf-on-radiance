@@ -157,6 +157,15 @@ grep -c 'STOP' build/g9/run-yolobad/sitting.log | grep -qx 1 && grep -q 'yolo | 
 echo "== yolo needs the reference"; { REF_DIR=build/ref/none YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=yolonoref bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep 'record it first' || { echo "FAIL: yolo without a reference"; exit 1; }
 echo "== yolo refuses an old reference"; { REF_DIR=build/ref/old YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=yoloold bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep 'record it again with ref' || { echo "FAIL: yolo with an old reference"; exit 1; }
 echo "== yolo hang stops"; { SWEEP_TIMEOUT=5 YOLO_IDS="B2-1" SWITCHES=$W/hang.conf STAMP=yolohang bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep -E 'STOP.*(hang|timed out)' || { echo "FAIL: yolo hang"; exit 1; }
+grep -q '^model sha256 at start: ok' build/g9/run-yolo/summary.txt && grep -q '^model sha256 at end: ok' build/g9/run-yolo/summary.txt || { echo "FAIL: default run does not hash fully"; exit 1; }
+echo "== check writes the stamp"; rm -f build/g9/model-sha.stamp; bash "$G9/g9_sitting.sh" check > "$W/chk.out" 2>&1; grep -q 'stamp for SHA_QUICK=1 written' "$W/chk.out" && [[ -s build/g9/model-sha.stamp ]] || { echo "FAIL: check left no stamp"; exit 1; }
+echo "== SHA_QUICK=1 run: no hash at either end"; SHA_QUICK=1 YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=quick bash "$G9/g9_sitting.sh" yolo > "$W/quick.out" 2>&1 || { tail -20 "$W/quick.out"; exit 1; }
+grep -q 'no hash at start or end' "$W/quick.out" && grep -q '^model at start: unchanged since the full hash' build/g9/run-quick/summary.txt \
+  && grep -q '^model at end: unchanged since the full hash' build/g9/run-quick/summary.txt && ! grep -qE 'model sha256 at the end|model sha256: same|  ok \(O_DIRECT' build/g9/run-quick/sitting.log || { echo "FAIL: SHA_QUICK still hashed"; exit 1; }
+echo "== SHA_QUICK=1 after the model file is touched: full hash again"; touch build/model/*.rad
+SHA_QUICK=1 YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=quick2 bash "$G9/g9_sitting.sh" yolo > "$W/quick2.out" 2>&1 || { tail -20 "$W/quick2.out"; exit 1; }
+grep -q 'no stamp in .* matches the model: full hash' build/g9/run-quick2/sitting.log && grep -q '^model sha256 at start: ok' build/g9/run-quick2/summary.txt \
+  && grep -q '^model at end: unchanged since the full hash' build/g9/run-quick2/summary.txt || { echo "FAIL: SHA_QUICK fallback"; exit 1; }
 C=$(git rev-parse g-stack); C=${C:0:12}
 echo "== kbench on a reused build whose benches are missing (llama's 6d6a9b2 build: home there, dense bench not)"
 rm -f build/g9/src-$C/build/moe_bench_DQ4GI8 build/g9/src-$C/build/gemv_bench_DQ4GI8 build/g9/src-$C/build/.kn
@@ -177,5 +186,7 @@ grep -q '^| B2-1 | .*STOPPED during this bench' build/g9/run-kbgpu/kbench.md && 
 echo "== kbench hang stops"; { KBENCH_TIMEOUT=3 SWITCHES=$W/khang.conf STAMP=kbhang bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep -E 'STOP: .*timed out \(hang\)' || { echo "FAIL: kbench hang"; exit 1; }
 echo "== kbench needs BRANCH"; { BRANCH='' bash "$G9/g9_sitting.sh" kbench || true; } 2>&1 | grep 'set BRANCH' || { echo "FAIL: kbench without BRANCH"; exit 1; }
 echo "== report re-renders kbench.md"; bash "$G9/g9_sitting.sh" report build/g9/run-kb | grep -q '^# G9 kernel benches only' || { echo "FAIL: report kbench"; exit 1; }
+echo "== SHA_QUICK=1 with changed model bytes: stops, stamp removed"; printf 'X' | dd of="$(ls build/model/*.rad)" bs=1 seek=5 conv=notrunc status=none
+{ SHA_QUICK=1 YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=quick3 bash "$G9/g9_sitting.sh" yolo || true; } > "$W/quick3.out" 2>&1; grep -q 'STOP: model sha256 differs' "$W/quick3.out" && [[ ! -e build/g9/model-sha.stamp ]] || { echo "FAIL: changed model not caught"; exit 1; }
 "$W/bin/podman" ps | grep -q . && { echo "FAIL: something left resident"; exit 1; }
 echo "dry run ok; nothing left resident"

@@ -131,6 +131,23 @@ drafter) are listed as such; they need a served run. A GPU error or a hang stops
 that differs or a bench that fails is noted and it goes on. `g9_sitting.sh report build/g9/run-<time>` redoes
 `kbench.md` from the saved bench output.
 
+## 2d. A sequence of runs with one full model hash (SHA_QUICK=1)
+
+Every run hashes the whole model at its start and end (about 6 minutes of a 16.5-minute single-switch yolo run).
+For a sequence of runs on the same model, hash once before and once after, and let the runs in between compare
+the model's size, modified time and inode with the last full hash:
+
+```
+BRANCH=6d6a9b2 bash tools/g9/g9_sitting.sh check         # full hash; writes build/g9/model-sha.stamp
+SHA_QUICK=1 YOLO_IDS=B1 BRANCH=6d6a9b2 bash tools/g9/g9_sitting.sh yolo
+SHA_QUICK=1 YOLO_IDS=... BRANCH=6d6a9b2 bash tools/g9/g9_sitting.sh yolo   # one a switch, as before
+BRANCH=6d6a9b2 bash tools/g9/g9_sitting.sh check         # full hash after the last run
+```
+
+Every full hash that matches leaves the stamp, so a run without a stamp, or whose model's size, modified time or
+inode no longer match it, just hashes in full as before. A hash that differs stops the run and removes the stamp.
+Without `SHA_QUICK=1` nothing changes. `tools/g7/g7_convert.sh` (the drafter conversion) always hashes in full.
+
 ## 2b. The smaller drafter for step 7 (B11; CPU only, before the sitting)
 
 Patrick kept B11 in the sitting. `tools/g7/g7_convert.sh` makes a separate copy of the model with the smaller MTP
