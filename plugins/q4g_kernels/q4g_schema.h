@@ -41,3 +41,18 @@ static const RadOpSchema kQ4gGemmActSchema = {
     "q4g_gemm_nt_ggml_act", kQ4gGemmActP, 6, kQ4gGemmActO, 4,
     "y[M, N] = act_mul(gate, up)[M, K] . w[N, K]^T over llama.cpp blocks; act_mul as libr4d's (act silu)",
 };
+
+/* B3: moe_gemm_ggml's down over silu_mul([gate | up]), computed in the staging. `a` is [rows, 2 K] in sorted order. */
+static const RadParamSpec kQ4gMoeSiluP[] = {
+    { "M", RAD_P_INT, RAD_REQUIRED, 0 },        { "N", RAD_P_INT, RAD_REQUIRED, 0 },
+    { "K", RAD_P_INT, RAD_REQUIRED, 0 },        { "n_expert", RAD_P_INT, RAD_REQUIRED, 0 },
+    { "top_k", RAD_P_INT, RAD_REQUIRED, 0 },    { "a_order", RAD_P_STR, RAD_REQUIRED, 0 },
+    { "type", RAD_P_STR, RAD_REQUIRED, 0 },     { "dtype", RAD_P_STR, RAD_REQUIRED, 0 },
+};
+static const RadOperandSpec kQ4gMoeSiluO[] = {
+    { "a", RAD_OPD_IN, 0 }, { "w", RAD_OPD_WTAB, 0 }, { "sorted", RAD_OPD_IN, 0 }, { "offset", RAD_OPD_IN, 0 },
+    { "y", RAD_OPD_OUT, 0 } };
+static const RadOpSchema kQ4gMoeSiluSchema = {
+    "q4g_moe_gemm_ggml_silu", kQ4gMoeSiluP, 8, kQ4gMoeSiluO, 5,
+    "y[i] = silu_mul(a[row(i)]) . w[e(i)]^T over the expert-sorted rows; silu_mul as libr4d's, gate first",
+};

@@ -340,7 +340,7 @@ __device__ __forceinline__ int gg_xphys(int kk) { return kk + ((kk >> 5) << 2); 
  * computes them, so the GEMM sees the same bf16 values in the same order and its sums are the same bits. XF picks the
  * staging (gg_xf8): 0 is the plain read every base kernel keeps. The folded kernels take GgFoldArgs, which extends
  * GgGemvArgs, so the base kernels' arguments do not change. */
-constexpr int kXfNone = 0, kXfRegroup = 1, kXfAct = 3;
+constexpr int kXfNone = 0, kXfRegroup = 1, kXfSilu = 2, kXfAct = 3;
 struct GgFoldArgs : GgGemvArgs {
     int hv, ng, R;                       /* B5: head_v, n_group (the K heads), n_head_v / n_group */
     const uint16_t* x2;                  /* B4: the up plane (x is the gate), its row pitch and 16-byte alignment */
@@ -355,12 +355,26 @@ __device__ __forceinline__ int gg_regroup_col(const GgFoldArgs& F, int c) {
     return (k * F.R + r) * F.hv + d;
 }
 
+/* B3: eight values of libr4d's silu_mul over a [gate | up] row (r4d_model_bf16.hip silu_mul_body: the gate's SiLU
+ * times up in f32, rounded to bf16 once), from gate column p - xrow and up K columns on; widened exactly. */
+__device__ __forceinline__ void gg_silu_x8(const uint16_t* p, int K, bool al, float* v) {
+    float gt[8], up[8];
+    gg_x8(p, al, gt);
+    gg_x8(p + K, al, up);
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+        const float g = gt[t];
+        v[t] = bf16_to_f32(f32_to_bf16((g / (1.0f + expf(-g))) * up[t]));
+    }
+}
+
 /* Eight staged values from column c of a row (`xrow`, pass row `row`), as the folded op in front computes them. */
 template <int XF>
 __device__ __forceinline__ void gg_xf8(const GgGemvArgs& A, const uint16_t* xrow, int row, int c, float* v) {
     const GgFoldArgs& F = static_cast<const GgFoldArgs&>(A);
     (void)row;
     if constexpr (XF == kXfRegroup) gg_x8(xrow + gg_regroup_col(F, c), A.x_al != 0, v);
+    if constexpr (XF == kXfSilu) gg_silu_x8(xrow + c, A.K, A.x_al != 0, v);
     if constexpr (XF == kXfAct) {
         /* B4: libr4d's act_mul with act silu (r4d_encoder_bf16.hip act_of<0>, act_mul_kernel): the SiLU of the gate
          * rounded to bf16, times the up value, rounded to bf16; the bf16 widened exactly, as gg_x8 widens it. */
@@ -855,6 +869,8 @@ template <> struct I8U<GG_IQ3_XXS> {
  *                             loaded together (an idle lane loads the row's last unit and does not use it). Each row
  *                             keeps lane = unit, its one F term (0 + scale x unit dot) and the same r4d_wave_sum. */
 constexpr int kI8Early = 1, kI8Pipe = 2, kI8Wide = 4, kI8Tri = 8;
+/* B3 (Q4G_FOLD_SILU): the down types' staging reads [gate | up] rows and computes silu_mul (gg_silu_x8). */
+constexpr int kI8Silu = 16;
 /* CH `r4dchain`: the chained form (r4d_chain.h); every block reaches the add. */
 template <int TY, class CH = R4dUnchained, int OPT = 0>
 __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
@@ -863,6 +879,8 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
     constexpr bool kEarly = kUp && (OPT & kI8Early) != 0, kPipe = kUp && (OPT & kI8Pipe) != 0;
     constexpr bool kWide = kUp && (OPT & kI8Wide) != 0, kHold = kEarly || kPipe;
     constexpr bool kTri = (TY == GG_Q2_0 || TY == GG_IQ4_NL) && (OPT & kI8Tri) != 0;
+    constexpr bool kSilu = (OPT & kI8Silu) != 0;
+    static_assert(!kSilu || TY == GG_Q2_0 || TY == GG_IQ4_NL, "B3: the down types");
     constexpr int NRW = Q::NR > 4 ? Q::NR : 4;
     if (CH::on) r4d_chain_wait();
     extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
@@ -941,8 +959,13 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
                 const uint16_t* xr = gg_xrow<true>(A, p0 + m);
                 float v[32];
                 if (xr) {
+                    if constexpr (kSilu) {
 #pragma unroll
-                    for (int c = 0; c < 4; ++c) gg_x8(xr + g * 32 + 8 * c, A.x_al != 0, v + 8 * c);
+                        for (int c = 0; c < 4; ++c) gg_silu_x8(xr + g * 32 + 8 * c, A.K, A.x_al != 0, v + 8 * c);
+                    } else {
+#pragma unroll
+                        for (int c = 0; c < 4; ++c) gg_x8(xr + g * 32 + 8 * c, A.x_al != 0, v + 8 * c);
+                    }
                 } else {
 #pragma unroll
                     for (int c = 0; c < 32; ++c) v[c] = 0.0f;
@@ -1414,7 +1437,10 @@ int gg_launch_x_t(RadStream s, int rpw, bool moe, const GgFoldArgs& A, unsigned 
 #undef GG_PF_XF
         }
     }
-    if (moe) return R4D_EMIT(s, (gg_gemv_x_kernel<T, 1, true, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
+    if (moe) {
+        if (rpw == 2) return R4D_EMIT(s, (gg_gemv_x_kernel<T, 2, true, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
+        return R4D_EMIT(s, (gg_gemv_x_kernel<T, 1, true, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
+    }
     if (rpw == 2) return R4D_EMIT(s, (gg_gemv_x_kernel<T, 2, false, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
     return R4D_EMIT(s, (gg_gemv_x_kernel<T, 1, false, uint16_t, CH, 0, XF>), dim3(grid), dim3(kGgThreads), lds, A);
 }
@@ -1612,7 +1638,7 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
 }
 
 /* moe_gemm_ggml: y[i] = a[row(i)] . w[e(i)]^T over the expert-sorted rows. */
-int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
+int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
     if (!a || a->n_t < 5) return R4D_NO(RAD_E_INVAL);
     const RadTensor *A_ = r4d_opt(a, 0), *W = r4d_opt(a, 1), *so = r4d_opt(a, 2), *of = r4d_opt(a, 3),
                     *Y = r4d_opt(a, 4);
@@ -1628,7 +1654,9 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
     if (N <= 0 || K <= 0 || K % gt->qk || ne <= 0 || ne > kGgMaxExpert || top_k <= 0 ||
         N > 0x7fffffffLL || K > 0x7fffffffLL)
         return R4D_NO(RAD_E_SHAPE);
-    if (A_->rank != 2 || A_->dtype != RAD_BF16 || A_->shape[1] != K || !gg_inner1(A_)) return R4D_NO(RAD_E_SHAPE);
+    /* B3's op (q4g_moe_gemm_ggml_silu) reads [gate | up] rows, 2 K wide. */
+    const long long AK = xf == kXfSilu ? 2 * K : K;
+    if (A_->rank != 2 || A_->dtype != RAD_BF16 || A_->shape[1] != AK || !gg_inner1(A_)) return R4D_NO(RAD_E_SHAPE);
     if (Y->rank != 2 || Y->dtype != RAD_BF16 || Y->shape[1] != N || !gg_inner1(Y)) return R4D_NO(RAD_E_SHAPE);
     const long long T = Y->shape[0], AR = A_->shape[0];
     if (T <= 0 || AR <= 0 || T > 0x7fffffffLL || AR > 0x7fffffffLL) return R4D_NO(RAD_E_SHAPE);
@@ -1655,7 +1683,7 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
     } else {
         return R4D_NO(RAD_E_DTYPE);
     }
-    const long long x_ld = AR > 1 ? A_->stride[0] : K, y_ld = T > 1 ? Y->stride[0] : N;
+    const long long x_ld = AR > 1 ? A_->stride[0] : AK, y_ld = T > 1 ? Y->stride[0] : N;
     /* Q4G_IQ2S_SB2 (q4g_sb2.h): the layout hook stored these experts as super-blocks; `ty` stays iq2_s for every
      * choice below (bands, switches, names) and `lt` is only the kernel instantiation launched. */
     const bool sb2 = ty == GG_IQ2_S && q4g_sb2::applies(true, "iq2_s", K);
@@ -1698,7 +1726,8 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
         A.live_off = (int)tb;
         A.x_off = (int)(tb + gg_r16(ne * 4));
 #ifdef Q4G_I8
-        if (q4g_proto_i8 && q4g_i8_type(ty) && (ty == GG_IQ2_S || ty == GG_IQ4_NL || ty == GG_IQ3_S || ty == GG_Q2_0 || ty == GG_IQ3_XXS) && K <= 3072 && (tokens <= Q4G_I8_MAXM || force_dec)) {
+        if (q4g_proto_i8 && q4g_i8_type(ty) && (ty == GG_IQ2_S || ty == GG_IQ4_NL || ty == GG_IQ3_S || ty == GG_Q2_0 || ty == GG_IQ3_XXS) && K <= 3072 && (tokens <= Q4G_I8_MAXM || force_dec) &&
+            (xf == kXfNone || ty == GG_Q2_0 || ty == GG_IQ4_NL)) {
             const long long lds8 = A.x_off + 2 * K + 4 * (K / 32) * 4;
             const long long items8 = L * ipe;
             const dim3 g8((unsigned)(items8 < 256 ? items8 : 256));
@@ -1707,7 +1736,8 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
 #define GG_I8_EMIT_UP(T) { switch (q4g_i8_opt_up()) { \
                 case 1: GG_I8_EMIT_O(T, 1) case 2: GG_I8_EMIT_O(T, 2) case 3: GG_I8_EMIT_O(T, 3) case 4: GG_I8_EMIT_O(T, 4) \
                 case 5: GG_I8_EMIT_O(T, 5) case 6: GG_I8_EMIT_O(T, 6) case 7: GG_I8_EMIT_O(T, 7) default: GG_I8_EMIT_O(T, 0) } }
-#define GG_I8_EMIT(T) { if (q4g_i8_tri) GG_I8_EMIT_O(T, 8) GG_I8_EMIT_O(T, 0) }
+#define GG_I8_EMIT(T) { if (xf == kXfSilu) { if (q4g_i8_tri) GG_I8_EMIT_O(T, 24) GG_I8_EMIT_O(T, 16) } \
+                       if (q4g_i8_tri) GG_I8_EMIT_O(T, 8) GG_I8_EMIT_O(T, 0) }
             if (lt == GG_IQ2_S2) GG_I8_EMIT_UP(GG_IQ2_S2)
             if (ty == GG_IQ2_S) GG_I8_EMIT_UP(GG_IQ2_S)
             if (ty == GG_IQ3_XXS) GG_I8_EMIT_UP(GG_IQ3_XXS)
@@ -1722,8 +1752,14 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv) {
         const long long lds = A.x_off + xbuf * 4;
         const long long items = L * ipe;
         const unsigned grid = (unsigned)(items < 256 ? items : 256);
+        if (xf == kXfSilu) {
+            GgFoldArgs F{};
+            static_cast<GgGemvArgs&>(F) = A;
+            return gg_launch_x<kXfSilu>(s, lt, rpw, true, F, grid, (unsigned)lds, chain, 0);
+        }
         return gg_launch_gemv(s, lt, rpw, true, false, A, grid, (unsigned)lds, chain);
     }
+    if (xf != kXfNone) return R4D_NO(RAD_E_SHAPE);   /* the folded ops take the decode band only */
     GgTiledArgs A{};
     A.x = (const uint16_t*)A_->data; A.x_ld = x_ld;
     A.w = table ? nullptr : (const uint8_t*)W->data;
@@ -1779,6 +1815,10 @@ extern "C" int q4g_gemm_nt_ggml_regroup(const RadArgs* a, RadStream s) {
 extern "C" int q4g_gemm_nt_ggml_act(const RadArgs* a, RadStream s) {
     return gg_gemm(a, s, "N", "K", false, true, kXfAct);
 }
+/* B3 (q4g_moe_gemm_ggml_silu): the routed down over silu_mul of the expert gate_up's [gate | up] rows, computed in its
+ * staging (sorted rows, as moe_gemm_ggml's down reads them). The same y, to the bit, as silu_mul then moe_gemm_ggml's
+ * decode band, the int8 kernel included (it quantises the same bf16 values). */
+extern "C" int q4g_moe_gemm_ggml_silu(const RadArgs* a, RadStream s) { return gg_moe(a, s, true, kXfSilu); }
 
 /* embed_lookup_ggml: the id's row dequantised, times `mult`, rounded once. A negative id or one
  * outside [vocab_offset, vocab_offset + n_vocab) writes a zero row (libref also refuses an id past

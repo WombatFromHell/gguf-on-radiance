@@ -102,6 +102,18 @@ inline int shape_gemm_act(const RadParam* p, int n_p, int operand, RadOpdDesc* o
     const RadOpdDesc l[] = { opd(RAD_BF16, M, K), opd(RAD_F32, N, K), opd(RAD_BF16, M, K), opd(RAD_BF16, M, N) };
     return pick(out, operand, l);
 }
+inline int shape_moe_silu(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
+    const int64_t blk = fold_block_of(pstr(p, n_p, "type"));
+    const int64_t M = pint(p, n_p, "M"), N = pint(p, n_p, "N"), K = pint(p, n_p, "K");
+    const int64_t ne = pint(p, n_p, "n_expert"), k = pint(p, n_p, "top_k");
+    if (blk <= 0 || M <= 0 || N <= 0 || K <= 0 || K % blk || ne <= 0 || k <= 0) return RAD_E_UNSUPPORTED;
+    const RadOpdDesc l[] = {
+        opd(RAD_BF16, M * k, 2 * K), opd(RAD_F32, ne, N, K),
+        idx(M * k, M * k, (uint32_t)RAD_OPD_F_IDX_UNIQUE),
+        idx(ne + 1, M * k + 1, (uint32_t)RAD_OPD_F_IDX_PREFIX), opd(RAD_BF16, M * k, N),
+    };
+    return pick(out, operand, l);
+}
 inline int shape_regroup(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
     const int64_t M = pint(p, n_p, "M"), K = pint(p, n_p, "head_v") * pint(p, n_p, "n_head_v");
     if (M <= 0 || K <= 0) return RAD_E_UNSUPPORTED;

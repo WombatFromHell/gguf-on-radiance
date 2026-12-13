@@ -17,6 +17,7 @@ int q4g_embed_lookup_ggml(const RadArgs*, RadStream);
 int q4g_ssm_regroup(const RadArgs*, RadStream);
 int q4g_gemm_nt_ggml_regroup(const RadArgs*, RadStream);
 int q4g_gemm_nt_ggml_act(const RadArgs*, RadStream);
+int q4g_moe_gemm_ggml_silu(const RadArgs*, RadStream);
 int q4g_ggml_layout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*, int,
                     RadLayout*);
 int q4g_ggml_relayout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*,
@@ -79,6 +80,13 @@ const RadConstraint cGemvRgNl[] = RG_C("iq4_nl", 32);
 const RadConstraint cGemvAct256[] = ACT_C(T256, 256);
 const RadConstraint cGemvAct64[] = ACT_C(T64, 64);
 const RadConstraint cGemvActNl[] = ACT_C("iq4_nl", 32);
+#define SILU_C(types, blk)                                                                         \
+    { RAD_CGE("M", 1), RAD_CLE("M", 16), RAD_CGE("N", 1), RAD_CGE("K", blk), RAD_CDIV("K", blk),  \
+      RAD_CGE("n_expert", 1), RAD_CLE("n_expert", 1024), RAD_CGE("top_k", 1),                      \
+      RAD_CIN("a_order", "sorted"), RAD_CIN("type", types), RAD_CIN("dtype", "bf16") }
+const RadConstraint cMoeSilu256[] = SILU_C(T256, 256);
+const RadConstraint cMoeSilu64[] = SILU_C(T64, 64);
+const RadConstraint cMoeSiluNl[] = SILU_C("iq4_nl", 32);
 
 #define N_OF(a) (int)(sizeof(a) / sizeof((a)[0]))
 #define ROW(nm, opname, fam, prio, c, fn, shp)                                                  \
@@ -164,9 +172,15 @@ const RadKernelInfo kFold[] = {
              q4g::shape_gemm_act),
     FOLD_ROW("q4g_gemm_nl_act_gemv", "q4g_gemm_nt_ggml_act", "gemm", cGemvActNl, q4g_gemm_nt_ggml_act,
              q4g::shape_gemm_act),
+    FOLD_ROW("q4g_moe_silu_gemv", "q4g_moe_gemm_ggml_silu", "moe", cMoeSilu256, q4g_moe_gemm_ggml_silu,
+             q4g::shape_moe_silu),
+    FOLD_ROW("q4g_moe64_silu_gemv", "q4g_moe_gemm_ggml_silu", "moe", cMoeSilu64, q4g_moe_gemm_ggml_silu,
+             q4g::shape_moe_silu),
+    FOLD_ROW("q4g_moe_nl_silu_gemv", "q4g_moe_gemm_ggml_silu", "moe", cMoeSiluNl, q4g_moe_gemm_ggml_silu,
+             q4g::shape_moe_silu),
 };
 constexpr int kNF = N_OF(kFold);
-const RadOpSchema* const kFoldSchemas[] = { &kQ4gGemmRegroupSchema, &kQ4gGemmActSchema };
+const RadOpSchema* const kFoldSchemas[] = { &kQ4gGemmRegroupSchema, &kQ4gGemmActSchema, &kQ4gMoeSiluSchema };
 constexpr int kNFS = N_OF(kFoldSchemas);
 const RadPluginInfo kInfo = { RAD_PLUGIN_KERNEL, "q4g_kernels", "0.1.0",
                               "GGUF q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 blocks", "gfx1201" };

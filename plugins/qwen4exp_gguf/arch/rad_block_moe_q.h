@@ -529,6 +529,11 @@ struct MoeQ {
      * no quantiser for it. Set before declare. */
     bool   hr_in = false;
     rad_op op_gu = 0, op_dn = 0, op_gather = 0;
+    /* B3 (plan item; Q4G_FOLD_SILU=1, read at build, off by default): GGUF-block experts at up to `dn_silu_rows`
+     * rows run the routed silu_mul in the down GEMM's staging, the q4g_kernels plugin's q4g_moe_gemm_ggml_silu,
+     * which reads `egu` ([gate | up], sorted rows) and computes silu_mul's bf16 product (libr4d's formula). */
+    rad_op  op_dn_silu = 0;
+    int64_t dn_silu_rows = 0;
     /* The routed arm's activations are int8: rotated codes with an f32 scale per (row, group),
      * which the grouped GEMMs meet with the iu8 WMMA (the `a8i8` and `i8a8h` dtypes). The
      * architecture asks for it by feeding `Wire::eff` int8 (ActQ::q8_fed with q8_rot); int8
@@ -1761,6 +1766,33 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
         op_dn = rw(b, grouped(1, g.n_embd, c.n_ff_exp, "sorted", w_dn.data()),
                    {w.eff.x, w.sorted, w.eoff}, {w.edn});
         if (!op_gu || !op_dn) return RAD_E_INVAL;
+        {
+            const char* const fe = std::getenv("Q4G_FOLD_SILU");
+            const bool fold = fe && std::atoi(fe) == 1;
+            if (fold && gu == 2 && !std::strcmp(gact, "silu") && c.swiglu_limit <= 0 && c.swiglu_step == 0 &&
+                c.swiglu_alpha == 0 && c.situ_gate_cap <= 0 && c.situ_up_cap <= 0 && g.world == 1 &&
+                act_bf16() && rad_op_declared(b, "q4g_moe_gemm_ggml_silu")) {
+                const char* const ty = ggml_ty[1];
+                bool served = false;
+                for (const char* t : { "q4_K", "iq4_xs", "iq2_s", "iq3_s", "q2_0", "iq4_nl" })
+                    if (ty && !std::strcmp(ty, t)) served = true;
+                if (served) {
+                    const int64_t m_hi = c.rows < 16 ? c.rows : 16;
+                    const rad_op o = RAD_OP_OPT(
+                        b, "q4g_moe_gemm_ggml_silu",
+                        RAD_PARAMS(RAD_RANGE("M", 1, m_hi), RAD_INT("N", g.n_embd), RAD_INT("K", c.n_ff_exp),
+                                   RAD_INT("n_expert", ne), RAD_INT("top_k", c.top_k), RAD_STR("a_order", "sorted"),
+                                   RAD_STR("type", ty), RAD_STR("dtype", "bf16")),
+                        w_dn.data(), (int)ne);
+                    if (o && rad_op_resolved(b, o)) {
+                        op_dn_silu = rw(b, o, {w.egu, w.sorted, w.eoff}, {w.edn});
+                        dn_silu_rows = m_hi;
+                    }
+                }
+                fprintf(stderr, "radiance: layer %d: Q4G_FOLD_SILU: routed down %s %s\n", l, ty ? ty : "?",
+                        op_dn_silu ? "computes silu_mul in its staging (one launch)" : "keeps silu_mul");
+            }
+        }
     } else {
     /* ---- the runs: each cohort's experts, in its own window of the routing counts, and within it
      * by class (entry j / ncls of class j % ncls). Declared cohort by cohort, class by class, so a
@@ -2728,7 +2760,10 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
         shared_up(c_, T, r0, rows,
                   (rfused && router_fused_gate) || (sfused && sigmoid_scatter_gate));
     if (beside && beside->fn && r0 == 0 && !sh_router) beside->fn(c_, beside->arg);
-    gq_exp.step(c_, w.egu, rows * k, 0, rows * k);
+    /* B3: the folded down GEMM reads `egu` itself, so silu_mul is not issued. Not while the calibration tap
+     * runs: it reads `eff`. */
+    const bool dn_silu = op_dn_silu && rows <= dn_silu_rows && act_bf16() && !(op_gram_gu && !calib_done);
+    if (!dn_silu) gq_exp.step(c_, w.egu, rows * k, 0, rows * k);
     /* B4: the folded launch stands where the down projection would (below) and reads gate and up there. */
     const bool sh_fold = shared && op_sh_fold && rows <= sh_fold_rows;
     auto sh_down_step = [&]() {
@@ -2759,7 +2794,10 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
      * coupling, chain 1 / 2 / 3 (two / three / four rows): -0.28% / -0.21% / -0.25% a step. */
     const bool sh_dn_first = shared && T >= sh_down_first_lo && T <= sh_down_first_hi;
     if (sh_dn_first) sh_down_step();
-    if (act_bf16())
+    if (dn_silu)
+        RAD_ISSUE_N(c_, op_dn_silu, rows, brows(w.egu, rows * k), RAD_WTAB(w_dn[0], ne),
+                    brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k));
+    else if (act_bf16())
         RAD_ISSUE_N(c_, op_dn, rows, brows(w.eff.x, rows * k), RAD_WTAB(w_dn[0], ne),
                     brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k));
     else
