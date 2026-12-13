@@ -7,9 +7,12 @@
 #                          sha256 again, then stop. BRANCH is not needed. Stops if the reference already exists
 #   g9_sitting.sh run      the sitting: build once, H0 reference if none, all off, kernel checks,
 #                          one switch at a time, stacked, drafter, then the optional B12; writes OUT/results.md
+#   g9_sitting.sh yolo     check, build once, then one served run with every switch in YOLO_IDS on together,
+#                          against the recorded reference (it must exist, recorded the same way). Byte compare,
+#                          tok/s, ms a step and acceptance a prompt. Stops at the first hang, GPU error or mismatch
 #   g9_sitting.sh report OUTDIR   re-render OUTDIR/results.md (after fixing TOKS_RE, say)
 #
-# Run from the gguf-on-radiance repo root. Required for run: BRANCH (check reads it if set; ref ignores it).
+# Run from the gguf-on-radiance repo root. Required for run and yolo: BRANCH (check reads it if set; ref ignores it).
 #   BRANCH=<commit or branch with the G-patches, from b4fdbf7>
 #   REF_HOME defaults to build/ab-i8/radiance_home (b4fdbf7, clean); never build/serve-i8-5 (fused MoE work)
 # Everything else has a default; see the block below. Nothing here edits serve/, pushes, merges or deletes.
@@ -26,6 +29,10 @@ REPORT="python3 -I $G9_DIR/g9_report.py"
 # ---- settings (override by env) ------------------------------------------------------------------
 REPO=$(cd "${REPO:-$PWD}" && pwd)           # absolute: podman takes a relative -v source for a volume name
 BRANCH=${BRANCH:-}
+# yolo: the switches.conf ids turned on together (one form a family, every within-budget switch). PIPE, WIDE and
+# B12 stay off. An id still marked TODO, or not in switches.conf, is left out and named in the log.
+YOLO_IDS=${YOLO_IDS:-"B2-1 B1 B10 B6.both B7.both B5 B3 B13.b4 B8.both"}
+YOLO_DRAFTER=${YOLO_DRAFTER:-build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad}  # served if present, else skipped
 REF_HOME=${REF_HOME:-build/ab-i8/radiance_home}   # built 13 Dec 07:03 from b4fdbf7, no local edits; the sweep's source
 BASE_COMMIT=${BASE_COMMIT:-b4fdbf7}
 MODEL=${MODEL:-build/model/qwen3.8-flash-next-coder-iq1_m.rad}
@@ -63,7 +70,10 @@ BENCH_NAME=${BENCH_NAME:-q4g-g9bench}
 PORT=${PORT:-5810}
 COMPARE=${COMPARE:-bytes}                  # bytes, or text (JSON strings only, timings left out)
 NOISE_PCT=${NOISE_PCT:-3}                  # all-off gate: no prompt more than this far below 90.0/81.0/87.1/77.4
-MIN_GAIN_PCT=${MIN_GAIN_PCT:-0.5}          # a switch joins the stacked run if its geomean is this far above all-off
+SPREAD_PCT=${SPREAD_PCT:-0.5}              # for reading only: the rounds a tok/s difference this size would need
+# Keep rule (Patrick, 13 Dec): no minimum gain. A switch whose output matches H0 is kept if its kernel bench drops
+# beyond the bench's own run-to-run spread and its ms a step is not slower than all-off beyond the spread; with no
+# kernel bench, its ms a step must drop beyond the spread (g9_report.py keep). Kept switches stack.
 RUN_B10=${RUN_B10:-auto}                   # auto: only if the best iq2_s gate_up stays under B10_GBS GB/s
 B10_GBS=${B10_GBS:-450}
 DRAFTER_MODEL=${DRAFTER_MODEL:-}           # B11's converted file; empty skips step 7
@@ -125,7 +135,7 @@ cleanup() {
     done
     if [[ -n ${MON_PID:-} ]]; then kill "$MON_PID" 2>/dev/null || true; fi
     if [[ -n ${SERVE_PID:-} ]] && kill -0 "$SERVE_PID" 2>/dev/null; then kill -TERM -- "-$SERVE_PID" 2>/dev/null || true; fi
-    if [[ $MODE == run || $MODE == ref ]] && [[ -d ${OUT_ABS:-/nonexistent} ]]; then
+    if [[ $MODE == run || $MODE == ref || $MODE == yolo ]] && [[ -d ${OUT_ABS:-/nonexistent} ]]; then
         if [[ $SKIP_SHA != 1 && ${SHA_START_OK:-0} == 1 ]]; then
             say "model sha256 at the end (no GPU work runs during it)"
             local s; s=$(sha256sum "$MODEL" | cut -d' ' -f1)
@@ -202,7 +212,7 @@ preflight() {  # $1 = check|ref|run
     cd "$REPO"
     [[ -d .git || -f .git ]] || { echo "not a git repo root: $REPO"; exit 64; }
     [[ $1 == ref ]] && BRANCH=""
-    [[ -n $BRANCH || $1 != run ]] || { echo "set BRANCH (the branch or commit with the G-patches)"; bad=1; }
+    [[ -n $BRANCH || ( $1 != run && $1 != yolo ) ]] || { echo "set BRANCH (the branch or commit with the G-patches)"; bad=1; }
     [[ -n $REF_HOME ]] || { echo "set REF_HOME (Q4G_HOME of the reference build, build/ab-i8/radiance_home)"; bad=1; }
     if [[ $REF_HOME == *serve-i8-5* && ${ALLOW_SERVE_I8_5:-0} != 1 ]]; then
         echo "REF_HOME is build/serve-i8-5, which holds the unmerged fused MoE work (not b4fdbf7); use build/ab-i8"; bad=1
@@ -235,7 +245,7 @@ preflight() {  # $1 = check|ref|run
     command -v podman > /dev/null || { echo "podman not found"; bad=1; }
     command -v curl > /dev/null || { echo "curl not found"; bad=1; }
     if ! podman image exists "$SDK_IMAGE" 2>/dev/null; then
-        if [[ $1 == run ]]; then echo "image missing: $SDK_IMAGE"; bad=1; else echo "note: image missing: $SDK_IMAGE (run needs it for the kernel checks)"; fi
+        if [[ $1 == run || $1 == yolo ]]; then echo "image missing: $SDK_IMAGE"; bad=1; else echo "note: image missing: $SDK_IMAGE (run needs it for the kernel checks)"; fi
     fi
     # shellcheck disable=SC2001
     local busy; busy=$(podman ps --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -iE 'q4g|radiance' || true)
@@ -264,6 +274,18 @@ preflight() {  # $1 = check|ref|run
             "${SW_CONF[$i]:+, last and optional, config ${SW_CONF[$i]}}"; fi
     done
     echo "  $n of ${#SW_ID[@]} ready"
+    if [[ $1 == yolo || $1 == check ]]; then
+        yolo_env
+        echo "-- yolo: every one of these on together: ${YOLO_ON:-none}"
+        echo "   env: ${YOLO_ENV:-none}"
+        [[ -z $YOLO_OFF ]] || echo "   left out (not written yet, or not in switches.conf): $YOLO_OFF"
+        if [[ -e $YOLO_DRAFTER ]]; then echo "   drafter: $YOLO_DRAFTER (served in place of $MODEL)"
+        else echo "   drafter: skipped, $YOLO_DRAFTER not there (run tools/g7/g7_convert.sh first to include it)"; fi
+        if [[ $1 == yolo ]]; then
+            ref_exists || { echo "yolo needs the reference: none in $REF_DIR; record it first with: g9_sitting.sh ref"; bad=1; }
+            ref_exists && ! ref_method_ok && { echo "yolo: $REF_DIR was recorded with $(ref_method), not $METHOD; record it again with ref"; bad=1; }
+        fi
+    fi
     ((bad)) && { echo "preflight failed"; exit 64; }
     if [[ $1 == check && $SKIP_SHA != 1 ]]; then
         echo "-- model sha256 (reads the whole file)"
@@ -427,7 +449,7 @@ serve_run() {
     local files=() f
     for f in "$d"/sweep-r*.json "$d"/sweep-r*.txt; do [[ -e $f ]] && files+=("$f"); done
     say "$label: tok/s code prose tool long geo = $($REPORT toks "$d/toks.json" "${files[@]}")"
-    say "$label: $($REPORT spread "$d/toks.json" "$MIN_GAIN_PCT")"
+    say "$label: $($REPORT spread "$d/toks.json" "$SPREAD_PCT")"
 }
 
 # same_as_ref LABEL: compare every round's outputs with the reference (cmp_d1.py's gate); sets SWEEP_OK BENCH_OK
@@ -446,6 +468,18 @@ ref_method_ok() { [[ $(ref_method) == "$METHOD" ]]; }
 ref_exists() { local r; for r in $(seq 1 "$ROUNDS"); do [[ -e $REF_DIR/sweep-r$r.json ]] || return 1; done; [[ -e $REF_DIR/bench-r1.json ]]; }
 
 row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$OUT/rows.tsv"; $REPORT table "$OUT" > /dev/null || true; }
+
+# keep_check ID [KERNELFILE|none]: the keep rule against all-off; prints the proof, sets KEEP_WHY, writes ID/keep.json
+keep_check() {
+    local id=$1 kf=${2:-$OUT/kernel/$1.txt} out rc=0 base=$OUT/all-off/toks.json
+    [[ -e $kf ]] || kf=none
+    [[ -e $base ]] || base=$OUT/h0-ref/toks.json
+    out=$($REPORT keep "$kf" "$OUT/$id/toks.json" "$base" "$OUT/h0-ref/toks.json" "$OUT/$id/keep.json" 2>&1) || rc=$?
+    printf '%s\n' "$out" | sed "s/^/  $id: /" | tee -a "$LOG" > /dev/null
+    KEEP_WHY=$(printf '%s\n' "$out" | tail -1); KEEP_WHY=${KEEP_WHY#*: }
+    say "$id: $(printf '%s\n' "$out" | tail -1)"
+    return $rc
+}
 
 mismatch() {  # mismatch LABEL WHAT: drop or stop
     if [[ $STOP_ON_MISMATCH == 1 ]]; then die "$1: $2 (STOP_ON_MISMATCH=1)"; fi
@@ -632,10 +666,10 @@ sitting() {
             row "$id" single "$SWEEP_OK" "$BENCH_OK" "${KERN[$id]}" "dropped" "output differs"
             mismatch "$id" "output differs from the reference"; continue
         fi
-        if $REPORT faster "$OUT/$id/toks.json" "$OUT/all-off/toks.json" "$MIN_GAIN_PCT" >> "$LOG" 2>&1; then
-            PASSED[$id]=$env; row "$id" single yes yes "${KERN[$id]}" "pass, faster" ""
+        if keep_check "$id"; then
+            PASSED[$id]=$env; row "$id" single yes yes "${KERN[$id]}" "pass, kept" "$KEEP_WHY"
         else
-            row "$id" single yes yes "${KERN[$id]}" "pass, not faster" ""
+            row "$id" single yes yes "${KERN[$id]}" "pass, not kept" "$KEEP_WHY"
         fi
     done
 
@@ -645,7 +679,7 @@ sitting() {
     for k in "${!PASSED[@]}"; do
         fam=${k%%.*}
         best=${FAMBEST[$fam]:-}
-        if [[ -z $best ]] || $REPORT faster "$OUT/$k/toks.json" "$OUT/$best/toks.json" 0 > /dev/null 2>&1; then FAMBEST[$fam]=$k; fi
+        if [[ -z $best ]] || $REPORT better "$OUT/$k/toks.json" "$OUT/$best/toks.json" > /dev/null 2>&1; then FAMBEST[$fam]=$k; fi
     done
     for i in "${!SW_ID[@]}"; do   # keep the switches.conf order
         id=${SW_ID[$i]}; fam=${id%%.*}
@@ -657,7 +691,9 @@ sitting() {
     else
         serve_run stacked "$NEW_HOME" "$stack" "$CONFIG" "$MODEL"
         same_as_ref stacked
-        if [[ $SWEEP_OK$BENCH_OK == yesyes ]]; then row stacked stack yes yes "-" "pass" "$ids"
+        if [[ $SWEEP_OK$BENCH_OK == yesyes ]]; then
+            keep_check stacked none || true
+            row stacked stack yes yes "-" "pass" "$ids; $KEEP_WHY"
         else row stacked stack "$SWEEP_OK" "$BENCH_OK" "-" "FAIL" "$ids"; die "stacked output differs from the reference ($ids)"; fi
     fi
 
@@ -668,8 +704,8 @@ sitting() {
         serve_run B11 "$NEW_HOME" "" "${DRAFTER_CONFIG:-$CONFIG}" "$DRAFTER_MODEL"
         same_as_ref B11
         if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then row B11 drafter "$SWEEP_OK" "$BENCH_OK" "-" "dropped" "output differs"
-        elif $REPORT faster "$OUT/B11/toks.json" "$OUT/all-off/toks.json" "$MIN_GAIN_PCT" >> "$LOG" 2>&1; then row B11 drafter yes yes "-" "pass, faster" ""
-        else row B11 drafter yes yes "-" "pass, not faster" ""; fi
+        elif keep_check B11 none; then row B11 drafter yes yes "-" "pass, kept" "$KEEP_WHY"
+        else row B11 drafter yes yes "-" "pass, not kept" "$KEEP_WHY"; fi
     fi
     say "step 8: last, optional items with their own config copy (never stacked; RUN_LATE=0 skips them)"
     for i in "${!SW_ID[@]}"; do
@@ -685,11 +721,64 @@ sitting() {
             row "$id" late "$SWEEP_OK" "$BENCH_OK" "${KERN[$id]}" "dropped" "output differs ($conf)"
             mismatch "$id" "output differs from the reference"; continue
         fi
-        if $REPORT fasterany "$OUT/$id/toks.json" "$OUT/all-off/toks.json" "$MIN_GAIN_PCT" >> "$LOG" 2>&1; then
-            row "$id" late yes yes "${KERN[$id]}" "pass, faster" "$conf"
-        else row "$id" late yes yes "${KERN[$id]}" "pass, not faster" "$conf"; fi
+        if keep_check "$id"; then row "$id" late yes yes "${KERN[$id]}" "pass, kept" "$conf; $KEEP_WHY"
+        else row "$id" late yes yes "${KERN[$id]}" "pass, not kept" "$conf; $KEEP_WHY"; fi
     done
     say "sitting done"
+}
+
+# yolo_env: YOLO_ON (ids), YOLO_ENV (their -e flags, each NAME once), YOLO_OFF (ids left out), YOLO_EXPECT
+yolo_env() {
+    local id i e found name
+    declare -A seen=()
+    YOLO_ON=""; YOLO_ENV=""; YOLO_OFF=""; YOLO_EXPECT=""
+    for id in $YOLO_IDS; do
+        found=""
+        for i in "${!SW_ID[@]}"; do [[ ${SW_ID[$i]} == "$id" ]] && found=$i && break; done
+        if [[ -z $found ]] || is_todo "${SW_ENV[$found]}"; then YOLO_OFF+="${YOLO_OFF:+ }$id"; continue; fi
+        [[ -n ${SW_CONF[$found]} ]] && { YOLO_OFF+="${YOLO_OFF:+ }$id(own config)"; continue; }
+        YOLO_ON+="${YOLO_ON:++}$id"
+        for e in ${SW_ENV[$found]}; do
+            [[ $e == -e ]] && continue
+            name=${e%%=*}
+            if [[ -n ${seen[$name]:-} ]]; then
+                [[ ${seen[$name]} == "$e" ]] || { echo "yolo: $id sets $e but an earlier id set ${seen[$name]}" >&2; exit 64; }
+                continue
+            fi
+            seen[$name]=$e; YOLO_ENV+="${YOLO_ENV:+ }-e $e"
+        done
+        [[ -n ${SW_EXPECT[$found]} ]] && YOLO_EXPECT+="${YOLO_EXPECT:+;}${SW_EXPECT[$found]}"
+    done
+    return 0
+}
+
+yolo() {
+    local model=$MODEL miss="" e x sg
+    yolo_env
+    sha_start
+    say "step 1: build ${COMMIT:0:12} once"
+    build_once
+    h0_step   # the reference exists (preflight); this checks its method and reads its medians
+    say "step 2: every switch on at once: $YOLO_ON"
+    [[ -z $YOLO_OFF ]] || say "  left out: $YOLO_OFF"
+    if [[ -e $YOLO_DRAFTER ]]; then model=$YOLO_DRAFTER; say "  drafter: $YOLO_DRAFTER"
+    else say "  drafter skipped: $YOLO_DRAFTER is not there"; echo "yolo: drafter skipped ($YOLO_DRAFTER not there)" >> "$OUT/summary.txt"; fi
+    serve_run yolo "$NEW_HOME" "$YOLO_ENV" "$CONFIG" "$model"
+    IFS=';' read -r -a x <<< "$YOLO_EXPECT"
+    for e in "${x[@]}"; do e=$(trim "$e"); [[ -z $e ]] || grep -qF -- "$e" "$OUT/yolo/serve-r1.log" || miss+="${miss:+; }$e"; done
+    [[ -z $miss ]] || say "yolo: the serve log lacks: $miss (that switch did not take in this build)"
+    same_as_ref yolo
+    local note="$YOLO_ON${miss:+; not taken: $miss}"
+    [[ $model == "$MODEL" ]] || note+="; drafter"
+    if [[ $SWEEP_OK$BENCH_OK != yesyes ]]; then
+        row yolo yolo "$SWEEP_OK" "$BENCH_OK" "-" "FAIL" "$note"
+        die "with every switch on, the output DIFFERS from the reference (sweep $SWEEP_OK, mtp_bench $BENCH_OK; see yolo/cmp.txt); the one-switch-at-a-time sitting (run) finds which one"
+    fi
+    keep_check yolo none || true   # against H0 (yolo has no all-off run): ms a step a prompt, saved and spread
+    sg=$($REPORT speedgate "$OUT/yolo/toks.json" "$OUT/h0-ref/toks.json" 100 2>&1 || true)
+    say "yolo against H0 (for reading):"; say "$sg"; echo "$sg" >> "$OUT/summary.txt"
+    row yolo yolo yes yes "-" "pass" "$note"
+    say "yolo done: output matches the reference byte for byte; see $OUT/results.md"
 }
 
 plan_out() {
@@ -700,7 +789,7 @@ plan_out() {
     echo " 3. all switches off: must match H0, no prompt more than $NOISE_PCT % below 90.0/81.0/87.1/77.4"
     echo " 4. kernel checks, off then on, $ROUNDS rounds, M=1 and M=2: checksums must match"
     echo " 5. one switch at a time ($ROUNDS rounds each, a fresh server each round: $RESTART_EACH_ROUND), cmp against H0"
-    echo " 6. stacked: every switch that passed and was at least $MIN_GAIN_PCT % faster (best form of B7)"
+    echo " 6. stacked: every switch that matched and was proven faster, however small (kernel bench beyond its spread, ms a step not slower; best form a family)"
     echo " 7. drafter: ${DRAFTER_MODEL:-skipped, DRAFTER_MODEL not set}"
     echo " 8. last and optional (RUN_LATE=$RUN_LATE): each switch with its own config copy, e.g. B12; never stacked"
     echo "Switches:"
@@ -711,7 +800,7 @@ plan_out() {
 # ---- main ----------------------------------------------------------------------------------------
 MODE=${1:-}
 case $MODE in
-    check|plan|run|ref) ;;
+    check|plan|run|ref|yolo) ;;
     report) [[ -n ${2:-} ]] || { echo "usage: $0 report OUTDIR"; exit 64; }; $REPORT table "$2"; exit ;;
     *) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 64 ;;
 esac
@@ -738,13 +827,17 @@ if [[ $MODE == ref ]]; then
     if [[ -e $OUT/h0-ref/toks.json ]]; then
         sg=$($REPORT speedgate "$OUT/h0-ref/toks.json" /dev/null "$NOISE_PCT" 2>&1 || true)
         say "reference speed against 90.0 / 81.0 / 87.1 / 77.4 (for reading; no gate in ref mode):"; say "$sg"
-        say "$($REPORT spread "$OUT/h0-ref/toks.json" "$MIN_GAIN_PCT")"
+        say "$($REPORT spread "$OUT/h0-ref/toks.json" "$SPREAD_PCT")"
         echo "$sg" >> "$OUT/summary.txt"
         grep -qE '^(code|prose|tool): not measured' <<< "$sg" \
             && say "WARNING: tok/s not parsed from the sweep output; set TOKS_RE before run (see RUN.md)"
     fi
     say "reference done"
     exit 0
+fi
+if [[ $MODE == yolo ]]; then
+    say "G9 yolo: branch ${COMMIT:0:12}, every switch on at once, output in $OUT"
+    yolo; exit 0
 fi
 say "G9 sitting: branch ${COMMIT:0:12}, output in $OUT"
 sitting

@@ -13,6 +13,10 @@
                                               at least the smallest gain the rounds can tell apart from noise
   g9_report.py spread TOKS.json [PCT]         round-to-round spread of the geomean, and the rounds a PCT % gain needs
   g9_report.py selfsweep DIR ROUNDS           with a fixed nonce, every sweep round's texts must match round 1's
+  g9_report.py keep KERNEL.txt|none CUR.json OFF.json REF.json OUT.json
+                                              the keep rule (no minimum gain): exit 0 if the kernel bench shows a
+                                              time drop beyond its own run-to-run spread and ms a step is not slower
+                                              beyond the spread; with no kernel bench, ms a step must drop beyond it
   g9_report.py fasterany CUR BASE PCT         exit 0 if a prompt is PCT % faster and none PCT % slower
   g9_report.py kernel BENCH.txt OUT.md        per type/M/E: checksum off vs on, median us; exit 2 if a
                                               checksum differs or a row is missing a checksum
@@ -217,6 +221,88 @@ def cmd_selfsweep(args):
     sys.exit(1 if bad else 0)
 
 
+def rng(v):
+    return max(v) - min(v) if len(v) >= 2 else None
+
+
+def kernel_proof(path):
+    """Per bench row: off and on medians (us), saved = off - on, spread = the larger of the off and on rounds' ranges.
+    verdict: faster (a row drops beyond its spread, none rises beyond it), slower, no change, or none (no bench)."""
+    if path in ("", "none") or not os.path.exists(path):
+        return {"verdict": "none"}
+    rows, out, fast, slow = bench_rows(path), [], 0, 0
+    for k in sorted(rows):
+        d = rows[k]
+        if not d["off"] or not d["on"]:
+            continue
+        off, on = statistics.median(d["off"]), statistics.median(d["on"])
+        sp = max(x for x in (rng(d["off"]), rng(d["on"]), 0.0) if x is not None)
+        saved = off - on
+        fast += saved > sp
+        slow += -saved > sp
+        out.append({"row": f"{k[0]} M={k[1]} E={k[2]}", "off_us": off, "on_us": on, "saved_us": saved, "spread_us": sp,
+                    "proven": "faster" if saved > sp else "slower" if -saved > sp else "no change"})
+    v = "slower" if slow else "faster" if fast else "no change" if out else "none"
+    return {"verdict": v, "rows": out, "saved_us": sum(r["saved_us"] for r in out),
+            "off_us": sum(r["off_us"] for r in out), "spread_us": max((r["spread_us"] for r in out), default=None)}
+
+
+def e2e_proof(cur, off, ref):
+    """ms a decode step a prompt: CUR's median against OFF's, with the spread = the larger of OFF's and REF's
+    round ranges. verdict: faster (a prompt drops beyond the spread, none rises beyond it), slower, no change."""
+    out, fast, slow = [], 0, 0
+    for n in NAMES:
+        c, b = (cur.get("ms_step") or {}).get(n), (off.get("ms_step") or {}).get(n)
+        if not isinstance(c, (int, float)) or not isinstance(b, (int, float)):
+            continue
+        sps = [x for x in (rng((off.get("ms_step_runs") or {}).get(n) or []), rng((ref.get("ms_step_runs") or {}).get(n) or [])) if x is not None]
+        sp = max(sps) if sps else 0.0
+        d = b - c
+        fast += d > sp
+        slow += -d > sp
+        out.append({"prompt": n, "off_ms": b, "ms": c, "saved_ms": d, "spread_ms": sp,
+                    "proven": "faster" if d > sp else "slower" if -d > sp else "no change"})
+    v = "slower" if slow else "faster" if fast else "no change" if out else "not measured"
+    return {"verdict": v, "prompts": out}
+
+
+def cmd_keep(args):
+    """keep KERNEL.txt|none CUR.json OFF.json REF.json OUT.json: Patrick's rule, 13 Dec. No minimum gain: a switch
+    whose output matched is kept if it is proven faster. With a kernel bench, the bench must show a time drop beyond
+    its own run-to-run spread, and ms a step must not be slower than all-off beyond the spread (the larger of
+    all-off's and the reference's round ranges). With no kernel bench, ms a step must drop beyond that spread."""
+    k = kernel_proof(args[0])
+    e = e2e_proof(load(args[1]), load(args[2]), load(args[3]))
+    if k["verdict"] == "none":
+        keep, why = e["verdict"] == "faster", f"no kernel bench; ms a step {e['verdict']}"
+    else:
+        keep = k["verdict"] == "faster" and e["verdict"] in ("faster", "no change")
+        why = f"kernel {k['verdict']}, ms a step {e['verdict']}"
+    res = {"keep": keep, "why": why, "kernel": k, "e2e": e}
+    json.dump(res, open(args[4], "w"), indent=1)
+    if k["verdict"] != "none":
+        print(f"kernel: {k['saved_us']:+.2f} us saved of {k['off_us']:.2f} us over {len(k['rows'])} bench rows "
+              f"(largest row spread {fmt(k['spread_us'], 2)} us): {k['verdict']}")
+        for r in k["rows"]:
+            print(f"  {r['row']}: {r['off_us']:.2f} -> {r['on_us']:.2f} us ({r['saved_us']:+.2f}, spread {r['spread_us']:.2f}) {r['proven']}")
+    for r in e["prompts"]:
+        print(f"ms a step {r['prompt']}: {r['off_ms']:.3f} -> {r['ms']:.3f} ({r['saved_ms']:+.3f} saved, spread {r['spread_ms']:.3f}) {r['proven']}")
+    print(f"{'keep' if keep else 'not kept'}: {why}")
+    sys.exit(0 if keep else 1)
+
+
+def score(path):
+    """for picking the best form of a family: mean ms a step over the prompts (lower is better)."""
+    t = load(path).get("ms_step") or {}
+    v = [t[n] for n in NAMES if isinstance(t.get(n), (int, float))]
+    return sum(v) / len(v) if v else float("inf")
+
+
+def cmd_better(args):
+    """better A.json B.json: exit 0 if A's mean ms a step is lower than B's"""
+    sys.exit(0 if score(args[0]) < score(args[1]) else 1)
+
+
 def cmd_fasterany(args):
     """fasterany CUR BASE PCT: exit 0 if some prompt is at least PCT % faster and none is more than PCT % slower
     (the G8 README's rule for B12)."""
@@ -402,9 +488,13 @@ def cmd_table(args):
     out = args[0]
     rows = [ln.rstrip("\n").split("\t") for ln in open(os.path.join(out, "rows.tsv"))] \
         if os.path.exists(os.path.join(out, "rows.tsv")) else []
-    hdr = ["Config", "Code", "Prose", "Tool", "Long", "Geomean", "Round sd", "vs off", "ms/step c/p/t/l", "Accept % c/p/t/l",
-           "Sweep cmp", "Bench cmp", "Kernel", "Peak mem", "Result", "Note"]
+    hdr = ["Config", "Code", "Prose", "Tool", "Long", "Geomean", "Round sd", "vs off", "ms/step c/p/t/l", "ms/step saved c/p/t/l",
+           "Accept % c/p/t/l", "Kernel us saved (spread)", "Sweep cmp", "Bench cmp", "Kernel", "Peak mem", "Result", "Note"]
     off = next((load(os.path.join(out, r[0], "toks.json")) for r in rows if r[1] == "off"), {})
+    if not off:   # yolo has no all-off run: compare with the reference instead
+        off = next((load(os.path.join(out, r[0], "toks.json")) for r in rows if r[1] == "ref"), {})
+        if off:
+            hdr[hdr.index("vs off")] = "vs H0"
     lines = [f"# G9 sitting results ({os.path.basename(os.path.abspath(out))})", "",
              "Depth 1, forced chaining (RADIANCE_AQL_HOST_CHAIN=1). Median of the rounds. Every output is compared "
              "byte for byte with the depth-1 reference. Peak mem: the serving container's non-reclaimable memory (current less file LRU) against its limit.", "",
@@ -420,18 +510,26 @@ def cmd_table(args):
         sd = t.get("geo_sd_pct")
         ms = "/".join(fmt((t.get("ms_step") or {}).get(n)) for n in NAMES) if t.get("ms_step") else ""
         ac = "/".join(fmt((t.get("accept_pct") or {}).get(n), 0) for n in NAMES) if t.get("accept_pct") else ""
+        kp = load(os.path.join(out, label, "keep.json"))
+        es = {p["prompt"]: p for p in (kp.get("e2e") or {}).get("prompts", [])}
+        msd = "/".join(f"{es[n]['saved_ms']:+.3f}" if n in es else "?" for n in NAMES) if es else ""
+        kk = kp.get("kernel") or {}
+        ks = f"{kk['saved_us']:+.2f} of {kk['off_us']:.1f} ({fmt(kk.get('spread_us'), 2)})" if kk.get("rows") else ""
         cells = [label] + [fmt(t.get(n)) for n in NAMES] + [fmt(g, 2), f"{sd:.2f} %" if isinstance(sd, (int, float)) else "",
-                                                           vs, ms, ac, sweep, bench, kern, peak, result, note]
+                                                           vs, ms, msd, ac, ks, sweep, bench, kern, peak, result, note]
         lines.append("| " + " | ".join(c.replace("|", "/") for c in cells) + " |")
     for r in rows:
         if r[1] == "off":
             t = load(os.path.join(out, r[0], "toks.json"))
             if t.get("geo_sd_pct") is not None:
                 sd, n = t["geo_sd_pct"], len(t.get("geo_runs") or [])
-                lines += ["", f"Round sd is the round-to-round spread of the geomean. With all-off's {sd:.2f} % over {n} rounds, "
-                          f"a 0.5 % gain needs about {max(2, math.ceil(2 * (Z * sd / 0.5) ** 2))} rounds a config to tell from noise "
-                          f"(95 %, power 80 %); a switch is kept only if its gain clears both the 0.5 % bar and the smallest "
-                          f"gain its rounds can tell."]
+                lines += ["", "Keep rule (13 Dec): no minimum gain. A switch whose output matches is kept if its kernel bench "
+                          "shows a time drop beyond the bench's own run-to-run spread and its ms a step is not slower than "
+                          "all-off beyond the spread (the larger of all-off's and H0's round ranges). With no kernel bench, its "
+                          "ms a step must drop beyond that spread. Kept switches stack, however small.",
+                          "", f"Round sd is the round-to-round spread of the tok/s geomean, for reading. With all-off's {sd:.2f} % "
+                          f"over {n} rounds, a 0.5 % tok/s difference would need about {max(2, math.ceil(2 * (Z * sd / 0.5) ** 2))} "
+                          f"rounds a config to tell from noise."]
     extra = os.path.join(out, "summary.txt")
     if os.path.exists(extra):
         lines += ["", "```", open(extra).read().rstrip(), "```"]
@@ -442,7 +540,7 @@ def cmd_table(args):
 if __name__ == "__main__":
     cmds = {"cmp": cmd_cmp, "toks": cmd_toks, "speedgate": cmd_speedgate, "faster": cmd_faster,
             "kernel": cmd_kernel, "gbs": cmd_gbs, "table": cmd_table, "same": cmd_same, "selfbench": cmd_selfbench, "fasterany": cmd_fasterany,
-            "spread": cmd_spread, "selfsweep": cmd_selfsweep}
+            "spread": cmd_spread, "selfsweep": cmd_selfsweep, "keep": cmd_keep, "better": cmd_better}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__); sys.exit(64)
     cmds[sys.argv[1]](sys.argv[2:])

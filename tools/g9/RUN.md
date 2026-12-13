@@ -50,9 +50,22 @@ How every served run is measured now (the reference and the sitting alike):
 - **Fixed nonce.** Every timed round sends the same prompt text (nonce `1`), so rounds can be compared byte for
   byte with each other. Each round starts a fresh server, and the prefix cache lives in that server's memory, so
   a fixed nonce gets no cache hits. `NONCE=round` gives the old per-round nonce.
-- **Spread.** After each config the log prints the round-to-round spread of the geomean and how many rounds a
-  0.5 % gain would need. A switch counts as faster only if its gain clears both `MIN_GAIN_PCT` and the smallest
-  gain its rounds can tell from noise.
+- **Spread.** After each config the log prints the round-to-round spread of the tok/s geomean and how many
+  rounds a 0.5 % tok/s difference would need (`SPREAD_PCT`). That is for reading only; it is not the keep rule.
+
+**Keep rule (Patrick, 13 Dec): no minimum gain.** Many small proven wins add up, so a switch is kept, and
+stacked, when its output matches H0 byte for byte and it is proven faster, however small:
+- **With a kernel bench** (B1, B2, B6, B8, B10): the bench must show a time drop beyond the bench's own
+  run-to-run spread on some row (spread = the larger of the off and on rounds' max minus min), with no row
+  slower beyond it. This is the main proof, since the bench is far less noisy than tok/s. The end-to-end ms a
+  decode step must also not be slower than all-off beyond the spread (the larger of all-off's and H0's round
+  ranges, per prompt).
+- **With no kernel bench** (B3, B4, B5, B13 folds, B7, B11, B12): the end-to-end ms a decode step must drop
+  beyond that spread on some prompt, with none slower beyond it.
+
+The table lists each config's kernel us saved (sum over its bench rows, with the largest row spread), its ms a
+step and ms a step saved a prompt, and the keep verdict; the log has every bench row's off, on, saved and spread.
+Every kept switch goes into the stacked run (the lowest mean ms a step of each family's forms).
 
 Model sha256, then `build/ab-i8` (b4fdbf7, clean; never `serve-i8-5`) served at depth 1 with forced chaining,
 3 rounds, a fresh server each round, as `coder-expert-i8/run_d1.sh` does. No build, no switches. Then the sha256
@@ -60,6 +73,27 @@ again, and it stops. It refuses if a reference already exists. It saves `build/r
 `sweep-r1..3.json` and `bench-r1..3.json` (the layout `cmp_d1.py` reads) and prints its tok/s against
 90.0 / 81.0 / 87.1 / 77.4 (for reading only) and its spread. The three mtp_bench runs must match each other, and
 with the fixed nonce the three sweep rounds must too, or it stops.
+
+## 2a. The one-go run with every switch on (yolo; about 30 min of GPU)
+
+Patrick wants to see the whole lot together first. After the reference, before the sitting:
+
+```
+BRANCH=g9-stack bash tools/g9/g9_sitting.sh yolo
+```
+
+It runs the check, builds the branch once (reused by the sitting), then serves once with every switch in
+`YOLO_IDS` on at the same time: B2-1 (`Q4G_I8_EARLY`), B1 (`Q4G_I8_TRI`), B10 (`Q4G_IQ2S_SB2`), B6 both
+(`Q4G_GV_EARLY`, `Q4G_GV_NEXT`), B7 both (`Q4G_NGRAM=both`; its lock keeps `Q4G_NGRAM_LOCK_MARGIN_MIB` free and the
+memory watch stops the run under 1 GiB left), and the folds and load flags (B5, B3, B13 with B4, B8 both) once they
+are on the branch. A switch still marked TODO is left out and named. PIPE, WIDE and B12 stay off. The smaller
+drafter is served in place of the model only if `build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad` exists;
+otherwise it says so and goes on without it. Same warm-up, fixed nonce and rounds as the reference.
+
+It compares every round byte for byte with the reference and reports tok/s, ms a step (and saved against H0) and
+acceptance a prompt. **If the output differs, it says so and stops**: the sitting (`run`) then finds which switch.
+It stops at the first hang, GPU error or mismatch, with no retry, and leaves nothing running. It needs the
+reference recorded the new way (section 2) and refuses an old one.
 
 ## 2b. The smaller drafter for step 7 (B11; CPU only, before the sitting)
 
@@ -82,7 +116,7 @@ DRAFTER_MODEL=build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad BRANCH=g9-stack bas
 ```
 
 `DRAFTER_CONFIG` stays empty. Leave `DRAFTER_MODEL` out to skip step 7. B11's expected gain is small (about
-0.2 %, under the 0.5 % bar), and its output must still match H0 byte for byte.
+0.2 %); under the keep rule that counts if it is proven, and its output must still match H0 byte for byte.
 
 | Step | What runs | Gate |
 |---|---|---|
@@ -91,10 +125,10 @@ DRAFTER_MODEL=build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad BRANCH=g9-stack bas
 | 2 | H0: reused from step 2 above (recorded here only if missing) | |
 | 3 | New build, every switch off | Every prompt's text same as H0, round for round; no prompt's median more than 3 % below H0's recorded median |
 | 4 | Kernel checks, no server, off and on, 3 rounds: moe_bench for B2-1 (EARLY) and B1 (TRI) at M=1 (10 experts) and M=2 (10, 20); G5's four bench lines for B10 | `checksum` lines match |
-| 5 | One switch at a time, 3 rounds each: B2-1, B1, B7.lock, B7.ahead, B7.both, then B10 only if the best iq2_s gate_up stays under 450 GB/s | Same as H0 |
-| 6 | Every switch that passed and was at least 0.5 % faster, together (the fastest B7 form only) | Same as H0 |
-| 7 | B11's drafter, if `DRAFTER_MODEL` is set | Same as H0, and faster |
-| 8 | B12, optional (`RUN_LATE=0` skips it): the adaptive window on a config copy, never stacked | Its two startup lines in the serve log; same as H0; a prompt 0.5 % faster and none slower |
+| 5 | One switch at a time, 3 rounds each, in switches.conf order; B10 only if the best iq2_s gate_up stays under 450 GB/s | Same as H0; kept by the keep rule above |
+| 6 | Every kept switch together, however small (one form a family, the lowest ms a step) | Same as H0 |
+| 7 | B11's drafter, if `DRAFTER_MODEL` is set | Same as H0; kept if ms a step drops beyond the spread |
+| 8 | B12, optional (`RUN_LATE=0` skips it): the adaptive window on a config copy, never stacked | Its two startup lines in the serve log; same as H0; kept by the keep rule |
 
 Every served run must log `chained launches: on`. Lines still marked TODO in `switches.conf` (B3 to B5, B8) are
 listed as "not run". PIPE and WIDE are commented out: the expert README keeps them off.

@@ -18,6 +18,7 @@ case "\${Q4G_HOME:-/}" in /*) ;; *) echo "Error: creating named volume \"\$Q4G_H
 echo "Q4G_ENV=\$Q4G_ENV" > $ST/env
 case "\$Q4G_ENV" in *RADIANCE_AQL_HOST_CHAIN=1*) echo "chained launches: on -- (fake)";; *) echo "chained launches: off";; esac
 case "\$Q4G_ENV" in *Q4G_GPUERR=1*) echo "gpu errors: 2";; esac
+case "\$Q4G_ENV" in *Q4G_FOLDX=1*) echo "fold X: one launch (fake)";; esac
 grep -q 'draft-window: adaptive' "\$2" && { echo "draft depth 0: a step drafts nothing (fake)"; echo "--draft-depth0 on: the adaptive window may choose depth 0 (fake)"; }
 mkdir -p $W/cg/fake; echo 33285996544 > $W/cg/fake/memory.max; echo "oom_kill 0" > $W/cg/fake/memory.events
 case "\$Q4G_ENV" in *Q4G_MEMHOG=1*) cur=33000000000;; *) cur=21474836480;; esac
@@ -52,7 +53,7 @@ json.dump({"code":"c","tool":"t"+("Y" if "Q4G_BAD=1" in env else "")},open(sys.a
 EOF
 cat > tests/moe_bench.sh <<'EOF'
 #!/bin/sh
-mkdir -p build; printf '#!/bin/sh\n[ "$Q4G_KFAIL" = 1 ] && exit 2\nck=abc; [ "$Q4G_KBAD" = 1 ] && ck=def\nus=40; [ -n "$Q4G_FAST" ] && us=35\necho "checksum $ck"; echo "median $us us"\n' > build/moe_bench_DQ4G_I8
+mkdir -p build; printf '#!/bin/sh\n[ "$Q4G_KFAIL" = 1 ] && exit 2\nck=abc; [ "$Q4G_KBAD" = 1 ] && ck=def\nus=40; [ -n "$Q4G_FAST" ] && us=35\nif [ "$Q4G_KNOISE" = 1 ]; then f=$(dirname "$0")/.kn; n=$(cat "$f" 2>/dev/null || echo 0); echo $((n+1)) > "$f"; [ $((n %% 2)) = 0 ] && us=36 || us=43; fi\necho "checksum $ck"; echo "median $us us"\n' > build/moe_bench_DQ4G_I8
 chmod +x build/moe_bench_DQ4G_I8
 EOF
 printf '#!/bin/sh\nmkdir -p build/serve-i8-5/radiance_home\n' > tests/build_variants.sh
@@ -68,7 +69,7 @@ cat > "$W/bin/podman" <<EOF
 #!/bin/bash
 st=$ST
 case \$1 in
-ps) [ -f \$st/q4g-serve.pid ] && kill -0 "\$(cat \$st/q4g-serve.pid)" 2>/dev/null && echo "q4g-serve fake/radiance"; exit 0;;
+ps) [ -f \$st/q4g-serve.pid ] && kill -0 "\$(cat \$st/q4g-serve.pid)" 2>/dev/null && { [ "\$3" = '{{.Names}}' ] && echo q4g-serve || echo "q4g-serve fake/radiance"; }; exit 0;;
 image) exit 0;;
 inspect) [ "\$3" = "{{.State.CgroupPath}}" ] && echo /fake; exit 0;;
 stop|rm) [ -f \$st/q4g-serve.pid ] && kill "\$(cat \$st/q4g-serve.pid)" 2>/dev/null; rm -f \$st/q4g-serve.pid; exit 0;;
@@ -86,7 +87,8 @@ B6.next     | -e Q4G_GV_KBAD=1 | dense:q4_K:640:2560 | G2 | | dense checksum dif
 B5          | TODO(G3)       | none            | G3 | | not written: skipped
 B7.place    | -e Q4G_FAST=1  | none            | G4 | | form a
 B7.prefetch | -e Q4G_FAST=3  | none            | G4 | | form b, faster: the one stacked
-B9          | -e Q4G_NOOP=1  | none            | G5 | | same speed: not stacked
+B9          | -e Q4G_NOOP=1  | none            | G5 | | same speed, no kernel bench: not kept
+B4          | -e Q4G_KNOISE=1 | moe:iq2_s      | G3 | | kernel median lower but inside its spread: not kept
 B8          | -e Q4G_KFAIL=1 | moe:iq2_s       | G6 | | kernel bench fails: dropped
 B10         | -e Q4G_FAST=1  | args:iq2_s 1280 2560 1 10 table i8;iq2_s 1280 2560 64 640 table | G5 | | args lines
 B12         | -e G8_WINDOW=1 | none            | G8 | build/g9/b12.yaml | late item | draft-window: adaptive; draft-depth0: on | draft depth 0: a step drafts nothing; --draft-depth0 on: the adaptive window
@@ -100,12 +102,19 @@ echo "== B12 config copy"; tail -3 build/g9/b12.yaml; git status --short serve/ 
 grep -q 'B12 | .*pass' build/g9/run-full/results.md && grep -q 'B13 | .*settings not read' build/g9/run-full/results.md || { echo "FAIL: B12/B13 rows"; exit 1; }
 grep -q 'Q4G_FAST=3' build/g9/run-full/stacked/../sitting.log && ! grep -q 'G8_WINDOW' <(grep 'stacked: serve' build/g9/run-full/sitting.log) || { echo "FAIL: stack"; exit 1; }
 grep -q 'q4_K | 1 | 0 | same' build/g9/run-full/kernel/B6.early.md && grep -q 'DIFFERS' build/g9/run-full/kernel/B6.next.md || { echo "FAIL: dense bench rows"; exit 1; }
+grep -q '^| B2-1 | .*| pass, kept | kernel faster, ms a step faster |' build/g9/run-full/results.md \
+  && grep -q '^| B6.early | .*| pass, kept | kernel faster, ms a step no change |' build/g9/run-full/results.md \
+  && grep -q '^| B9 | .*| pass, not kept | no kernel bench; ms a step no change |' build/g9/run-full/results.md \
+  && grep -q '^| B4 | .*| pass, not kept | kernel no change, ms a step no change |' build/g9/run-full/results.md \
+  && grep -q '^| B2-1 | .* | +30.00 of 240.0 (0.00) |' build/g9/run-full/results.md \
+  && grep -q 'B4: .*iq2_s M=1 E=10: 40.00 -> 39.50 us (+0.50, spread 7.00) no change' build/g9/run-full/sitting.log \
+  && grep 'stacked: serve' build/g9/run-full/sitting.log | grep -q 'Q4G_GV_EARLY=1' || { echo "FAIL: keep rule rows"; exit 1; }
 grep -q 'B8 | .*FAILED | .*dropped' build/g9/run-full/results.md && grep -q 'iq2_s+i8' build/g9/run-full/kernel/B10.md || { echo "FAIL: kernel args/fail"; exit 1; }
 ls build/ref/g9-d1-ab-i8/
 grep -q '^method=nonce=1 warmup=1$' build/ref/g9-d1-ab-i8/source.txt && ls build/g9/run-full/all-off/warm-r1.json >/dev/null \
   && grep -q 'sweep rounds match' build/g9/run-full/sitting.log && grep -q 'gain needs about' build/g9/run-full/sitting.log || { echo "FAIL: method stamp, warm-up, selfsweep or spread"; exit 1; }
 grep -q '"text": "code nonce1"' build/g9/run-full/all-off/sweep-r2.json && grep -q '"text": "code noncew"' build/g9/run-full/all-off/warm-r2.json \
-  && grep -q '| all-off | .* | [0-9.]*/[0-9.]*/[0-9.]*/[0-9.]* | 60/60/60/60 |' build/g9/run-full/results.md || { echo "FAIL: fixed nonce, warm-up nonce or ms/step and accept columns"; exit 1; }
+  && grep -q '^| all-off | .* | [0-9.]*/[0-9.]*/[0-9.]*/[0-9.]* |  | 60/60/60/60 |' build/g9/run-full/results.md || { echo "FAIL: fixed nonce, warm-up nonce or ms/step and accept columns"; exit 1; }
 rm -rf build/ref/old && cp -r build/ref/g9-d1-ab-i8 build/ref/old && sed -i '/^method=/d' build/ref/old/source.txt
 echo "== a reference recorded the old way is refused"; { REF_DIR=build/ref/old SWITCHES=$W/sw.conf STAMP=old bash "$G9/g9_sitting.sh" run || true; } 2>&1 | grep -E 'STOP: .*this sitting measures with' || { echo "FAIL: old reference reused"; exit 1; }
 echo "== check names the method mismatch"; { REF_DIR=build/ref/old bash "$G9/g9_sitting.sh" check || true; } 2>&1 | grep 'run ref first' || { echo "FAIL: check is silent about the old reference"; exit 1; }
@@ -120,5 +129,26 @@ echo "== hang stops"; { SWEEP_TIMEOUT=5 SWITCHES=$W/hang.conf STAMP=hang bash "$
 printf 'B7.lock | -e Q4G_MEMHOG=1 | none | G4 | | x\n' > "$W/mem.conf"
 echo "== memory short stops"; { SWITCHES=$W/mem.conf STAMP=mem bash "$G9/g9_sitting.sh" run || true; } 2>&1 | grep STOP
 echo "== chaining off stops"; { BASE_ENV="-e Q4G_I8=1" SWITCHES=$W/hang.conf STAMP=nochain bash "$G9/g9_sitting.sh" run || true; } 2>&1 | grep STOP
+cat > "$W/yolo.conf" <<'EOF'
+B2-1   | -e Q4G_FAST=2               | moe:iq2_s | G1 | | x
+B10    | -e Q4G_FOLDX=1              | none      | G5 | | x | | fold X: one launch
+B13.b4 | -e Q4G_FOLDX=1 -e Q4G_FOLDY=1 | none    | G3 | | x | | fold Y: one launch
+B5     | TODO(G3 README)             | none      | G3 | | x
+B12    | -e G8_WINDOW=1              | none      | G8 | build/g9/b12.yaml | x | draft-window: adaptive | draft depth 0
+B9     | -e Q4G_BAD=1                | none      | G9 | | x
+EOF
+mkdir -p build/g7/e3 && cp build/model/*.rad build/g7/e3/
+echo "== yolo"; YOLO_IDS="B2-1 B10 B13.b4 B5 B12" YOLO_DRAFTER=build/g7/e3/qwen3.8-flash-next-coder-iq1_m.rad SWITCHES=$W/yolo.conf STAMP=yolo bash "$G9/g9_sitting.sh" yolo > "$W/yolo.out" 2>&1 || { tail -20 "$W/yolo.out"; exit 1; }
+sed -n '/^| Config/,/^$/p' build/g9/run-yolo/results.md
+grep -q '^| yolo | .* | +2.0 % | .* | yes | yes | .* | pass | B2-1+B10+B13.b4; not taken: fold Y: one launch; drafter |' build/g9/run-yolo/results.md \
+  && grep -q 'vs H0' build/g9/run-yolo/results.md && grep -q 'left out: B5 B12(own config)' build/g9/run-yolo/sitting.log \
+  && grep -q 'Q4G_FAST=2 -e Q4G_FOLDX=1 -e Q4G_FOLDY=1' build/g9/run-yolo/sitting.log && ! ls build/g9/run-yolo/all-off >/dev/null 2>&1 \
+  && ls build/g9/run-yolo/yolo/warm-r1.json > /dev/null || { echo "FAIL: yolo row, env, left-out list or drafter"; exit 1; }
+rm -rf build/g7
+echo "== yolo mismatch stops"; { YOLO_IDS="B2-1 B9" SWITCHES=$W/yolo.conf STAMP=yolobad bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep -E 'drafter skipped|STOP: with every switch on, the output DIFFERS' || { echo "FAIL: yolo mismatch"; exit 1; }
+grep -c 'STOP' build/g9/run-yolobad/sitting.log | grep -qx 1 && grep -q 'yolo | .* | FAIL' build/g9/run-yolobad/results.md || { echo "FAIL: yolo mismatch row"; exit 1; }
+echo "== yolo needs the reference"; { REF_DIR=build/ref/none YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=yolonoref bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep 'record it first' || { echo "FAIL: yolo without a reference"; exit 1; }
+echo "== yolo refuses an old reference"; { REF_DIR=build/ref/old YOLO_IDS=B2-1 SWITCHES=$W/yolo.conf STAMP=yoloold bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep 'record it again with ref' || { echo "FAIL: yolo with an old reference"; exit 1; }
+echo "== yolo hang stops"; { SWEEP_TIMEOUT=5 YOLO_IDS="B2-1" SWITCHES=$W/hang.conf STAMP=yolohang bash "$G9/g9_sitting.sh" yolo || true; } 2>&1 | grep -E 'STOP.*(hang|timed out)' || { echo "FAIL: yolo hang"; exit 1; }
 "$W/bin/podman" ps | grep -q . && { echo "FAIL: something left resident"; exit 1; }
 echo "dry run ok; nothing left resident"
