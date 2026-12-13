@@ -904,6 +904,12 @@ REGS_RULES = {
     "C1": [("gg_i8_kernel", {2: {"0", "4", "8", "16", "24"}}, "gg_i8_cu_kernel", lambda a: a)],
     "SGB.1": [("gg_wm_kernel", {}, "gg_wm_sgb_kernel", _plus("1"))],
     "SGB.2": [("gg_wm_kernel", {}, "gg_wm_sgb_kernel", _plus("2"))],
+    # HC (q4g_hc.hip): the off forms are libr4d's, not in this library, so HC.0 lists its copied forms as they are;
+    # HC.1 is kernel A's <HCP, PER> = <4, 10> preload; HC.2 is the fused grid, one row a group size RG 1..8.
+    "HC.0": [(k, {0: {"0"}}, k, lambda a: a) for k in ("q4g_hc_read_a_kernel", "q4g_hc_read_aw_kernel")],
+    "HC.1": [(k, {0: {"0"}}, k, lambda a: ["4", "10"] + a[2:]) for k in ("q4g_hc_read_a_kernel", "q4g_hc_read_aw_kernel")],
+    "HC.2": [(k, {0: {"0"}}, "q4g_hc_read_fused_kernel", (lambda rg, wr: lambda a: [str(rg), "false", "4", "10", a[2], wr])(rg, wr))
+             for k, wr in (("q4g_hc_read_a_kernel", "false"), ("q4g_hc_read_aw_kernel", "true")) for rg in range(1, 9)],
 }
 REGS_GUESS = {   # the planner's guesses, 13 Dec, for checking against the build
     "B2-2": "about 123-154 VGPRs (README), fewer waves a SIMD", "B2-W": "about 123-154 VGPRs (README), fewer waves a SIMD",
@@ -913,6 +919,7 @@ REGS_GUESS = {   # the planner's guesses, 13 Dec, for checking against the build
     "B6.early.iq4": "iq4_xs 88 to 71 VGPRs", "B6.next.iq4": "iq4_xs 88 to 69 VGPRs", "B6.both.iq4": "iq4_xs 88 to 81 VGPRs",
     "B14.r2": "fills idle lanes like B1", "B14.r3": "fills idle lanes like B1",
     "B19.h1": "a few more VGPRs (6 scales)", "B19.h2": "about 16 more VGPRs", "B19.h3": "about 48 more VGPRs",
+    "HC.0": "Radiance's 82-83 (A), 82-83 (AW)", "HC.1": "A 96-97, AW 111-112", "HC.2": "fused 92-150, no scratch",
     "B18": "same VGPRs, twice the blocks", "C1": "same VGPRs, CU mode", "SGB.1": "VGPRs within a few", "SGB.2": "VGPRs within a few",
 }
 VGPR_FILES = ((1536, 24, "192 KB"), (1024, 16, "128 KB"))   # wave32 VGPRs a lane and allocation granule (LLVM's gfx11/12)

@@ -75,7 +75,9 @@ MOE_BUILD=${MOE_BUILD:-tests/moe_bench.sh -DQ4G_I8}    # as coder-expert-i8/expe
 MOE_BIN=${MOE_BIN:-build/moe_bench_DQ4GI8}       # moe_bench.sh keeps letters, digits and = of the -D flags
 DENSE_BUILD=${DENSE_BUILD:-tests/gemv_bench.sh}               # builds build/gemv_bench_DQ4GI8 in the worktree (underscores dropped)
 DENSE_BENCH=${DENSE_BENCH:-"/p/build/gemv_bench_DQ4GI8 {type} {n} {k} {m} env"}   # env: the Q4G_GV_* setting given, one checksum line
-DENSE_BIN=${DENSE_BIN:-build/gemv_bench_DQ4GI8}  # what DENSE_BUILD leaves in the worktree; built when missing, even on a reused build
+DENSE_BIN=${DENSE_BIN:-build/gemv_bench_DQ4GI8}
+HC_BUILD=${HC_BUILD:-tests/hc_bench.sh}                     # builds build/hc_bench in the worktree (no card needed for the build)
+HC_BIN=${HC_BIN:-build/hc_bench}  # what DENSE_BUILD leaves in the worktree; built when missing, even on a reused build
 SDK_IMAGE=${SDK_IMAGE:-localhost/radiance-sdk:2.9.0}
 SERVE_NAME=${SERVE_NAME:-q4g-serve}
 BENCH_NAME=${BENCH_NAME:-q4g-g9bench}
@@ -375,6 +377,12 @@ build_once() {
         (cd "$WT" && timeout -k 30 "$BUILD_TIMEOUT" bash -c "$MOE_BUILD") > "$OUT/moe_build.log" 2>&1 || die "moe bench build failed, see $OUT/moe_build.log"
         [[ -x $WT/$MOE_BIN ]] || die "no $WT/$MOE_BIN after the moe bench build (see $OUT/moe_build.log; ls $WT/build)"
     fi
+    if [[ ! -f $WT/${HC_BUILD%% *} ]]; then say "build: no ${HC_BUILD%% *} at this commit: hc kernel checks are skipped"
+    elif [[ -x $WT/$HC_BIN ]]; then say "build: reusing $WT/$HC_BIN"; else
+        say "build: hc bench ($HC_BUILD)"
+        (cd "$WT" && timeout -k 30 "$BUILD_TIMEOUT" bash -c "$HC_BUILD") > "$OUT/hc_build.log" 2>&1 || die "hc bench build failed, see $OUT/hc_build.log"
+        [[ -x $WT/$HC_BIN ]] || die "no $WT/$HC_BIN after the hc bench build (see $OUT/hc_build.log; ls $WT/build)"
+    fi
     if ! is_todo "$DENSE_BUILD"; then
         if [[ -x $WT/$DENSE_BIN ]]; then say "build: reusing $WT/$DENSE_BIN"; else
             say "build: dense bench ($DENSE_BUILD)"
@@ -646,6 +654,23 @@ kernel_check() {  # kernel_check ID ENV SPEC -> sets KRES (same | DIFFERS | skip
             # shellcheck disable=SC2086
             kbench_run "$id" "$st" "$r" "$f" $KBENCH_ENV $onenv -- "$cmds" || return 0
         done; done
+    elif [[ $spec == hc ]]; then
+        if [[ ! -x $WT/$HC_BIN ]]; then KRES="skipped (no hc bench at this commit)"; CUR_LABEL=""; return; fi
+        # hc: tests/hc_bench runs every form itself (libr4d, HC0, HC1, HC2) and compares every output byte, so there is
+        # no off and on here: one run a round, `same` when it ends "all identical". The times are in the file.
+        local cmds='/p/'"$HC_BIN"'; echo "hc_bench exit $?"'
+        for r in $(seq 1 "$ROUNDS"); do
+            echo "round $r" >> "$f"
+            # shellcheck disable=SC2086
+            kbench_run "$id" on "$r" "$f" $KBENCH_ENV -- \
+                "r=\$(find /opt/radiance -name 'libr4d*.so*' | head -1); [ -n \"\$r\" ] && export LD_LIBRARY_PATH=\$(dirname \$r); $cmds" || return 0
+        done
+        local g; g=$(gpu_errors "$f"); [[ -z $g ]] || die "$id: GPU error in the kernel bench: $g"
+        CUR_LABEL=""
+        if (( $(grep -c '^all identical' "$f") == ROUNDS )); then KRES=same; else KRES=DIFFERS; fi
+        cp "$f" "$OUT/kernel/$id.md"
+        say "$id: hc_bench bytes $KRES (times in $OUT/kernel/$id.md)"
+        return
     else
         KRES="skipped (unknown spec $spec)"; return
     fi

@@ -68,6 +68,58 @@ the repo is public, and only the parts the plugin needs go into the repo (with `
 line), not the whole file.
 
 
+## 0b. hc as plugin rows: HC.0, HC.1, HC.2 (plan 0o, step hc-1)
+
+The hc forms are built from the hc-src branch's 2.9.0 text and are on the working branch, not on g9-stack yet (moving
+g9-stack waits for Patrick's yes). Fetch the branch head; don't merge it into g9-stack:
+
+```
+git fetch github claude/project-thread-n0ttck && HCC=$(git rev-parse FETCH_HEAD) && echo $HCC   # expect c8cacd0 or later
+```
+
+What it adds (`plugins/q4g_kernels/q4g_hc.hip`, the rows in `q4g_plugin.cpp`): `hc_read` and `hc_write_read` rows for
+bf16 mixing matrices at M <= 8, declared only when `Q4G_HC` is set. Unset, the plugin's tables and every existing kernel
+are as they were (q4g_hc.hip is a file of its own; no shared header changed). Stock serves M >= 9 as before. No patch
+to Radiance and no copy of its binaries: the kernels are copied from `libr4d/r4d_hc_bf16.hip` under its licence.
+Compiled in the cloud for gfx1201 (-O3, -ffp-contract=off): 116 kernels, none with scratch or spills; kernel A 75-77
+VGPRs, A with the preload 92-94, A with the write and the preload 107-109, the fused grid 92-150.
+
+- `HC.0`, `Q4G_HC=1`: the copy, with Radiance's own launch decisions. It must give H0's bytes; it proves the rows.
+- `HC.1`, `Q4G_HC=2`: kernel A loads all of a thread's h and gain values (and y for hc_write_read) before the norm, at
+  hc 4, n 2560. Radiance does this only for E4M3; same values in the same order.
+- `HC.2`, `Q4G_HC=3`: as HC.1, with kernel A and the up-mix as one grid at 1..7 rows (`Q4G_HC_FMAX`, default 7;
+  `HC.2f8` sets 8), each up-mix wave loading its rows of the up matrix before it waits for kernel A.
+
+**1. Build and the hc bench (about 30 min build, then a minute on the card).**
+
+```
+KBENCH_IDS=HC.0 BRANCH=$HCC bash tools/g9/g9_sitting.sh kbench    # builds, then runs build/hc_bench (n 2560, hc 4, lowrank 320)
+```
+
+The hc kernel check has no off and on: one run of the bench a round covers every form (HC.1 and HC.2 need no kbench run
+of their own). Its output is in the run's `kernel/HC.0.md`. By hand, after the build: `tests/hc_bench.sh 2560 4 320 200`.
+
+hc_bench runs libr4d's own `r4d_rad_hc_read` / `r4d_rad_hc_write_read` (found under /opt/radiance in the SDK image),
+then HC0, HC1, HC2 and HC2 at 8 rows, at M 1, 2, 4, 7, 8, with no q, int8 q, int8 q with the rotated copy, and E4M3 q,
+for both ops. It prints a time a launch for each and must end `all identical`. If it prints `reference: libr4d not
+found`, the forms were compared with HC0 only: send the first lines of its output and `find /opt/radiance -name
+'libr4d*'`. Any `differs` or `rc` cell: stop there and send the output.
+
+**2. Registers (no GPU):** `BRANCH=$HCC bash tools/g9/g9_sitting.sh regs` (the HC.0, HC.1 and HC.2 rows).
+
+**3. Served runs, on top of the release switches**, one form at a time, three rounds, each byte-identical to H0:
+
+```
+BASE_ENV="-e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1 -e Q4G_I8_TRI=1 -e Q4G_I8_WIDE=1"
+for id in HC.0 HC.1 HC.2 HC.2f8; do
+  BASE_ENV="$BASE_ENV" SHA_QUICK=1 YOLO_IDS=$id BRANCH=$HCC bash tools/g9/g9_sitting.sh yolo
+done
+```
+
+HC.0 first: if it is not identical to H0 the other two are not run. Each run's serve log must hold its expect line
+(`Q4G_HC=1 (HC0 copy)` and so on), which the plugin prints once at load with the rows it declared. Keep the fastest
+form that wins on ms a step; HC.0 is not a speed form and is never kept on its own.
+
 ## 1. The next set (plan 0m: B6 on iq4 types only, B14, the quantise cost test)
 
 Pull g9-stack first (`git fetch github && git merge --ff-only github/g9-stack`, head 1fd25d7 or later; B14 builds at aed6407, which holds it). Three parts, in this order:
