@@ -6,15 +6,18 @@
 # The SKIPQ build's output is wrong by design, so its checksum is not compared; nothing served is touched.
 #   bash tools/g9/quant_cost.sh            (repo root, card free; ROUNDS=3 by default)
 # Builds build/moe_bench_DQ4GI8 and build/moe_bench_DQ4GI8DQ4GI8SKIPQ in this checkout if they are missing or older
-# than the sources (a few minutes each, no plugin build), then prints one line a bench row:
+# than the sources (each compiles the whole kernel file, like the kernel bench's own build; no plugin build), then
+# prints one line a bench row:
 #   TYPE tokens experts  as-is us  copy us  saved us  (medians of the rounds' medians; spread = max - min of as-is)
 set -eu
 here=$(pwd)
 [ -f "$here/tests/moe_bench.sh" ] || { echo "run from the gguf-on-radiance repo root" >&2; exit 64; }
 R=${ROUNDS:-3}
-if podman ps --format '{{.Names}}' | grep -Eq 'q4g|radiance'; then echo "the card is in use (a q4g/radiance container runs): stop" >&2; exit 65; fi
+# The two builds use no GPU time, so they may run while the card serves something else (BUILD_ONLY=1 stops after them).
 sh tests/moe_bench.sh -DQ4G_I8
 sh tests/moe_bench.sh -DQ4G_I8 -DQ4G_I8_SKIPQ
+[ "${BUILD_ONLY:-0}" = 1 ] && { echo "built build/moe_bench_DQ4GI8 and build/moe_bench_DQ4GI8DQ4GI8SKIPQ"; exit 0; }
+if podman ps --format '{{.Names}}' | grep -Eq 'q4g|radiance'; then echo "the card is in use (a q4g/radiance container runs): stop" >&2; exit 65; fi
 out=build/quant-cost-$(date +%Y%m%d-%H%M).txt
 podman run --rm --network none --name q4g-quantcost --memory 8g --device /dev/kfd --device /dev/dri --group-add keep-groups \
   --ulimit memlock=-1:-1 --ipc=host -e Q4G_I8=1 -e R="$R" -v "$here:/p" localhost/radiance-sdk:2.9.0 sh -c '
