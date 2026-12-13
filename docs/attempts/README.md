@@ -74,6 +74,11 @@ registers lost.
 |---|---|---|---|
 | Cache counters on the expert and dense benches (T2 of `tools/g9/CACHE.md`, 13 Dec) under `rocprofv3 --pmc` in `radiance-sdk:2.9.0` on gfx1201 | `FETCH_SIZE`, `GL2C_HIT`, `GL2C_MISS`, `GL2C_EA_WRREQ` and `GL2C_EA_WRREQ_64B` read zero on every dispatch; `WRITE_SIZE` isn't offered | These counters can't size cache traffic on this card with this profiler, so bytes fetched and L2 hits stay unmeasured | `tools/g9/CACHE.md` T2 |
 
+## Earlier write-ups
+
+`history/` keeps the repository's README as it stood on 13 Dec 2026 (every check, A/B and audit note of
+the build up to then) and the roadmap of 12 Dec 2026. The release documents replaced both.
+
 ## Adding an entry
 
 One row for each idea: what it was, its switch, the measured result against the reference of the day (say which),

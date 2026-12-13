@@ -1,0 +1,79 @@
+# Serving
+
+```
+tools/serve_default.sh            # foreground; Ctrl-C or `podman stop q4g-serve` stops it
+tools/serve_default.sh --bg       # background; returns once /health answers, log in build/serve-default.log
+tools/serve_default.sh --check    # the engine checks the config and the pack, then exits
+```
+
+The server listens on `127.0.0.1:5810` only and serves the model as `qwen3.8-flash-next-coder` through
+Radiance's OpenAI-compatible API. Nothing else may use the card while it runs.
+
+`MODEL=PATH` serves another pack, `Q4G_HOME=DIR` another plugin build (`tools/build.sh` makes
+`build/release/radiance_home`). `Q4G_ENV` adds `podman` flags.
+
+## Smoke test
+
+```
+curl -s http://127.0.0.1:5810/health
+curl -s http://127.0.0.1:5810/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.8-flash-next-coder","messages":[{"role":"user","content":"Say hello."}],"max_tokens":40}'
+```
+
+## The default config
+
+Two files. `serve/coder-default.yaml` is the engine's config; `serve/coder-default.env` holds the switches,
+passed to the container with `podman --env-file`.
+
+| setting | key | value |
+|---|---|---|
+| one request at a time | `max-num-seqs` | 1 |
+| context | `max-model-len` | 262144 |
+| MTP depth | `num-speculative-tokens` | 1 |
+| vision tower placement | `vision-tower-placement` | `ram` |
+| KV cache | `kv-cache-dtype` | `i8` |
+| weight placement | `placement` | `expert_tiered`: experts that don't fit in VRAM live in the host pool |
+| host pool | `host-pool-mib` | 4096 |
+| n-gram table | `ngram-placement` | `disk`: read through the page cache |
+| prefix cache | `prefix-cache-mib` | 1024 |
+| VRAM left free | `gpu-headroom-mib` | 96 |
+
+| switch | effect |
+|---|---|
+| `Q4G_I8=1` | the int8 expert decode kernels (needs the `-DQ4G_I8` build) |
+| `RADIANCE_AQL_HOST_CHAIN=1` | chained launches. With a 256 MiB BAR the engine keeps kernel arguments in host memory and leaves chaining off unless this forces it on |
+| `Q4G_I8_TRI=1` | the int8 down kernels take three rows a wave (B1) |
+
+### Memory
+
+- **VRAM (32 GB):** the experts that fit, the KV cache for 262,144 tokens, the rest of the weights, 96 MiB
+  free. With the vision tower in host RAM its 857 MiB go to experts instead.
+- **Host (31 GB container):** the 4 GiB pinned pool, the 857 MiB vision tower (pinned), the token embedding,
+  and the page cache that holds as much of the 26.8 GB n-gram table as fits. A larger pool leaves less page
+  cache: at 20 GiB, prompts ran 10-20 % slower.
+
+This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchmark/archive/`).
+
+## Other switches
+
+| switch | effect |
+|---|---|
+| `Q4G_I8_TYPES=a,b` | the expert types that take the int8 kernel (default all five) |
+| `Q4G_NO_WMMA=1` | the matrix-core prompt rows off |
+| `Q4G_NO_CHAIN=1` | the plugin answers "no chaining" for every row |
+| `Q4G_FORCE_DECODE=1` | test only: the decode kernels on prompts too (KLD) |
+
+The switches of ideas that were tried and dropped stay in the code, off by default, and are listed in
+[attempts/README.md](attempts/README.md).
+
+## Other configs
+
+All share the default's model settings; `tools/serve.sh MODEL.rad CONFIG.yaml` serves one with the exact
+build.
+
+| file | use |
+|---|---|
+| `serve/coder-mtp.yaml` | MTP depth 1 with the vision tower in VRAM: the reference the sitting tools compare against |
+| `serve/coder.yaml`, `serve/coder-d0.yaml` | no speculation |
+| `serve/coder-kld.yaml` | no speculation, `log: trace`, for `tests/kld_run.sh` |
+| `serve/coder-dflash2-3.yaml`, `-7.yaml` | the DFlash2 drafter (dropped, see attempts) |

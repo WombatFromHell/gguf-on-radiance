@@ -1,0 +1,55 @@
+# Building the model pack
+
+The pack is the Radiance container the server reads:
+`build/model/qwen3.8-flash-next-coder-iq1_m.rad`, about 56 GB. It holds the GGUF's own blocks (nothing is
+requantised), the tokenizer and chat template from the GGUF's metadata, the vision tower from the mmproj,
+a 26.8 GB n-gram table that the server reads from disk, and the MTP draft head.
+
+Check the model licences in `THIRD_PARTY.md` first. A pack holds the weights, so it stays on your machine.
+
+## 1. Download
+
+From <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF>, into one folder (MODELDIR):
+
+- the two IQ1_M shards, `...IQ1_M-00001-of-00002.gguf` and `...IQ1_M-00002-of-00002.gguf` (about 59 GB)
+- `mmproj-Qwen3.8-Flash-Next-BF16.gguf`
+
+For example `hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF --include '*IQ1_M*' 'mmproj-*BF16*' --local-dir MODELDIR`.
+
+## 2. The MTP head donor
+
+The GGUF has no MTP head. The default config drafts with the head from StillDeadcode's Flash-Next IQR-V4
+container (<https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4>, Qwen Community License 1.0).
+Download its `.rad` file; that file is DONOR.rad below. A pack this script made earlier also works as a donor.
+
+## 3. Pack
+
+Needs `tools/build.sh` first. CPU only, in the stock runtime image: about 40 minutes, 24 GB of RAM for the
+container.
+
+```
+tools/pack.sh MODELDIR DONOR.rad
+```
+
+What it does:
+
+1. Lists the donor's head with `rad-info -v` (`build/pack/donor.list`) and stops if it holds none.
+2. Writes a skeleton checkpoint (`tools/skeleton.py`): the GGUF's tensors under the names Radiance's
+   architecture maps, the vision tower (`tools/vision.py`), the tokenizer (`tools/tokenizer.py`), and the head
+   (`tools/drafter.py`: its plain bf16 weights copied from the donor with the norm gains +1, its quantised
+   weights left for `rad-convert --reuse` to take from the donor).
+3. Runs `rad-convert --plan-only`, so a rule the plugins refuse stops it before anything is written.
+4. Converts, then lists the pack and stops if the head is missing. `build/pack/pack.sha256` holds its hash.
+
+It never overwrites a pack: move the old one aside first. `tools/pack.sh MODELDIR --no-mtp` packs without the
+head, for the configs that don't draft. A third argument writes the pack somewhere else.
+
+Logs: `build/pack/plan.log`, `build/pack/convert.log`.
+
+## Check the pack
+
+```
+tools/serve_default.sh --check
+```
+
+The engine reads the config and the pack and exits. Then serve it ([SERVE.md](SERVE.md)) and run the smoke test.

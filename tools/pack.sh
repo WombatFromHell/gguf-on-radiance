@@ -1,0 +1,68 @@
+#!/bin/bash
+# tools/pack.sh: build the model pack, the Radiance container the server reads, from the GGUF.
+# CPU only, in the stock runtime image: about 40 minutes, 24 GB of RAM for the container, about 56 GB written.
+#
+#   tools/pack.sh MODELDIR DONOR.rad [OUT.rad]
+#   tools/pack.sh MODELDIR --no-mtp  [OUT.rad]
+#
+# MODELDIR holds the two IQ1_M shards and mmproj-Qwen3.8-Flash-Next-BF16.gguf (docs/PACK.md says where from).
+# DONOR.rad is a Radiance container that already holds the Flash-Next MTP draft head (StillDeadcode's IQR-V4
+# quant, or a pack this script made before). Only the head comes from it: its quantised weights are reused by
+# rad-convert --reuse, its plain bf16 weights are copied into the skeleton (norm gains +1, tools/drafter.py).
+# --no-mtp packs without the head; the default config (MTP depth 1) then can't draft.
+# OUT.rad defaults to build/model/qwen3.8-flash-next-coder-iq1_m.rad, the path every serve script reads.
+#
+# Needs tools/build.sh first (build/cmake and build/stub_home). Writes build/pack/: skel/, the logs, and
+# donor.list. A plan-only pass runs first, so a rule the plugins refuse stops before anything is written.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+IMAGE=docker.io/stilldeadcode/radiance:2.9.0
+HOMES=/b/cmake/radiance_home:/b/stub_home:/opt/radiance/share/radiance
+die() { echo "pack: $*" >&2; exit 1; }
+[ $# -ge 2 ] || die "usage: tools/pack.sh MODELDIR DONOR.rad|--no-mtp [OUT.rad]"
+mdir=$(realpath "$1")
+gguf=$(ls "$mdir"/*IQ1_M-00001-of-00002.gguf 2>/dev/null | head -1)
+mm=$mdir/mmproj-Qwen3.8-Flash-Next-BF16.gguf
+[ -n "$gguf" ] && [ -f "${gguf/00001-of/00002-of}" ] || die "no IQ1_M shards 00001 and 00002 in $mdir"
+[ -f "$mm" ] || die "no mmproj-Qwen3.8-Flash-Next-BF16.gguf in $mdir"
+donor=""; [ "$2" = --no-mtp ] || donor=$(realpath "$2")
+[ -z "$donor" ] || [ -f "$donor" ] || die "no donor container at $2"
+out=${3:-$here/build/model/qwen3.8-flash-next-coder-iq1_m.rad}
+mkdir -p "$(dirname "$out")"; out=$(realpath "$out")
+[ ! -e "$out" ] || die "$out exists; move it aside first (nothing is overwritten)"
+[ -d "$here/build/cmake/radiance_home" ] && [ -d "$here/build/stub_home" ] || die "run tools/build.sh first"
+work=$here/build/pack; rm -rf "$work/skel"; mkdir -p "$work"
+
+mtp=() dmount=() reuse=()
+if [ -n "$donor" ]; then
+  echo "== listing the donor's draft head"
+  podman run --rm --network none --entrypoint /opt/radiance/bin/rad-info -v "$here/build:/b:ro" \
+      -v "$(dirname "$donor"):/d:ro" -e RADIANCE_HOME=$HOMES $IMAGE -v "/d/$(basename "$donor")" > "$work/donor.list"
+  n=$(grep -c "blk\.48\.\|mtp\." "$work/donor.list" || true)
+  [ "$n" -gt 0 ] || die "the donor lists no draft head (blk.48 / mtp.); see $work/donor.list"
+  echo "donor head weights: $n"
+  mtp=(--mtp-list "$work/donor.list" --mtp-donor "$donor")
+  dmount=(-v "$(dirname "$donor"):/d:ro"); reuse=(--reuse "/d/$(basename "$donor")")
+fi
+
+echo "== skeleton"
+python3 -I "$here/tools/skeleton.py" "$gguf" "$work/skel" --mmproj "$mm" --src-path "/m/$(basename "$gguf")" "${mtp[@]}"
+
+convert() {  # convert LOG [extra rad-convert options]
+  local log=$1; shift
+  podman run --rm --network none --memory 24g --name q4g-pack --entrypoint /opt/radiance/bin/rad-convert \
+      -v "$here/build:/b:ro" -v "$work:/w" -v "$mdir:/m:ro" -v "$(dirname "$out"):/o" "${dmount[@]}" \
+      -e RADIANCE_HOME=$HOMES $IMAGE \
+      /w/skel --recipe /w/skel/recipe.txt --cpu "${reuse[@]}" -o "/o/$(basename "$out")" "$@" > "$log" 2>&1
+}
+echo "== plan (no writes)"
+convert "$work/plan.log" --plan-only || die "the plan was refused; see $work/plan.log"
+echo "== convert (about 40 minutes)"
+convert "$work/convert.log" || die "conversion failed; see $work/convert.log"
+
+podman run --rm --network none --entrypoint /opt/radiance/bin/rad-info -v "$here/build:/b:ro" \
+    -v "$(dirname "$out"):/r:ro" -e RADIANCE_HOME=$HOMES $IMAGE -v "/r/$(basename "$out")" > "$work/pack.list"
+h=$(grep -c "blk\.48\.\|mtp\." "$work/pack.list" || true)
+echo "packed $out ($(du -h "$out" | cut -f1)); draft head weights: $h"
+[ -z "$donor" ] || [ "$h" -gt 0 ] || die "the pack has no draft head; see $work/convert.log"
+sha256sum "$out" | tee "$work/pack.sha256"

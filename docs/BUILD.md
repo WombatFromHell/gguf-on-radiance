@@ -1,0 +1,45 @@
+# Building the plugins
+
+Everything compiles in a container, so the host needs no ROCm compiler.
+
+## Host
+
+- Linux with the ROCm kernel driver for the R9700. Your user must be able to open `/dev/kfd` and `/dev/dri`.
+- `podman` (rootless works), `git`, `python3`, `curl`. `numpy` only for some checks.
+- Disk: about 170 GB free. The GGUF is 59 GB, the pack 56 GB, the container images about 25 GB (the SDK
+  image is 23.5 GB on top of a 22 GB ROCm image, and they share layers), plus the compiler cache and scratch.
+- RAM: 24 GB for the container during the pack; the server runs in a 31 GB container.
+
+## Build
+
+```
+tools/build.sh
+```
+
+It builds the SDK image from `sdk/Containerfile` if podman doesn't have `localhost/radiance-sdk:2.9.0` yet,
+then three things, each in that image with the tree mounted at `/p`:
+
+| output | flags | used by |
+|---|---|---|
+| `build/release/radiance_home` | `-DQ4G_I8` | the server (`tools/serve_default.sh`) |
+| `build/cmake/radiance_home` | none | the pack and the checks |
+| `build/stub_home` | | the pack: stub rows that a CPU conversion needs declared |
+
+`build/release/COMMIT` records the commit it was built from. The first build takes many minutes (the large
+kernel units); `build/ccache` keeps later builds short. `JOBS=N` sets the parallel jobs (default 2).
+
+## Compile switches
+
+| switch | effect |
+|---|---|
+| `-DQ4G_I8` | compiles the int8 expert decode kernels (switched on at run time with `Q4G_I8=1`) |
+| `-DQ4G_I8_MAXM=N` | token rows the int8 kernels take (default 2, which covers MTP depth 1) |
+| `-DQ4G_I8_XXS_ALLM` | iq3_xxs int8 at every token count (KLD test build only) |
+
+`tests/build_variants.sh` makes the other builds the checks expect ([TESTS.md](TESTS.md)).
+
+## A new Radiance release
+
+The plugins are pinned to Radiance 2.9.0. For another release, change the image tags in `sdk/Containerfile`
+and the scripts, rebuild, and rerun `tests/run.sh`, `tests/decoder_check.sh` and `tests/wmma_check.sh`.
+`THIRD_PARTY.md` lists the files copied from Radiance, which may need the new release's changes.
