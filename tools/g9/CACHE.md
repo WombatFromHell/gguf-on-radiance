@@ -18,7 +18,7 @@ ls -d $H9 $WT/build/moe_bench_DQ4GI8 $WT/build/gemv_bench_DQ4GI8    # all three 
 SDK=localhost/radiance-sdk:2.9.0
 SRV=(--rm --replace --name q4g-serve --memory 31g --device /dev/kfd --device /dev/dri --group-add keep-groups
   --ulimit memlock=-1:-1 --ipc=host -p 127.0.0.1:5810:5810
-  -v $R/$H9:/plugins:ro -v $R/build/model:/model:ro -v $R/build/cache:/cache
+  -v $R/$H9/radiance_home:/plugins:ro -v $R/build/model:/model:ro -v $R/build/cache:/cache
   -v $R/build/tune:/opt/radiance/share/radiance/tune -v $R/serve/coder-mtp.yaml:/config.yaml:ro -v $R/$O:/o
   -e RADIANCE_HOME=/plugins:/opt/radiance/share/radiance -e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1)
 up() { until curl -sf 127.0.0.1:5810/v1/models > /dev/null; do sleep 3; done; grep -m1 'chained launches' "$1"; }
@@ -82,10 +82,11 @@ find $O/trace -name '*kernel_trace.csv' -exec ls -l {} +
 4. Read it with `tools/g9/trace_steps.py` (from the repo root):
 ```
 K=$(find $O/trace -name '*kernel_trace.csv' | head -1)
-python3 -I tools/g9/trace_steps.py $K 60 logits | tee $O/t1-steps.txt
+python3 -I tools/g9/trace_steps.py $K 60 | tee $O/t1-steps.txt
 ```
-   If it says too few `logits` kernels, list the names and use the one that runs once a step at about 1.2 ms:
-   `python3 -I -c "import csv,sys,collections as c; n=c.Counter(r['Kernel_Name'][:80] for r in csv.DictReader(open(sys.argv[1]))); print(*n.most_common(60),sep='\n')" $K`
+   It cuts steps at the lm_head GEMM, found by itself (the kernel whose long calls run once a step, about
+   1.2 ms each), and its first line names the kernel it chose. If that's the wrong kernel, list the names with
+   `python3 -I tools/g9/trace_steps.py $K list` and pass part of the right name as the third argument.
 
 Then `kill $T3` (T3's sampler).
 
