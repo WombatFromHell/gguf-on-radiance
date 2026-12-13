@@ -1,5 +1,5 @@
 /* q4g_kernels -- the device rows: GEMMs and the embedding gather over q4_K, iq4_xs, iq2_s, iq3_s
- * and Q2_0 blocks, and q4g_ssm_regroup. gfx1201. */
+ * and Q2_0 blocks, logit_rerank over a q6_K / q8_0 head, and q4g_ssm_regroup. gfx1201. */
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -19,6 +19,7 @@ int q4g_gemm_nt_ggml_regroup(const RadArgs*, RadStream);
 int q4g_gemm_nt_ggml_act(const RadArgs*, RadStream);
 int q4g_moe_gemm_ggml_silu(const RadArgs*, RadStream);
 int q4g_gemm_nt_ggml_pair(const RadArgs*, RadStream);
+int q4g_logit_rerank_ggml(const RadArgs*, RadStream);
 int q4g_ggml_layout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*, int,
                     RadLayout*);
 int q4g_ggml_relayout(const RadParam*, int, int, const RadEncoding*, const int*, const RadTensor*,
@@ -158,6 +159,39 @@ const RadConstraint cEmbedPlain[] = { RAD_CGE("M", 1), RAD_CGE("n_embd", 256), R
       .layout = plain_layout_##ID, .relayout = plain_relayout_##ID, .opd_shape = plain_shape_##ID,                       \
       .unrelayout = plain_unrelayout_##ID }
 
+/* The stock `logit_rerank` op (rad_op_schemas.h) over a GGUF head: the MTP block's 2-bit draft head
+ * proposes kDraftTopR candidates and this rescores them against the trunk's own q6_K / q8_0 head
+ * (q4g_rerank.h). Like the plain embed rows, the op names no block type and the weight's encoding
+ * does: one row per type, whose hooks add `type`, so the layout is the one logits_gemm_ggml reads
+ * (tag ggml_<type>) and the head is stored once. */
+#define RERANK_HOOKS(ID, TY)                                                                                             \
+    int rr_layout_##ID(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const RadTensor* pl,     \
+                       int np, RadLayout* out) {                                                                         \
+        PlainP q(p, n, TY); return q4g_ggml_layout(q.data(), q.size(), op, e, sel, pl, np, out); }                       \
+    int rr_relayout_##ID(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const RadTensor* pl,    \
+                         int np, void* dst, int64_t nb) {                                                                \
+        PlainP q(p, n, TY); return q4g_ggml_relayout(q.data(), q.size(), op, e, sel, pl, np, dst, nb); }                 \
+    int rr_unrelayout_##ID(const RadParam* p, int n, int op, const RadEncoding* e, const int* sel, const void* src,      \
+                           int64_t nb, const RadTensor* pl, int np) {                                                    \
+        PlainP q(p, n, TY); return q4g_ggml_unrelayout(q.data(), q.size(), op, e, sel, src, nb, pl, np); }               \
+    int rr_shape_##ID(const RadParam* p, int n, int op, RadOpdDesc* out) {                                               \
+        PlainP q(p, n, TY); return q4g::shape_rerank(q.data(), q.size(), op, out); }                                     \
+    int rr_launch_##ID(const RadArgs* a, RadStream s) {                                                                  \
+        PlainP q(a->p, a->n_p, TY); RadArgs b = *a; b.p = q.data(); b.n_p = q.size();                                    \
+        return q4g_logit_rerank_ggml(&b, s); }
+RERANK_HOOKS(q6k, "q6_K")
+RERANK_HOOKS(q80, "q8_0")
+const RadConstraint cRerank256[] = { RAD_CGE("M", 1), RAD_CGE("R", 1), RAD_CLE("R", 32), RAD_CGE("n_embd", 256),
+                                     RAD_CDIV("n_embd", 256), RAD_CIN("dtype", "bf16") };
+const RadConstraint cRerank32[] = { RAD_CGE("M", 1), RAD_CGE("R", 1), RAD_CLE("R", 32), RAD_CGE("n_embd", 32),
+                                    RAD_CDIV("n_embd", 32), RAD_CIN("dtype", "bf16") };
+#define RERANK_ROW(ID, NAME, C)                                                                                          \
+    { .name = NAME, .op = "logit_rerank", .family = "vocab",                                                             \
+      .computes = "rescores a draft head's candidates against a GGUF head", .shape = "see constraints",                 \
+      .dtypes = "bf16", .domain = RAD_DOMAIN_DEVICE, .priority = 30, .constraints = C, .n_constraints = N_OF(C),        \
+      .launch = rr_launch_##ID, .layout = rr_layout_##ID, .relayout = rr_relayout_##ID, .opd_shape = rr_shape_##ID,     \
+      .unrelayout = rr_unrelayout_##ID }
+
 const RadKernelInfo kStandard[] = {
     ROW("q4g_gemm_gemv", "gemm_nt_ggml", "gemm", 58, cGemv256, q4g_gemm_nt_ggml, q4g::shape_gemm),
     ROW("q4g_gemm64_gemv", "gemm_nt_ggml", "gemm", 58, cGemv64, q4g_gemm_nt_ggml, q4g::shape_gemm),
@@ -175,6 +209,7 @@ const RadKernelInfo kStandard[] = {
     ROW("q4g_embed", "embed_lookup_ggml", "vocab", 30, cEmbed, q4g_embed_lookup_ggml, q4g::shape_embed),
     PLAIN_ROW(q4k, "q4g_embed_plain_q4_K"), PLAIN_ROW(iq4xs, "q4g_embed_plain_iq4_xs"),
     PLAIN_ROW(iq2s, "q4g_embed_plain_iq2_s"), PLAIN_ROW(iq3s, "q4g_embed_plain_iq3_s"),
+    RERANK_ROW(q6k, "q4g_logit_rerank_q6_K", cRerank256), RERANK_ROW(q80, "q4g_logit_rerank_q8_0", cRerank32),
 };
 constexpr int kN = N_OF(kStandard);
 const RadKernelInfo kRegroup = {

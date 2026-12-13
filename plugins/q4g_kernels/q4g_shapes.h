@@ -128,5 +128,20 @@ inline int shape_regroup(const RadParam* p, int n_p, int operand, RadOpdDesc* ou
     const RadOpdDesc l[] = { opd(RAD_BF16, M, K), opd(RAD_BF16, M, K) };
     return pick(out, operand, l);
 }
+/* logit_rerank over GGUF blocks: x, the head (its float form), idx_in (ids drawn under
+ * vocab_off + n_vocab), idx, val, pairs. */
+inline int shape_rerank(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
+    const char* t = pstr(p, n_p, "type");
+    const int64_t blk = !t ? 0 : !std::strcmp(t, "q6_K") ? 256 : !std::strcmp(t, "q8_0") ? 32 : 0;
+    const int64_t M = pint(p, n_p, "M"), R = pint(p, n_p, "R"), V = pint(p, n_p, "n_vocab");
+    const int64_t E = pint(p, n_p, "n_embd"), vo = pint(p, n_p, "vocab_off");
+    if (blk <= 0 || M <= 0 || R <= 0 || V <= 0 || E <= 0 || vo < 0 || E % blk) return RAD_E_UNSUPPORTED;
+    RadOpdDesc in = opd(RAD_I32, M, R);
+    in.fill = RAD_FILL_INDEX;
+    in.idx_max = vo + V;
+    const RadOpdDesc l[] = { opd(RAD_BF16, M, E), opd(RAD_F32, V, E), in, opd(RAD_I32, M, R),
+                             opd(RAD_F32, M, R), opd(RAD_F32, M, R, 2) };
+    return pick(out, operand, l);
+}
 
 }  // namespace q4g

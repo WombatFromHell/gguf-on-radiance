@@ -142,6 +142,11 @@ struct MtpHcBlock {
      * before declare. */
     const char* tok_ggml = nullptr;
     const char* lm_ggml  = nullptr;
+    /* Over a GGUF head, rescore the 2-bit head's top kDraftTopR against it (q4g_kernels' rows of the
+     * stock logit_rerank over q6_K / q8_0 blocks) before the draft takes column 0, as the stock path
+     * does over an int8 or bf16 head. Off, the draft is the 2-bit head's raw top-1. Set before
+     * declare (the plugin reads Q4G_DRAFT_RERANK). */
+    bool rerank_ggml = false;
     /* The 2-bit draft head's name. The plugin passes it to mtp_draft_head_q2 (which declares the
      * map) and declares the head's buffers if that returns true. */
     static const char* head_name(Names& nm) { return nm.f("mtp.draft_head.weight"); }
@@ -391,11 +396,10 @@ inline int MtpHcBlock::declare(RadBuilder* b, Names& nm, const Geom& geom, int l
                                         w.hout, w.dq, w.ds, w.dsum, w.dlog));
         RAD_ARCH_TRY(dhead.topk.declare_topk(b, g, g.max_logit_rows, hrows, kDraftTopR,
                                              g.dtype, dh_shard, w.dlog, w.didx, w.dval, w.dpair));
-        const bool rerank = dh_shard || g.world <= 1;
+        const bool rerank = (dh_shard || g.world <= 1) && (!lm_ggml || rerank_ggml);
         if (rerank)
             RAD_ARCH_TRY(dhead.declare_rerank(b, g, g.max_logit_rows, kDraftTopR, g.n_vocab,
-                                              dh_shard, lm_ggml ? rad_weight(0) : w_lm,
-                                              w.hout, w.didx, w.dval, w.dpair));
+                                              dh_shard, w_lm, w.hout, w.didx, w.dval, w.dpair));
         RAD_ARCH_TRY(dhead.topk.declare_gather_merge(b, g, g.max_logit_rows, kDraftTopR,
                                                      g.dtype, w.dpair, w.dgath, w.didx, w.dval));
         /* The coupled proposal: one op a round, after the final rerank/merge, over the shortlist

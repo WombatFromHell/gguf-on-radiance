@@ -1948,6 +1948,18 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
             ts.mlp.cfg.rows = m.moecfg.rows;
             m.mtp.tok_ggml = tok_ty;
             m.mtp.lm_ggml  = head_ty;
+            /* Q4G_DRAFT_RERANK=1: rescore the 2-bit draft head's candidates against the GGUF head
+             * (rad_block_mtp_hc.h, rerank_ggml). The rows are q4g_kernels' (q6_K, q8_0). */
+            if (const char* e = std::getenv("Q4G_DRAFT_RERANK"); e && *e && std::strcmp(e, "0")) {
+                if (head_ty && (!std::strcmp(head_ty, "q6_K") || !std::strcmp(head_ty, "q8_0"))) {
+                    m.mtp.rerank_ggml = true;
+                    rad_note(b, "Q4G_DRAFT_RERANK: the draft head's candidates are rescored against the %s head",
+                             head_ty);
+                } else {
+                    rad_note(b, "Q4G_DRAFT_RERANK is ignored: the head is %s, the rerank rows read q6_K and q8_0",
+                             head_ty ? head_ty : "not GGUF blocks");
+                }
+            }
         }
         ts.mlp.router          = nm.ckpt("%s.layers.0.mlp.gate.weight", mpre);
         RAD_ARCH_TRY(moe_expert_sources(b, nm, "mtp", nm.ckpt("%s.layers.0.mlp.experts", mpre),

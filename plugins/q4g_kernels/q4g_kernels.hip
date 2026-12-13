@@ -14,6 +14,7 @@
 #include "r4d_plugin.h"
 #include "q4g_wmma.h"
 #include "q4g_sb2.h"
+#include "q4g_rerank.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -1760,6 +1761,77 @@ __global__ __launch_bounds__(256) void q4g_regroup_kernel(const uint16_t* x, lon
     if (CH::on) r4d_chain_done();
 }
 
+/* ================================================================== logit_rerank over GGUF blocks
+ *
+ * One block a row m: the R candidate ids of idx_in[m] are read into LDS first (idx_in and idx may
+ * be one buffer: the MTP block reranks in place), then group g of 256 / Rp threads (Rp: R rounded up
+ * to a power of two) takes candidate g's dot product with x[m], its lanes striding the row; the
+ * group's partial sums are added in LDS as a tree (a fixed order, so a row's value is the same on
+ * every launch). Thread 0 pads the ids outside this rank's rows and sorts (q4g_rerank.h). */
+template <class CH, int T>
+__global__ __launch_bounds__(256) void q4g_rerank_kernel(const uint16_t* x, long long x_ld,
+                                                         const uint8_t* w, long long w_ld,
+                                                         const int32_t* idx_in, long long in_ld,
+                                                         int32_t* idx, long long idx_ld, float* val,
+                                                         long long val_ld, int M, int R, int lg,
+                                                         int K, long long voff, long long V) {
+    if (CH::on) r4d_chain_wait();
+    __shared__ int   sid[q4g_rr::RMAX];
+    __shared__ float sval[q4g_rr::RMAX];
+    __shared__ float red[256];
+    const int m = (int)blockIdx.x, tid = (int)threadIdx.x;
+    if (m < M) {
+        if (tid < R) sid[tid] = idx_in[(long long)m * in_ld + tid];
+        __syncthreads();
+        const int G = 256 >> lg, g = tid >> (8 - lg), lane = tid & (G - 1);
+        float acc = 0.f;
+        if (g < R) {
+            const int id = sid[g];
+            if (q4g_rr::in_rows(id, voff, V)) {
+                const uint16_t* xr = x + (long long)m * x_ld;
+                const uint8_t* row = w + ((long long)id - voff) * w_ld;
+                for (int j = lane; j < K; j += G)
+                    acc += q4g_rr::bf16_to_f32(xr[j]) * q4g_rr::row_elem<T>(row, j);
+            }
+        }
+        red[tid] = acc;
+        __syncthreads();
+        for (int s = G >> 1; s > 0; s >>= 1) {
+            if (lane < s) red[tid] += red[tid + s];
+            __syncthreads();
+        }
+        if (tid == 0) {
+            for (int c = 0; c < R; ++c) {
+                if (q4g_rr::in_rows(sid[c], voff, V)) {
+                    sval[c] = red[c * G];
+                } else {
+                    sid[c] = -1;
+                    sval[c] = -__builtin_huge_valf();
+                }
+            }
+            q4g_rr::sort_pairs(sid, sval, R);
+        }
+        __syncthreads();
+        if (tid < R) {
+            idx[(long long)m * idx_ld + tid] = sid[tid];
+            val[(long long)m * val_ld + tid] = sval[tid];
+        }
+    }
+    if (CH::on) r4d_chain_done();
+}
+
+template <class CH>
+int q4g_rerank_launch(RadStream s, int ty, const uint16_t* x, long long x_ld, const uint8_t* w,
+                      long long w_ld, const int32_t* in, long long in_ld, int32_t* idx, long long idx_ld,
+                      float* val, long long val_ld, int M, int R, int lg, int K, long long voff,
+                      long long V) {
+    if (ty == q4g_rr::Q6_K)
+        return R4D_EMIT(s, (q4g_rerank_kernel<CH, q4g_rr::Q6_K>), dim3((unsigned)M), dim3(256), 0, x,
+                        x_ld, w, w_ld, in, in_ld, idx, idx_ld, val, val_ld, M, R, lg, K, voff, V);
+    return R4D_EMIT(s, (q4g_rerank_kernel<CH, q4g_rr::Q8_0>), dim3((unsigned)M), dim3(256), 0, x, x_ld,
+                    w, w_ld, in, in_ld, idx, idx_ld, val, val_ld, M, R, lg, K, voff, V);
+}
+
 }  // namespace
 
 extern "C" int q4g_gemm_nt_ggml(const RadArgs* a, RadStream s) { return gg_gemm(a, s, "N", "K", false, true); }
@@ -1848,4 +1920,52 @@ extern "C" int q4g_ssm_regroup(const RadArgs* a, RadStream s) {
     return R4D_EMIT(s, (q4g_regroup_kernel<R4dUnchained>), dim3((unsigned)nh, (unsigned)M), dim3(256), 0,
                     (const uint16_t*)x->data, x_ld, (uint16_t*)y->data, y_ld, (int)M, (int)hv,
                     (int)nh, (int)ng);
+}
+
+/* logit_rerank over a GGUF head (q4g_rerank.h). Operands: x [M, n_embd] bf16, head (the weight, u8
+ * [rows, n_embd / QK * BB] llama.cpp blocks), idx_in [M, R] i32, idx [M, R] i32, val [M, R] f32,
+ * pairs (a vocab-parallel head's; not served here: the MTP head runs at one rank). */
+extern "C" int q4g_logit_rerank_ggml(const RadArgs* a, RadStream s) {
+    if (!a || a->n_t < 5) return R4D_NO(RAD_E_INVAL);
+    const RadTensor *x = r4d_opt(a, 0), *w = r4d_opt(a, 1), *in = r4d_opt(a, 2), *ix = r4d_opt(a, 3),
+                    *vl = r4d_opt(a, 4), *pr = a->n_t > 5 ? r4d_opt(a, 5) : nullptr;
+    if (!x || !w || !in || !ix || !vl || !x->data || !w->data || !in->data || !ix->data || !vl->data)
+        return R4D_NO(RAD_E_INVAL);
+    if (pr && pr->data) return R4D_NO(RAD_E_UNSUPPORTED);
+    const char* tn = r4d_gets(a, "type");
+    int ty = -1, qk = 0, bb = 0;
+    if (tn && !std::strcmp(tn, "q6_K")) {
+        ty = q4g_rr::Q6_K; qk = q4g_rr::Blk<q4g_rr::Q6_K>::QK; bb = q4g_rr::Blk<q4g_rr::Q6_K>::BB;
+    } else if (tn && !std::strcmp(tn, "q8_0")) {
+        ty = q4g_rr::Q8_0; qk = q4g_rr::Blk<q4g_rr::Q8_0>::QK; bb = q4g_rr::Blk<q4g_rr::Q8_0>::BB;
+    } else {
+        return R4D_NO(RAD_E_DTYPE);
+    }
+    const long long K = r4d_geti_or(a, "n_embd", 0), V = r4d_geti_or(a, "n_vocab", 0);
+    const long long R = r4d_geti_or(a, "R", 0), voff = r4d_geti_or(a, "vocab_off", 0);
+    if (K <= 0 || K % qk || K > 0x7fffffffLL || V <= 0 || voff < 0 || R < 1 || R > q4g_rr::RMAX)
+        return R4D_NO(RAD_E_SHAPE);
+    if (x->dtype != RAD_BF16 || in->dtype != RAD_I32 || ix->dtype != RAD_I32 || vl->dtype != RAD_F32)
+        return R4D_NO(RAD_E_DTYPE);
+    const long long rb = K / qk * bb;
+    if (w->dtype != RAD_U8 || w->rank != 2 || w->shape[0] < V || w->shape[1] != rb)
+        return R4D_NO(RAD_E_SHAPE);
+    long long M = 0, Mi = 0, Mo = 0, Mv = 0;
+    const long long x_ld = r4d_rows_pitch(x, K, &M), in_ld = r4d_rows_pitch(in, R, &Mi);
+    const long long ix_ld = r4d_rows_pitch(ix, R, &Mo), vl_ld = r4d_rows_pitch(vl, R, &Mv);
+    if (x_ld < 0 || in_ld < 0 || ix_ld < 0 || vl_ld < 0) return R4D_NO(RAD_E_STRIDE);
+    const long long cap = r4d_geti_or(a, "M", 0);
+    if (M <= 0 || M > 0x7fffffffLL || Mi < M || Mo < M || Mv < M || (cap > 0 && M > cap))
+        return R4D_NO(RAD_E_SHAPE);
+    int lg = 0;
+    while ((1LL << lg) < R) ++lg;
+    const bool chain = r4d_geti_or(a, "chain", 0) != 0 && r4d_chain_rows_ok(M);
+    const long long w_ld = rb;
+    if (chain)
+        return q4g_rerank_launch<r4dchain>(s, ty, (const uint16_t*)x->data, x_ld, (const uint8_t*)w->data,
+                                           w_ld, (const int32_t*)in->data, in_ld, (int32_t*)ix->data, ix_ld,
+                                           (float*)vl->data, vl_ld, (int)M, (int)R, lg, (int)K, voff, V);
+    return q4g_rerank_launch<R4dUnchained>(s, ty, (const uint16_t*)x->data, x_ld, (const uint8_t*)w->data,
+                                           w_ld, (const int32_t*)in->data, in_ld, (int32_t*)ix->data, ix_ld,
+                                           (float*)vl->data, vl_ld, (int)M, (int)R, lg, (int)K, voff, V);
 }
