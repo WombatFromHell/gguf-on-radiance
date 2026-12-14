@@ -1,4 +1,38 @@
-# Drafter round on llama (14 Dec): where the draft's time goes, rescoring, one-token lookup
+# Drafter rounds on llama
+
+## Round 2: the two crash fixes (Patrick said "Fix them" on 14 Dec)
+
+Round 1 (below, run 14 Dec as build/drafter/run-20261214-2054) left RR, K6 and K4 unmeasured: each stopped the
+server on the first draft step. Both causes are fixed on this branch:
+- RR: the rescoring kernel only took the head as `[rows, row bytes]`; a served model hands it over as declared,
+  `[rows, n_embd]` u8 (the other GGUF kernels take both). The GPU check now runs every case both ways.
+- K6/K4: the draft pass sliced its k routing columns out of the trunk's 10-wide rows, which `moe_gather` refuses as
+  not contiguous. The head now gets its own k-wide routing rows when it routes to fewer experts.
+Depths 2 and 3 are settled (no faster, text changes), so this round is depth 1 on the served build only.
+About 1.5-2 h: build 30-60 min, GPU check 5 min, sweep about 45 min.
+
+```
+cd ~/source/gguf-on-radiance; R=$PWD
+podman ps --format '{{.Names}}' | grep -E 'q4g|radiance' && echo "CARD BUSY: stop here"   # unload from llama-swap first
+git fetch origin claude/project-thread-s5pac5
+WT=build/drafter/src; git -C $WT checkout --detach FETCH_HEAD      # or `git worktree add --detach $WT FETCH_HEAD`
+git -C $WT log --oneline -3                                        # the crash-fix commit on top
+O=build/drafter/run-$(date +%Y%m%d-%H%M); mkdir -p $O
+(cd $WT && tests/build_variants.sh i8) 2>&1 | tee $O/build.log
+H1=$R/$WT/build/serve-i8-5/radiance_home; ls -d $H1
+(cd $WT && python3 tests/rerank_ref_test.py --gpu tests/rerank_gpu_check.sh) 2>&1 | tee $O/rerank-gpu.txt
+BASE_ENV="--env-file $R/$WT/serve/coder-default.env -e RAD_R4D_TRACE=1" Q4G_HOME=$H1 SWEEP_OUT=$R/$O/sweep \
+  $WT/tools/drafter/accept/accept_sweep.sh 3 R RR K6 K4
+python3 -I $WT/tools/drafter/accept/accept_report.py $O/sweep | tee $O/sweep-report.txt
+grep -hE 'Q4G_DRAFT_(RERANK|TOPK)|\[r4d\].*refused' $O/sweep/*-r1.serve.log | sort | uniq -c
+```
+`rerank-gpu.txt` must end `all passed`; a line `the declared head shape gives different output` or `launch failed`
+means skip RR. `RAD_R4D_TRACE=1` prints the exact refusing check (`[r4d] FILE:LINE refused`) if a kernel still
+refuses; it costs nothing otherwise. Read: RR, K6 and K4 text against R (`!R` in the report), then tok/s and
+acceptance against R. Send `rerank-gpu.txt`, `sweep-report.txt`, the grep's lines and any serve log that stopped.
+Put llama-swap back afterwards.
+
+## Round 1 (14 Dec): where the draft's time goes, rescoring, one-token lookup
 
 Patrick said yes on 14 Dec ("Yes, run them"). Run after the prefill check of the release config, with the card
 free. Nothing here pushes, deletes, changes `serve/` or touches the model file: configs are copied under `$O`, the
@@ -23,7 +57,7 @@ About 4-4.5 h in all: builds 30-60 min (no GPU), GPU checks 15 min, traces 65 mi
 ```
 cd ~/source/gguf-on-radiance; R=$PWD
 git fetch origin claude/project-thread-s5pac5
-WT=build/drafter/src; git worktree add --detach $WT FETCH_HEAD     # main 37133fd + the four drafter commits
+WT=build/drafter/src; git worktree add --detach $WT FETCH_HEAD     # main 37133fd + the drafter commits
 git -C $WT log --oneline -5
 O=build/drafter/run-$(date +%Y%m%d-%H%M); mkdir -p $O $WT/build
 ln -s $R/build/ccache $WT/build/ccache                                # reuse the main checkout's compile cache
@@ -87,6 +121,9 @@ done
 K() { find $O/trace-$1 -name '*kernel_trace.csv' | head -1; }
 python3 -I $WT/tools/drafter/trace_diff.py d0=$(K d0) d1=$(K d1) d2=$(K d2) d3=$(K d3) 60 | tee $O/d0-split.txt
 ```
+The SDK image may have no radiance binary (llama, 14 Dec): if `$E` is missing there, copy it from the runtime image
+(`c=$(podman create docker.io/stilldeadcode/radiance:2.9.0); podman cp $c:/opt/radiance $O/radiance; podman rm $c`)
+and add `-v $R/$O/radiance:/opt/radiance:ro` to `SRV`.
 If `up` prints anything but `chained launches: on`, stop that depth. If the entrypoint has more words after the
 first, put them before `--config` (as in CACHE.md).
 

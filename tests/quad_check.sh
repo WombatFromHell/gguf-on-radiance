@@ -12,7 +12,7 @@ for cfg in "iq2_s 1280 2560 3" "iq3_s 1280 2560 3" "iq3_xxs 1280 2560 3" "iq4_nl
     set -- $cfg; hold=$4
     for m in 1 2 3 4; do
         for q in 0 1; do
-            out=$(Q4G_I8_QUAD=$q Q4G_I8_HOLD=$hold Q4G_I8_WIDE=1 Q4G_I8_TRI=1 "$here/tests/moe_bench.sh" $D $1 $2 $3 $m 10 table 2>&1)
+            out=$(Q4G_I8=1 Q4G_I8_QUAD=$q Q4G_I8_HOLD=$hold Q4G_I8_WIDE=1 Q4G_I8_TRI=1 "$here/tests/moe_bench.sh" $D $1 $2 $3 $m 10 table 2>&1)
             sum=$(echo "$out" | sed -n 's/^checksum //p')
             med=$(echo "$out" | sed -n 's/.*median *\([0-9.]*\) us.*/\1/p')
             echo "$1 tokens=$m quad=$q checksum=$sum median_us=$med"
