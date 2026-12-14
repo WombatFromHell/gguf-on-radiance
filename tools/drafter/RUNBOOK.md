@@ -1,0 +1,111 @@
+# Drafter round on llama (14 Dec): where the draft's time goes, rescoring, one-token lookup
+
+Patrick said yes on 14 Dec ("Yes, run them"). Run after the prefill check of the release config, with the card
+free. Nothing here pushes, deletes, changes `serve/` or touches the model file: configs are copied under `$O`, the
+serve config is mounted read-only as `tools/serve.sh` does, and everything written goes under `$O` or `$WT/build`.
+Not in this round: B11 and the head conversions (h2c, h2s, hx), which need about 26 GiB more disk (Patrick's call).
+
+Base for every run: B19.h3 + HC1, `Q4G_I8_HOLD=3 Q4G_HC=2`, on top of `Q4G_I8=1 RADIANCE_AQL_HOST_CHAIN=1`.
+Serving stays depth 1; the depth-2 runs here are measurements only.
+
+About 2.5-3 h in all: builds 30-60 min (no GPU), GPU check 5 min, traces 50 min, routing 10 min, sweep 45-60 min.
+
+## 0. Setup (one shell, from the main checkout)
+
+```
+cd ~/source/gguf-on-radiance; R=$PWD
+git fetch origin claude/project-thread-s5pac5
+WT=build/drafter/src; git worktree add --detach $WT FETCH_HEAD     # g9-stack 6dd89f4 + the rescoring commit
+git -C $WT log --oneline -2
+O=build/drafter/run-$(date +%Y%m%d-%H%M); mkdir -p $O $WT/build
+ln -s $R/build/ccache $WT/build/ccache                                # reuse the main checkout's compile cache
+podman ps --format '{{.Names}}' | grep -E 'q4g|radiance' && echo "CARD BUSY: stop here"
+BASE="-e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1 -e Q4G_I8_HOLD=3 -e Q4G_HC=2"
+```
+
+## 1. Build (no GPU, 30-60 min)
+
+```
+(cd $WT && tests/build_variants.sh i8 i8m4) 2>&1 | tee $O/build.log
+H1=$R/$WT/build/serve-i8-5/radiance_home      # int8 up to 2 rows: the served form
+H4=$R/$WT/build/cmake-i8m4/radiance_home      # int8 up to 4 rows: for the depth-2 measurement only
+ls -d $H1 $H4
+```
+If the build fails in `q4g_kernels.hip`, `q4g_plugin.cpp` or `qwen4exp_gguf.cpp`, stop and send the log: those are
+the files the rescoring commit touches (the cloud could only syntax-check them on this base).
+
+## 2. Rescoring kernel on the card (5 min)
+
+```
+(cd $WT && python3 tests/rerank_ref_test.py --gpu tests/rerank_gpu_check.sh) 2>&1 | tee $O/rerank-gpu.txt
+```
+Pass: the last line reads `all passed` (18 host checks and 17 GPU checks, each GPU run equal to the host's bit for
+bit). If any GPU line fails, skip config RR in step 5.
+
+## 3. D0: kernel traces at depth 0, 1 and 2 (about 50 min)
+
+Same method as tools/g9/CACHE.md T1 (server in the SDK image under `rocprofv3 --kernel-trace`), on build `$H4` for
+all three depths so only the depth changes.
+
+```
+SDK=localhost/radiance-sdk:2.9.0
+E=$(podman inspect --format '{{index .Config.Entrypoint 0}}' docker.io/stilldeadcode/radiance:2.9.0); echo $E
+sed 's/num-speculative-tokens: 1/num-speculative-tokens: 2/' serve/coder-mtp.yaml > $O/cfg-d2.yaml
+cp serve/coder-d0.yaml $O/cfg-d0.yaml; cp serve/coder-mtp.yaml $O/cfg-d1.yaml
+grep -n 'num-speculative-tokens' $O/cfg-d*.yaml
+up() { until curl -sf 127.0.0.1:5810/v1/models > /dev/null; do sleep 3; done; grep -m1 'chained launches' "$1"; }
+for d in d0 d1 d2; do
+  SRV=(--rm --replace --name q4g-serve --memory 31g --device /dev/kfd --device /dev/dri --group-add keep-groups
+    --ulimit memlock=-1:-1 --ipc=host -p 127.0.0.1:5810:5810
+    -v $H4:/plugins:ro -v $R/build/model:/model:ro -v $R/build/cache:/cache
+    -v $R/build/tune:/opt/radiance/share/radiance/tune -v $R/$O/cfg-$d.yaml:/config.yaml:ro -v $R/$O:/o
+    -e RADIANCE_HOME=/plugins:/opt/radiance/share/radiance $BASE)
+  podman run "${SRV[@]}" --entrypoint /opt/rocm/bin/rocprofv3 $SDK --kernel-trace --output-format csv \
+    -d /o/trace-$d -- "$E" --config /config.yaml > $O/trace-$d.log 2>&1 &
+  up $O/trace-$d.log
+  python3 -I tests/mtp_bench.py $O/trace-$d.json
+  podman stop -t 60 q4g-serve; wait
+done
+K() { find $O/trace-$1 -name '*kernel_trace.csv' | head -1; }
+python3 -I $WT/tools/drafter/trace_diff.py d0=$(K d0) d1=$(K d1) d2=$(K d2) 60 | tee $O/d0-split.txt
+```
+If `up` prints anything but `chained launches: on`, stop that depth. If the entrypoint has more words after the
+first, put them before `--config` (as in CACHE.md).
+
+Read: the `d1-d0` column is what one draft costs, kernel by kernel; rows marked `draft only` are the MTP block and
+the draft head. The `d2-d1` column on the expert (`gg_i8`), dense and logits rows is what one more verify row
+costs: that decides whether D3/D4 could make depth 2 pay.
+
+## 4. Expert overlap between verify rows (about 10 min)
+
+```
+for d in d1 d2; do
+  Q4G_HOME=$H4 Q4G_ENV="$BASE -e RADIANCE_DEBUG_ROUTING=1" SERVE_LOG=$O/routing-$d.log \
+    tests/start_server.sh $O/cfg-$d.yaml
+  python3 -I tests/mtp_bench.py $O/routing-$d.json
+done
+podman stop -t 10 q4g-serve
+for d in d1 d2; do python3 -I $WT/tools/drafter/routing_overlap.py $O/routing-$d.log | tee $O/overlap-$d.txt; done
+```
+If it says `no routing lines`, say so: the trunk's router does not report, and overlap needs a plugin counter later.
+
+## 5. Rescoring (RR) and the one-token lookup (S1), on the served form (45-60 min)
+
+```
+Q4G_HOME=$H1 SWEEP_OUT=$R/$O/sweep $WT/tools/drafter/accept/accept_sweep.sh 3 R RR S1 S4
+python3 -I $WT/tools/drafter/accept/accept_report.py $O/sweep <the B19.h3 + HC1 reference sweep dir> | tee $O/sweep-report.txt
+grep -E 'Q4G_DRAFT_RERANK|draft suffix|VRAM|placed' $O/sweep/RR-r1.serve.log | head
+```
+`accept_sweep.sh` adds `Q4G_I8_HOLD=3 Q4G_HC=2` itself. Configs: R plain depth 1; RR with `Q4G_DRAFT_RERANK=1`
+(the log must show `Q4G_DRAFT_RERANK: the draft head's candidates are rescored against the q6_K head`); S1 the
+history lookup capped at one draft; S4 the lookup at up to 4 (verifies more rows, so it may change the output).
+
+Read: RR and S1 text must equal R's (`!R` in the report means it does not); tok/s, tok/step and acceptance against
+R. For S1 and S4, the `edit` and `redo` prompts are the copy-heavy case. Compare RR's startup VRAM lines with R's: a
+gap near 0.5 GB means the rescoring rows placed the q6_K head a second time.
+
+## Results
+
+Send `$O/d0-split.txt`, `overlap-d1.txt`, `overlap-d2.txt`, `rerank-gpu.txt` and `sweep-report.txt`, the ms a step
+from each `trace-*.json`, and any step that stopped. Then `podman stop q4g-serve` if it still runs; the worktree can
+stay (`git worktree remove build/drafter/src` frees it later).
