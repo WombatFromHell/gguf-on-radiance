@@ -46,7 +46,7 @@ passed to the container with `podman --env-file`.
 | `Q4G_I8_WIDE=1` | the int8 gate_up kernels issue their row loads together (B2-W) |
 | `Q4G_I8_HOLD=3` | the int8 gate_up kernels hold the activation scales and all three units' int8 activations in registers, instead of reading them from LDS for every weight row (B19.h3). Stacks on `Q4G_I8_WIDE`; ignored with the dropped `Q4G_I8_EARLY`, `Q4G_I8_PIPE` and `Q4G_NT_MOE` |
 | `Q4G_HC=2` | the plugin declares its own `hc_read` and `hc_write_read` rows for bf16 mixes at up to 8 rows, and their kernel A loads a thread's h and gain values (and y, for the write) before the norm (HC1). Larger batches and prefill stay on Radiance's rows. The serve log says `Q4G_HC=2 (HC1 preload)` once at load |
-| `Q4G_DRAFT_RERANK=1` | the MTP draft head's top 8 candidates are rescored against the Coder's own q6_K output layer before the draft is taken (G7). Acceptance rose from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856 on llama on 14 Dec, with identical output and no extra VRAM. Ignored if the output layer is not q6_K or q8_0 |
+| `Q4G_DRAFT_RERANK=1` | the MTP draft head's top 8 candidates are rescored against the Coder's own q6_K output layer before the draft is taken (G7). Acceptance rose from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856 on llama on 14 Dec, with identical output and no extra VRAM. Ignored, with a note in the serve log, if the output layer is not q6_K or q8_0. `Q4G_DRAFT_RERANK=0` drafts the raw top-1 again. The serve log says `Q4G_DRAFT_RERANK: the draft head's candidates are rescored against the q6_K head` once at load |
 
 ### Memory
 
@@ -67,14 +67,18 @@ This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchm
 | `Q4G_NO_CHAIN=1` | the plugin answers "no chaining" for every row |
 | `Q4G_FORCE_DECODE=1` | test only: the decode kernels on prompts too (KLD) |
 | `Q4G_HC=1` | test only: the plugin's hc rows with Radiance's kernels copied as they are (HC0); proves the rows, no gain |
+| `RAD_R4D_TRACE=1` | `tools/serve.sh` passes it through: a row that refuses its operands prints the exact check (`[r4d] FILE:LINE refused`) |
 
 The switches of ideas that were tried and dropped stay in the code, off by default, and are listed in
-[attempts/README.md](attempts/README.md).
+[attempts/README.md](attempts/README.md). Among them are the drafter round's `Q4G_DRAFT_TOPK` (the draft pass on
+fewer experts) and `Q4G_I8_QUAD` (int8 expert passes of 4 token rows, for MTP depth 2-3, in the i8m4 build only).
 
 ## Other configs
 
 All share the default's model settings; `tools/serve.sh MODEL.rad CONFIG.yaml` serves one with the exact
-build.
+build. `tools/serve.sh` passes no switches of its own: run it from the repository root with
+`Q4G_HOME=build/release/radiance_home Q4G_ENV="--env-file serve/coder-default.env"` to give a config the default's
+build and switches, rescoring included.
 
 | file | use |
 |---|---|
