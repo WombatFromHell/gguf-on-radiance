@@ -1,0 +1,22 @@
+# The default served config: one request at a time, a 262,144-token (256K) context, the vision tower in
+# host RAM, MTP depth 1. Serve it with tools/serve_default.sh, which adds the plugin build and the
+# environment in serve/coder-default.env. Sized for one R9700 (32 GiB) and a 39 GiB host.
+server:
+  host: 0.0.0.0      # inside the container; tools/serve.sh publishes it on 127.0.0.1 only
+  port: 5810
+  download-dir: /cache
+memory:
+  gpu-headroom-mib: 96
+models:
+  qwen3.8-flash-next-coder:
+    model: /model/qwen3.8-flash-next-coder-iq1_m.rad
+    tp: 1
+    max-model-len: 262144            # 256K tokens
+    max-num-seqs: 1                  # concurrency 1
+    kv-cache-dtype: i8
+    num-speculative-tokens: 1        # MTP depth 1
+    vision-tower-placement: ram      # the 857 MiB vision tower in pinned host RAM, not VRAM
+    placement: expert_tiered
+    host-pool-mib: 4096              # pinned host pool for the experts that don't fit in VRAM
+    ngram-placement: disk            # the 26.8 GiB n-gram table is read through the page cache
+    prefix-cache-mib: 1024
