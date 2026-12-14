@@ -87,7 +87,7 @@ weights may change under Patrick's rule.
 ## Base switches for drafter tests
 
 Serve every drafter test on the new base so its numbers compare with 92.85 tok/s: a build of g9-stack 6dd89f4 with
-the rescoring patch (`0003-draft-rerank-ggml-on-g9-stack.patch`), served with `Q4G_I8=1 RADIANCE_AQL_HOST_CHAIN=1
+the rescoring commits (the patch file named then is not in this repository; the drafter branch carries them), served with `Q4G_I8=1 RADIANCE_AQL_HOST_CHAIN=1
 Q4G_I8_HOLD=3 Q4G_HC=2` (B19.h3 + HC1, in the default since the 14 Dec release), and run R on the same
 build and switches as each test's control. `accept/accept_sweep.sh` now passes `serve/coder-default.env` by default
 (`BASE_ENV` overrides it); since that file turns rescoring on, use R0 there for plain drafting.
