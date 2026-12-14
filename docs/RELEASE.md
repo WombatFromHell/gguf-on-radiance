@@ -30,8 +30,8 @@ release `37133fd`), `tools/drafter/accept/accept_sweep.sh`, rescoring off (R) an
 | round 2, 3 rounds | 90.49 | 94.41 (+4.3 %) | 1.763 / 1.863 | 76.1 % / 86.0 % | 18 of 18 identical |
 | confirmation, 5 rounds alternating | 86.78 | 94.92 (+9.4 %, faster in 4 of 5) | 1.749 / 1.856 (+6.1 %) | 74.7 % / 85.4 % | 30 of 30 identical |
 
-Geomean over the code, prose, tool-call and long prompts. The time a step was level, so the gain is the extra
-tokens a step, about 6 %; the tok/s gap moved with R's spread between the two runs. With rescoring on, the card's
+Geomean over the code, prose, tool-call and long prompts. In round 2 the time a step was within 0.2 ms of R's, so
+the gain is the extra tokens a step, about 6 %; the tok/s gap moved with R's spread between the two runs. With rescoring on, the card's
 used VRAM was within 12 KB of R's: the rows read the output layer already in place, not a second copy. These
 figures come from the sweep's own prompts and are not comparable with the 92.85 tok/s sitting figure below.
 

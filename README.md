@@ -109,11 +109,10 @@ above: its prompts and long file differ from the sitting's, and its plain runs r
 | geomean tok/s, 5 rounds alternating | 86.78 | 94.92 (faster in 4 of 5 rounds) |
 | geomean tok/s, an earlier 3-round run | 90.49 | 94.41 |
 
-The time a step stayed level (within 0.2 ms), so the steadier measure of the gain is the 6.1 % more tokens a step;
-the geomean gap moved with the plain runs' spread (+4.3 % and +9.4 %). All 30 outputs of the 5 rounds, and all 18 of
-the earlier run, were byte-identical with rescoring off. In the 5-round run the card's used VRAM was the same both
-ways (12 KB apart). The
-greedy sitting above was not re-run with rescoring on.
+In the 3-round run the time a step stayed within 0.2 ms of the plain runs', so the steadier measure of the gain is
+the 6.1 % more tokens a step; the geomean gap moved with the plain runs' spread (+4.3 % and +9.4 %). All 30 outputs
+of the 5 rounds, and all 18 of the earlier run, were byte-identical with rescoring off. In the 5-round run the card's
+used VRAM was the same both ways (12 KB apart). The greedy sitting above was not re-run with rescoring on.
 
 The 13 Dec release (B1 and B2-W) measured 79.6 tok/s weighted decode in BetterBench and 86.97 tok/s greedy; its run
 is in `benchmark/archive/2026-12-13-release-b1-b2w/`.
