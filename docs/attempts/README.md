@@ -13,7 +13,9 @@ H0's spread. With no kernel bench, ms a step must drop beyond the spread.
 Kept, so not listed here: B1 (three down rows a wave, `Q4G_I8_TRI`, 86.61, +0.7 %), B2-W (gate_up row loads issued
 together, `Q4G_I8_WIDE`, 86.32, +0.3 %), B19.h3 (gate_up activations held in registers, `Q4G_I8_HOLD=3`, 91.40,
 +5.0 %) and HC1 (the plugin's hc rows with the prologue loaded up front, `Q4G_HC=2`, 88.21, +1.5 %). B19.h3 and HC1
-were measured on top of B1 and B2-W; all four together are the 14 Dec release default (`docs/RELEASE.md`).
+were measured on top of B1 and B2-W; all four together are the 14 Dec release default (`docs/RELEASE.md`). The
+final config adds G7, drafter rescoring (`Q4G_DRAFT_RERANK=1`): 1.856 tokens a step against 1.749, acceptance 85.4 %
+against 74.7 %, the same text (14 Dec, the drafter round below).
 
 Where things live: switch commits are on the `g9-stack` branch (hashes below), each behind a runtime switch that is
 off by default. Patches that never reached a branch are copied into `patches/` here. The cloud write-ups named in
@@ -75,6 +77,25 @@ kernel; a form that lost there was not served.
 | HC2, hc kernel A and the up-mix as one grid at 1-7 rows | `Q4G_HC=3` | +0.4 % (on B1 and B2-W) | Faster at 1-4 rows, slower at 7; HC1 is simpler and nearly as fast | `3c1eae9` |
 | HC2f8, the one grid up to 8 rows | `Q4G_HC=3 Q4G_HC_FMAX=8` | +0.4 %, slower at 8 rows | As HC2 | `3c1eae9` |
 | Prompt batches of 4096 tokens | serve setting | Out of memory at boot | 3072 untried; a serve setting | settings only |
+
+## The 14 Dec drafter round (on the release 37133fd; builds 6f32943 and earlier on the drafter branch)
+
+Served on llama with the release default switches, MTP depth 1 unless the row says otherwise, measured with
+`tools/drafter/accept/accept_sweep.sh` against plain depth 1 (R) on the same build. Geomean of the code, prose,
+tool-call and long prompts; text compared with R's, 18 outputs a config. The run sheet is
+`tools/drafter/RUNBOOK.md`, the plan behind it `tools/drafter/DRAFT-COST-PLAN.md`.
+
+| Idea | Switch (env) or setting | Result | Why dropped | Code |
+|---|---|---|---|---|
+| D1, the draft pass routes to fewer experts | `Q4G_DRAFT_TOPK=6`, `4` | 87.42 and 90.26 against R's 90.49 (round 2) | No gain. Round 1 crashed in `moe_gather` (the routing rows were not contiguous); fixed in `6ace7ca` | `73df59c`, `6ace7ca` |
+| MTP depth 2 and 3 | `num-speculative-tokens: 2`, `3` (i8m4 build) | 81.2 and 86.4 against depth 1's 90.7 on the same build; text changed in 9 and 8 of 18 | Slower, and the output differs from depth 1 | settings only |
+| Int8 expert passes of 4 token rows for depth 2 and 3 | `Q4G_I8_QUAD=1` (i8m4 build, `-DQ4G_I8_MAXM=4`) | 87.6 and 89.8 at depth 2 and 3 | Still below depth 1, and depth 2-3 change the text | `d95e75c` |
+| D6, history lookup in place of the head's one draft | `draft-suffix: on`, `draft-suffix-max: 1` | The same text as depth 1, no gain | No gain | settings only |
+| History lookup, up to 4 drafts | `draft-suffix-max: 4` | Slower; all 18 outputs changed | Slower, and it verifies more rows | settings only |
+| Draft-head re-encodings h2c, h2s, hx | converter variants (shared folder `coder-builds/g7-drafter`) | Not served | Each needs a second full copy of the pack (about 57 GiB); not run | not in this repo |
+
+Kernel time a step at depth 0, 1, 2 and 3 (round 1, `trace_diff.py`): 13.6, 17.6, 22.9 and 26.2 ms. The step from
+depth 0 to 1 was mostly the dense rows (+1.55 ms) and the int8 expert rows (+1.48 ms) taking a second row.
 
 ## Earlier write-offs
 
