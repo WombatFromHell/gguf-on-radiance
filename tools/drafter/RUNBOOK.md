@@ -5,7 +5,9 @@ free. Nothing here pushes, deletes, changes `serve/` or touches the model file: 
 serve config is mounted read-only as `tools/serve.sh` does, and everything written goes under `$O` or `$WT/build`.
 Not in this round: B11 and the head conversions (h2c, h2s, hx), which need about 26 GiB more disk (Patrick's call).
 
-Base for every run: B19.h3 + HC1, `Q4G_I8_HOLD=3 Q4G_HC=2`, on top of `Q4G_I8=1 RADIANCE_AQL_HOST_CHAIN=1`.
+Base for every run: the release default on main 37133fd, `serve/coder-default.env` (Q4G_I8, forced chaining, B1
+`Q4G_I8_TRI=1`, B2-W `Q4G_I8_WIDE=1`, B19.h3 `Q4G_I8_HOLD=3`, HC.1 `Q4G_HC=2`). Baseline to beat: 92.85 tok/s
+geomean, about 18.7 ms a step on code (the 6dd89f4 greedy run in the release docs).
 Serving stays depth 1; the depth-2 and depth-3 runs here are measurements only (Patrick, 14 Dec: aim at 1, 2 and 3
 drafted tokens and find where the cutover is).
 
@@ -21,12 +23,12 @@ About 4-4.5 h in all: builds 30-60 min (no GPU), GPU checks 15 min, traces 65 mi
 ```
 cd ~/source/gguf-on-radiance; R=$PWD
 git fetch origin claude/project-thread-s5pac5
-WT=build/drafter/src; git worktree add --detach $WT FETCH_HEAD     # g9-stack 6dd89f4 + the rescoring commit
-git -C $WT log --oneline -2
+WT=build/drafter/src; git worktree add --detach $WT FETCH_HEAD     # main 37133fd + the four drafter commits
+git -C $WT log --oneline -5
 O=build/drafter/run-$(date +%Y%m%d-%H%M); mkdir -p $O $WT/build
 ln -s $R/build/ccache $WT/build/ccache                                # reuse the main checkout's compile cache
 podman ps --format '{{.Names}}' | grep -E 'q4g|radiance' && echo "CARD BUSY: stop here"
-BASE="-e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1 -e Q4G_I8_HOLD=3 -e Q4G_HC=2"
+BASE="--env-file $R/$WT/serve/coder-default.env"   # the release default, as tools/serve_default.sh uses it
 ```
 
 ## 1. Build (no GPU, 30-60 min)
@@ -38,7 +40,7 @@ H4=$R/$WT/build/cmake-i8m4/radiance_home      # int8 up to 4 rows: for the depth
 ls -d $H1 $H4
 ```
 If the build fails in `q4g_kernels.hip`, `q4g_plugin.cpp` or `qwen4exp_gguf.cpp`, stop and send the log: those are
-the files the rescoring commit touches (the cloud could only syntax-check them on this base).
+the files the drafter commits touch (the cloud could only syntax-check them on this base).
 
 ## 2. Rescoring kernel on the card (5 min)
 
@@ -110,10 +112,10 @@ If it says `no routing lines`, say so: the trunk's router does not report, and o
 ```
 Q4G_HOME=$H1 SWEEP_OUT=$R/$O/sweep $WT/tools/drafter/accept/accept_sweep.sh 3 R RR S1 S4 K6 K4
 Q4G_HOME=$H4 SWEEP_OUT=$R/$O/sweep-depth $WT/tools/drafter/accept/accept_sweep.sh 2 R D2 D2Q D3 D3Q
-python3 -I $WT/tools/drafter/accept/accept_report.py $O/sweep <the B19.h3 + HC1 reference sweep dir> | tee $O/sweep-report.txt
+python3 -I $WT/tools/drafter/accept/accept_report.py $O/sweep <the release (37133fd / 6dd89f4) reference sweep dir, if llama has one> | tee $O/sweep-report.txt
 grep -E 'Q4G_DRAFT_RERANK|draft suffix|VRAM|placed' $O/sweep/RR-r1.serve.log | head
 ```
-`accept_sweep.sh` adds `Q4G_I8_HOLD=3 Q4G_HC=2` itself. Configs: R plain depth 1; RR with `Q4G_DRAFT_RERANK=1`
+`accept_sweep.sh` adds the release default (`serve/coder-default.env`) itself. Configs: R plain depth 1; RR with `Q4G_DRAFT_RERANK=1`
 (the log must show `Q4G_DRAFT_RERANK: the draft head's candidates are rescored against the q6_K head`); S1 the
 history lookup capped at one draft; S4 the lookup at up to 4 (verifies more rows, so it may change the output).
 

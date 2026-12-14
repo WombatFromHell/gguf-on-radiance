@@ -15,7 +15,7 @@
 #   RR    R with Q4G_DRAFT_RERANK=1 (the draft head's top 8 rescored against the q6_K head; needs a build of branch
 #         claude/project-thread-s5pac5 (or a dev tree with 0003-draft-rerank-ggml-on-g9-stack.patch), so set Q4G_HOME to it, and run R on the same build for the comparison)
 # Env: Q4G_HOME (default build/serve-i8-5/radiance_home; use the dev build for the H0 comparison), LONG (default
-# build/sweep/long-context.txt), SWEEP_OUT, BASE_ENV (default "-e Q4G_I8_HOLD=3 -e Q4G_HC=2", the B19.h3 + HC1 base on a
+# build/sweep/long-context.txt), SWEEP_OUT, BASE_ENV (default "--env-file serve/coder-default.env", the release default: B1, B2-W, B19.h3, HC1; on a
 # g9-stack build; set BASE_ENV= for an older build without those switches). Forced chaining and int8 experts as in the reference runs.
 # Stops only q4g-serve (what tests/start_server.sh restarts) and leaves it stopped.
 set -u
@@ -24,7 +24,7 @@ kit=$(cd "$(dirname "$0")" && pwd)
 rounds=${1:-3}; shift
 labels=${*:-R S1 S4 S7 H}
 home=${Q4G_HOME:-$here/build/serve-i8-5/radiance_home}
-base_env=${BASE_ENV-"-e Q4G_I8_HOLD=3 -e Q4G_HC=2"}
+base_env=${BASE_ENV-"--env-file $here/serve/coder-default.env"}
 long=${LONG:-$here/build/sweep/long-context.txt}
 [ -f "$long" ] || { echo "no $long"; exit 1; }
 out=${SWEEP_OUT:-$here/build/accept/$(date +%Y%m%d-%H%M)}; mkdir -p "$out"
