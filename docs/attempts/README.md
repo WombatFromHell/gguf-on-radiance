@@ -64,11 +64,11 @@ kernel; a form that lost there was not served.
 
 | Idea | Switch (env) | Result | Why dropped | Code |
 |---|---|---|---|---|
-| B19.h1, gate_up activation scales held in registers | `Q4G_I8_HOLD=1` | Kernel bench slower or flat; not served | h3, which holds more, won | `84fe2cf` |
+| B19.h1, gate_up activation scales held in registers | `Q4G_I8_HOLD=1` | Kernel bench flat (2 of 9 rows slightly faster); not served | h3, which holds more, won | `84fe2cf` |
 | B19.h2, scales and the first unit's int8 activations held | `Q4G_I8_HOLD=2` | 90.34 (+3.8 %) | Below h3 (91.40, kept) | `84fe2cf` |
-| C1, int8 expert kernel in CU mode (two SIMDs a block) | `Q4G_I8_CU=1` | +2.6 % alone, nothing on top of B19.h3 | B19 removes the same LDS waits | `84fe2cf` |
+| C1, int8 expert kernel in CU mode (two SIMDs a block) | `Q4G_I8_CU=1` | +2.6 % alone, nothing on top of B19.h3 | C1 does not apply while B19 is on: those launches stay in the normal mode | `84fe2cf` |
 | SGB.1, set step schedules in the matrix-core prompt rows | `Q4G_WMMA_SGB=1` | -0.2 % served, prefill -0.2 to -0.8 % | No prefill gain, which was its point | `3278047` |
-| SGB.2, as SGB.1 with vector work between the WMMAs | `Q4G_WMMA_SGB=2` | Kernel bench slower or flat; not served | Slower | `3278047` |
+| SGB.2, as SGB.1 with vector work between the WMMAs | `Q4G_WMMA_SGB=2` | Kernel bench mixed (1 row faster, 2 slower, 1 flat); not served | No net gain | `3278047` |
 | B18, dense rows at N <= 1024 in four-wave blocks | `Q4G_GV_W4=1` | Kernel bench slower or flat; not served | Slower | `8e51292` |
 | B14.r2, dense iq4_nl rows two a wave | `Q4G_GV_ROWS=2` | +0.06 % in the all-off run on its own build | Inside the spread: the 13 Dec gain was the build's | `g9-stack` |
 | HC0, the plugin's hc rows with Radiance's kernels copied as they are | `Q4G_HC=1` | Flat; `tests/hc_bench.sh` matched libr4d byte for byte | A check, not a speed form: it proved the rows | `3c1eae9` |

@@ -58,9 +58,9 @@ bench's spread, and ms a step not slower than the reference beyond the reference
 | HC0, Radiance's hc kernels as copied | `Q4G_HC=1` | flat (a check, not a speed form) |
 | HC2 and HC2f8, kernel A and the up-mix as one grid | `Q4G_HC=3` (`Q4G_HC_FMAX=8`) | +0.4 % |
 | CU mode for the int8 expert kernel | `Q4G_I8_CU=1` | +2.6 % alone, nothing on top of B19.h3 |
-| SGB.1 and SGB.2, step schedules in the prompt rows | `Q4G_WMMA_SGB=1`, `2` | -0.2 % served, no prefill gain; SGB.2 slower in its bench |
+| SGB.1 and SGB.2, step schedules in the prompt rows | `Q4G_WMMA_SGB=1`, `2` | -0.2 % served, no prefill gain; SGB.2 mixed in its bench |
 | B18, small dense rows in four-wave blocks | `Q4G_GV_W4=1` | slower or flat in its bench |
-| B19.h1 and B19.h2 | `Q4G_I8_HOLD=1`, `2` | h1 slower or flat; h2 +3.8 %, below h3 |
+| B19.h1 and B19.h2 | `Q4G_I8_HOLD=1`, `2` | h1 flat in its bench; h2 +3.8 %, below h3 |
 | B14.r2, dense iq4_nl rows two a wave | `Q4G_GV_ROWS=2` | +0.06 %, inside the spread |
 | B7 lock, the n-gram table locked in memory | `Q4G_NGRAM=lock` | +0.3 %; dropped (above) |
 | prompt batches of 4096 | serve setting | out of memory at boot |
@@ -77,7 +77,7 @@ sweep and BetterBench, then write the numbers into the docs with `tools/fill_pla
 Before the merge into main:
 - `python3 tools/fill_placeholders.py build/g12-values.txt --check` ends with `no placeholders left`.
 - `benchmark/release/` holds the run, with `run.txt` naming the same commit as the README.
-- The merge goes through a pull request, on Patrick's yes.
+- The merge into main is on Patrick's yes.
 - The sitting tools in `tools/g9/` and `tools/g7/` stay in the release ([TESTS.md](TESTS.md)).
 
 ## 5. What comes next
