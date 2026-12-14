@@ -63,22 +63,28 @@ tools/bench_default.sh release        # BetterBench, no concurrency phase, into 
 
 ## Results
 
-BetterBench, no concurrency phase, the final config (`benchmark/release/`, TODO-BETTERBENCH-DATE, build
-`TODO-BETTERBENCH-BUILD`, temp 0.7, TODO-BETTERBENCH-PASSES):
+BetterBench, no concurrency phase, the final config (`benchmark/release/`, 15 Dec 2026, build `6f32943` with the
+default switches and rescoring, served through llama-swap, temp 0.7, 20 passes a category):
 
 | | value |
 |---|---|
-| weighted decode, tok/s | TODO-BETTERBENCH-DECODE |
-| time to first token, p50 | TODO-BETTERBENCH-TTFT ms |
+| weighted decode, tok/s | 91.3 |
+| time to first token, p50 | 125 ms |
 | update gap, p99 | TODO-BETTERBENCH-UPDATE-P99 ms |
-| prefill 2K / 8K / 16K / 32K / 64K, tok/s | TODO-BETTERBENCH-PP-2K / TODO-BETTERBENCH-PP-8K / TODO-BETTERBENCH-PP-16K / TODO-BETTERBENCH-PP-32K / TODO-BETTERBENCH-PP-64K |
+| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 3,137 / 3,182 / 3,181 / 3,167 / 3,216 |
 
-TODO-BETTERBENCH-TRUNC decode runs stopped at the token limit, most of them still in the thinking phase, so the
+118 of the 160 decode runs stopped at the token limit, most of them still in the thinking phase, so the
 decode figure mostly measures thinking. The prefill targets are nominal: BetterBench's prompts come out shorter (on
 13 Dec the medians were 1.6K, 6.0K, 11.9K, 23.6K and 47.1K tokens). These figures come from BetterBench's prompts and
-sampling and are not comparable with the greedy figures below. The 14 Dec release (no rescoring, a quick run of 5
-passes a category) measured 82.4 tok/s weighted decode, 137 ms TTFT p50 and 2,662 to 3,100 tok/s prefill; its run
-is in `benchmark/archive/2026-12-14-release-b19h3-hc1/`.
+sampling and are not comparable with the greedy figures below.
+
+The 14 Dec release (no rescoring) measured 82.4 tok/s weighted decode, 137 ms TTFT p50 and 2,662 to 3,100 tok/s
+prefill, in a quick run of 5 passes a category sent straight to the server (`benchmark/archive/2026-12-14-release-b19h3-hc1/`).
+Not all of the 10.8 % decode difference is rescoring: weighted tokens an update rose 5.2 %, in line with rescoring's
+measured gain of about 6 % (below), while the updates also came about 2.5 % faster and prefill rose, which rescoring
+does not touch. So part of the difference is run to run, and the per-category differences (chat +40 %, code +25 %)
+are not gains to quote. A greedy check on the same live server accepted 336 of 364 drafts with rescoring and 315 of
+384 without.
 
 Greedy decode at MTP depth 1 with forced chaining and the 14 Dec switches, before rescoring, 14 Dec 2026
 (`tools/g9/g9_sitting.sh yolo`, 3 rounds, vision tower in VRAM). These are from the run on build `6dd89f4`, whose
