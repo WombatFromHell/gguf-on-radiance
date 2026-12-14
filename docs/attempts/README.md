@@ -10,9 +10,10 @@ change has to match H0's depth-1 output byte for byte. The keep rule (Patrick, 1
 is kept when its kernel bench is faster beyond that bench's own spread and ms a step is not slower than H0 beyond
 H0's spread. With no kernel bench, ms a step must drop beyond the spread.
 
-Kept, so not listed here: B1 (three down rows a wave, `Q4G_I8_TRI`, 86.61, +0.7 %) and B2-W (gate_up row loads
-issued together, `Q4G_I8_WIDE`, 86.32, +0.3 %); together 86.97, the release default. B14.r2 (`Q4G_GV_ROWS=2`) is
-neither kept nor dropped yet: see `docs/RELEASE.md`.
+Kept, so not listed here: B1 (three down rows a wave, `Q4G_I8_TRI`, 86.61, +0.7 %), B2-W (gate_up row loads issued
+together, `Q4G_I8_WIDE`, 86.32, +0.3 %), B19.h3 (gate_up activations held in registers, `Q4G_I8_HOLD=3`, 91.40,
++5.0 %) and HC1 (the plugin's hc rows with the prologue loaded up front, `Q4G_HC=2`, 88.21, +1.5 %). B19.h3 and HC1
+were measured on top of B1 and B2-W; all four together are the 14 Dec release default (`docs/RELEASE.md`).
 
 Where things live: switch commits are on the `g9-stack` branch (hashes below), each behind a runtime switch that is
 off by default. Patches that never reached a branch are copied into `patches/` here. The cloud write-ups named in
@@ -34,7 +35,7 @@ bench numbers aren't recorded here, and both stay off in the release.
 | B6.early on q4_K, dense first loads issued together | `Q4G_GV_EARLY=1` | 85.78 (-0.3 %), 0.04-0.06 ms slower; q4_K 64 to 83 VGPRs | Slower; the iq4-only form lost too (second round, below) | `3443844` |
 | B6.next on q4_K, next weight group loaded before the current one decodes | `Q4G_GV_NEXT=1` | 83.17 (-3.3 %), about 0.6-0.7 ms slower; q4_K 64 to 83-99 VGPRs | Largest single loss: registers cut waves, and decode is already bandwidth-bound; the iq4-only form lost too (below) | `9b84f18` |
 | B7.ahead, n-gram rows fetched a step ahead | `Q4G_NGRAM=ahead` | 84.69 (-1.6 %), 0.29-0.34 ms slower on code, prose and tool, 0.05 ms on long | The look-ahead sits on the step's path | `6643587` |
-| B7.lock, n-gram table locked in page cache | `Q4G_NGRAM=lock` | Not measured: stopped with `mlock error: Cannot allocate memory` after 0.25 of 23.84 GiB | Needs a higher container memory-lock limit, a host setting; dropped by Patrick on 13 Dec | `af1e12b` |
+| B7.lock, n-gram table locked in page cache | `Q4G_NGRAM=lock` | 13 Dec: stopped with `mlock error: Cannot allocate memory` after 0.25 of 23.84 GiB. 14 Dec: +0.3 % | It pins about 24 GiB of host memory and needs a permanent memory-lock change on the host; dropped by Patrick on 14 Dec | `af1e12b` |
 | B8.moe, non-temporal expert weight reads | `Q4G_NT_MOE=1` | 85.66 (-0.4 %) | At depth 1 two token rows read the same weights; non-temporal reads throw that reuse out of L2 and the Infinity Cache | `0828531` |
 | B8.dense, non-temporal dense weight reads | `Q4G_NT_DENSE=1` | 85.75 (-0.3 %), 0.05-0.07 ms slower | As B8.moe | `0828531` |
 | B9, host pool and VRAM placement | serve options only (expert stats and profile, vision tower to RAM, smaller pool) | Not run | Dropped untested by Patrick; placement is Radiance's, so no plugin patch was written | shared folder `coder-builds/g5-placement/README.md` |
@@ -54,6 +55,26 @@ registers lost.
 | B14.r3, dense iq4_nl rows three a wave | `Q4G_GV_ROWS=3` | Kernel bench slower; not served | Slower (B14.r2, two a wave, is still open) | `g9-stack` |
 | B16, token rows quantised to int8 once a layer instead of once a launch | bench only (`Q4G_I8_SKIPQ` sized it) | 0.3 µs a step saved, inside the 0.6-1.9 µs run spread (`tools/g9/quant_cost.sh`) | Too small to measure, so no patch | `tools/g9/quant_cost.sh` |
 | B17, cheaper unpack instructions in the int8 kernels | not written | The trace showed the unpack isn't where the time goes | Nothing to gain | |
+
+## The 14 Dec round (G11; built on g9-stack 3278047 and 6dd89f4)
+
+Served on top of the release switches of the time (B1 and B2-W), three rounds a form, every output byte-identical to
+H0. Control: 87.03 tok/s geomean on 3278047 and 86.91 on 6dd89f4. The kernel benches ran first against the release
+kernel; a form that lost there was not served.
+
+| Idea | Switch (env) | Result | Why dropped | Code |
+|---|---|---|---|---|
+| B19.h1, gate_up activation scales held in registers | `Q4G_I8_HOLD=1` | Kernel bench slower or flat; not served | h3, which holds more, won | `84fe2cf` |
+| B19.h2, scales and the first unit's int8 activations held | `Q4G_I8_HOLD=2` | 90.34 (+3.8 %) | Below h3 (91.40, kept) | `84fe2cf` |
+| C1, int8 expert kernel in CU mode (two SIMDs a block) | `Q4G_I8_CU=1` | +2.6 % alone, nothing on top of B19.h3 | B19 removes the same LDS waits | `84fe2cf` |
+| SGB.1, set step schedules in the matrix-core prompt rows | `Q4G_WMMA_SGB=1` | -0.2 % served, prefill -0.2 to -0.8 % | No prefill gain, which was its point | `3278047` |
+| SGB.2, as SGB.1 with vector work between the WMMAs | `Q4G_WMMA_SGB=2` | Kernel bench slower or flat; not served | Slower | `3278047` |
+| B18, dense rows at N <= 1024 in four-wave blocks | `Q4G_GV_W4=1` | Kernel bench slower or flat; not served | Slower | `8e51292` |
+| B14.r2, dense iq4_nl rows two a wave | `Q4G_GV_ROWS=2` | +0.06 % in the all-off run on its own build | Inside the spread: the 13 Dec gain was the build's | `g9-stack` |
+| HC0, the plugin's hc rows with Radiance's kernels copied as they are | `Q4G_HC=1` | Flat; `tests/hc_bench.sh` matched libr4d byte for byte | A check, not a speed form: it proved the rows | `3c1eae9` |
+| HC2, hc kernel A and the up-mix as one grid at 1-7 rows | `Q4G_HC=3` | +0.4 % (on B1 and B2-W) | Faster at 1-4 rows, slower at 7; HC1 is simpler and nearly as fast | `3c1eae9` |
+| HC2f8, the one grid up to 8 rows | `Q4G_HC=3 Q4G_HC_FMAX=8` | +0.4 %, slower at 8 rows | As HC2 | `3c1eae9` |
+| Prompt batches of 4096 tokens | serve setting | Out of memory at boot | 3072 untried; a serve setting | settings only |
 
 ## Earlier write-offs
 

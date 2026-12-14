@@ -4,15 +4,16 @@ BetterBench (<https://github.com/GGZ14/BetterBench>) runs against the default se
 
 | folder | run |
 |---|---|
-| `final/` | the release run, 13 Dec 2026 on `38d2f73`: 79.6 tok/s weighted decode, 125 ms TTFT p50, prefill 2,883 to 3,126 tok/s; 120 of 160 runs hit the token limit |
-| `archive/` | earlier runs (12 Dec 2026, MTP depth 1, before forced chaining and B1) |
+| `release/` | this release, {{G12_BB_DATE}} on `{{G12_COMMIT}}` (B1, B2-W, B19.h3, HC1): {{G12_BB_DECODE}} tok/s weighted decode, {{G12_BB_TTFT}} ms TTFT p50, prefill {{G12_BB_PP_2K}} to {{G12_BB_PP_64K}} tok/s; {{G12_BB_TRUNC}} of 160 runs hit the token limit |
+| `archive/2026-12-13-release-b1-b2w/` | the previous release, 13 Dec 2026 on `38d2f73` (B1, B2-W): 79.6 tok/s weighted decode, 125 ms TTFT p50, prefill 2,883 to 3,126 tok/s; 120 of 160 runs hit the token limit |
+| `archive/` (the rest) | earlier runs (12 Dec 2026, MTP depth 1, before forced chaining and B1) |
 
 ## Running it
 
 On the host with the card, with the pack built and nothing else using the card:
 
 ```
-tools/bench_default.sh final
+tools/bench_default.sh release
 ```
 
 It starts the default config (`tools/serve_default.sh --bg`), sends three short untimed requests so the card
@@ -20,7 +21,7 @@ settles, then runs
 
 ```
 betterbench run --endpoint http://127.0.0.1:5810/v1 --model qwen3.8-flash-next-coder --no-concurrency \
-  --name flashnext-coder-final --out benchmark/final/results.json --note ...
+  --name flashnext-coder-release --out benchmark/release/results.json --note ...
 ```
 
 and stops the server. A full run is 20 measured passes for each category (about an hour); `QUICK=1` takes

@@ -44,6 +44,8 @@ passed to the container with `podman --env-file`.
 | `RADIANCE_AQL_HOST_CHAIN=1` | chained launches. With a 256 MiB BAR the engine keeps kernel arguments in host memory and leaves chaining off unless this forces it on |
 | `Q4G_I8_TRI=1` | the int8 down kernels take three rows a wave (B1) |
 | `Q4G_I8_WIDE=1` | the int8 gate_up kernels issue their row loads together (B2-W) |
+| `Q4G_I8_HOLD=3` | the int8 gate_up kernels hold the activation scales and all three units' int8 activations in registers, instead of reading them from LDS for every weight row (B19.h3). Stacks on `Q4G_I8_WIDE`; ignored with the dropped `Q4G_I8_EARLY`, `Q4G_I8_PIPE` and `Q4G_NT_MOE` |
+| `Q4G_HC=2` | the plugin declares its own `hc_read` and `hc_write_read` rows for bf16 mixes at up to 8 rows, and their kernel A loads a thread's h and gain values (and y, for the write) before the norm (HC1). Larger batches and prefill stay on Radiance's rows. The serve log says `Q4G_HC=2 (HC1 preload)` once at load |
 
 ### Memory
 
@@ -63,6 +65,7 @@ This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchm
 | `Q4G_NO_WMMA=1` | the matrix-core prompt rows off |
 | `Q4G_NO_CHAIN=1` | the plugin answers "no chaining" for every row |
 | `Q4G_FORCE_DECODE=1` | test only: the decode kernels on prompts too (KLD) |
+| `Q4G_HC=1` | test only: the plugin's hc rows with Radiance's kernels copied as they are (HC0); proves the rows, no gain |
 
 The switches of ideas that were tried and dropped stay in the code, off by default, and are listed in
 [attempts/README.md](attempts/README.md).
