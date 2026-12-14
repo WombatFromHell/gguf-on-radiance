@@ -4,7 +4,7 @@ BetterBench (<https://github.com/GGZ14/BetterBench>) runs against the default se
 
 | folder | run |
 |---|---|
-| `release/` | this release, {{G12_BB_DATE}} on `{{G12_COMMIT}}` (B1, B2-W, B19.h3, HC1): {{G12_BB_DECODE}} tok/s weighted decode, {{G12_BB_TTFT}} ms TTFT p50, prefill {{G12_BB_PP_2K}} to {{G12_BB_PP_64K}} tok/s; {{G12_BB_TRUNC}} of 160 runs hit the token limit |
+| `release/` | this release, a quick run (5 passes a category), 14 Dec 2026 on `fb9269e` (B1, B2-W, B19.h3, HC1): 82.4 tok/s weighted decode, 137 ms TTFT p50, prefill 2,662 to 3,100 tok/s; 29 of 40 runs hit the token limit |
 | `archive/2026-12-13-release-b1-b2w/` | the previous release, 13 Dec 2026 on `38d2f73` (B1, B2-W): 79.6 tok/s weighted decode, 125 ms TTFT p50, prefill 2,883 to 3,126 tok/s; 120 of 160 runs hit the token limit |
 | `archive/` (the rest) | earlier runs (12 Dec 2026, MTP depth 1, before forced chaining and B1) |
 

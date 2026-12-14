@@ -4,10 +4,6 @@ This release replaces the 13 Dec one (main at `c64e10d`, B1 and B2-W). It adds t
 both byte-identical to the depth-1 reference, and ships the hc mixing kernels as a plugin copy. The drafter work
 starts from here.
 
-The numbers this release's own runs produce are placeholders in double braces (G12_CODE_TOKS and so on) until
-llama has run them;
-[FILL-G12.md](FILL-G12.md) lists each one, the command that makes it and where the result is.
-
 ## 1. What changed
 
 - **B19.h3 in the default** (`Q4G_I8_HOLD=3`). The int8 gate_up kernels load the activation scales and all three
@@ -45,8 +41,9 @@ Served results, MTP depth 1, forced chaining, three rounds, every output byte-id
 On 6dd89f4, code, prose and tool calls went from about 89, 82 and 87 tok/s to about 95, 88 and 93. Prefill with
 both on was level with both off, within the spread, from 2K to 64K tokens (about 3,080-3,250 tok/s).
 
-This release's own greedy run, on `{{G12_COMMIT}}`: code {{G12_CODE_TOKS}}, prose {{G12_PROSE_TOKS}}, tool calls
-{{G12_TOOL_TOKS}}, long {{G12_LONG_TOKS}} tok/s, geomean {{G12_GEOMEAN}}; {{G12_CODE_MS}} ms a step on code.
+On the release build (`fb9269e`), one untimed round of the sitting's prompts was byte-identical to the
+reference. The three timed rounds were not repeated there, so the greedy figures above are the `6dd89f4` ones; the
+kernels are the same in both.
 
 The keep rule is unchanged: output byte-identical to the reference, the switch's kernel bench faster beyond that
 bench's spread, and ms a step not slower than the reference beyond the reference's spread.
@@ -67,17 +64,13 @@ bench's spread, and ms a step not slower than the reference beyond the reference
 
 [attempts/README.md](attempts/README.md) has every attempt, with the reasons.
 
-## 4. Finishing on the test host
+## 4. The release build's own runs
 
-Llama's steps, in order, are in [FILL-G12.md](FILL-G12.md): build this commit, check the config, run the greedy
-sweep and BetterBench, then write the numbers into the docs with `tools/fill_placeholders.py`. The serve config
-(`serve/coder-default.yaml` and `serve/coder-default.env`) comes from llama's commit `fd5924d`, which turns on
-`Q4G_I8_HOLD=3` and `Q4G_HC=2`; this branch changes only documents.
-
-Before the merge into main:
-- `python3 tools/fill_placeholders.py build/g12-values.txt --check` ends with `no placeholders left`.
-- `benchmark/release/` holds the run, with `run.txt` naming the same commit as the README.
-- The merge into main is on Patrick's yes.
+- Build `fb9269e` with `tools/build.sh`; `tools/serve_default.sh --check` passed.
+- The greedy sweep was stopped after its untimed first round, on Patrick's instruction. That round's four greedy
+  outputs and three `mtp_bench` outputs were byte-identical to the reference's.
+- BetterBench ran once, `--quick --no-concurrency` (5 passes a category), saved in `benchmark/release/`. It is a
+  thinner run than the 13 Dec one (20 passes).
 - The sitting tools in `tools/g9/` and `tools/g7/` stay in the release ([TESTS.md](TESTS.md)).
 
 ## 5. What comes next

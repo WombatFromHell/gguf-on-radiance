@@ -57,38 +57,43 @@ tools/bench_default.sh release        # BetterBench, no concurrency phase, into 
 | the benchmark run and its folder | [benchmark/README.md](benchmark/README.md) |
 | the checks and test tools | [docs/TESTS.md](docs/TESTS.md) |
 | what this release changed, and how its numbers are made | [docs/RELEASE.md](docs/RELEASE.md) |
-| the runs that fill this release's numbers | [docs/FILL-G12.md](docs/FILL-G12.md) |
+| the steps used to fill this release's numbers | [docs/FILL-G12.md](docs/FILL-G12.md) |
 
 ## Results
 
-BetterBench, no concurrency phase, the default setup (`benchmark/release/`, {{G12_BB_DATE}}, build `{{G12_COMMIT}}`, temp 0.7, 20 passes a category):
+BetterBench, no concurrency phase, the default setup (`benchmark/release/`, 14 Dec 2026, build `fb9269e`, temp 0.7, a quick run: 5 passes a category):
 
 | | value |
 |---|---|
-| weighted decode, tok/s | {{G12_BB_DECODE}} |
-| time to first token, p50 | {{G12_BB_TTFT}} ms |
-| update gap, p99 | {{G12_BB_UPDATE_P99}} ms |
-| prefill 2K / 8K / 16K / 32K / 64K, tok/s | {{G12_BB_PP_2K}} / {{G12_BB_PP_8K}} / {{G12_BB_PP_16K}} / {{G12_BB_PP_32K}} / {{G12_BB_PP_64K}} |
+| weighted decode, tok/s | 82.4 |
+| time to first token, p50 | 137 ms |
+| update gap, p99 | 30.2 ms |
+| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 2,662 / 2,929 / 2,994 / 3,078 / 3,100 |
 
-{{G12_BB_TRUNC}} of the 160 decode runs stopped at the token limit, most of them still in the thinking phase, so the
+29 of the 40 decode runs stopped at the token limit, most of them still in the thinking phase, so the
 decode figure mostly measures thinking. The prefill targets are nominal: BetterBench's prompts come out shorter (on
 13 Dec the medians were 1.6K, 6.0K, 11.9K, 23.6K and 47.1K tokens). These figures come from BetterBench's prompts and
-sampling and are not comparable with the greedy figures below.
+sampling and are not comparable with the greedy figures below. A quick run has too few passes to compare closely: the
+13 Dec run used 20 passes a category. Prefill here reads 1 to 8 % under that run (the most at 2K).
+A paired run with and without B19.h3 and HC1 was level, within 0.6 %, so it is not put down to them; the cause was
+not checked.
 
-Greedy decode at MTP depth 1 with forced chaining and the default switches, {{G12_DATE}} (`tools/g9/g9_sitting.sh
-yolo`, 3 rounds, vision tower in VRAM):
+Greedy decode at MTP depth 1 with forced chaining and the default switches, 14 Dec 2026 (`tools/g9/g9_sitting.sh
+yolo`, 3 rounds, vision tower in VRAM). These are from the run on build `6dd89f4`, whose kernels and switches are the
+release's; the three rounds were not repeated on the release commit.
 
 | prompt | tok/s | ms a step |
 |---|---|---|
-| code | {{G12_CODE_TOKS}} | {{G12_CODE_MS}} |
-| prose | {{G12_PROSE_TOKS}} | {{G12_PROSE_MS}} |
-| tool calls | {{G12_TOOL_TOKS}} | {{G12_TOOL_MS}} |
-| a 44K-token prompt | {{G12_LONG_TOKS}} | {{G12_LONG_MS}} |
-| geomean | {{G12_GEOMEAN}} | |
+| code | 96.9 | 18.7 |
+| prose | 87.8 | 18.7 |
+| tool calls | 94.1 | 18.9 |
+| a 44K-token prompt | 83.0 | 19.8 |
+| geomean | 92.85 | |
 
-The output is byte-identical to the depth-1 reference with every switch off (geomean 86.03 on 13 Dec). On 14 Dec
-B19.h3 with HC1 measured 92.85 tok/s against 86.91 with B1 and B2-W alone (+6.8 %), and left prefill level
-(about 3,080-3,250 tok/s from 2K to 64K).
+The output was byte-identical to the depth-1 reference with every switch off (geomean 86.03 on 13 Dec). The same
+run is +6.8 % on B1 and B2-W alone (86.91 tok/s). Prefill with B19.h3 and HC1 on was level with both off (about
+3,080-3,250 tok/s from 2K to 64K). On the release build, one untimed round of the same prompts was also
+byte-identical to the reference.
 
 The previous release (13 Dec, B1 and B2-W) measured 79.6 tok/s weighted decode in BetterBench and 86.97 tok/s
 greedy; its run is in `benchmark/archive/2026-12-13-release-b1-b2w/`.

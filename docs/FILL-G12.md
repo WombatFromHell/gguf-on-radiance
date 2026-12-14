@@ -1,5 +1,9 @@
 # Filling in the 14 Dec release numbers (G12)
 
+**Done on 14 Dec, with two changes:** the greedy sweep was stopped after its untimed first round, so the greedy
+figures are the `6dd89f4` run's, and BetterBench ran with `QUICK=1`. [RELEASE.md](RELEASE.md) section 4 has the
+details. The steps below are kept as written.
+
 The release documents hold placeholders, written as the name in double braces, for every number that the
 release's own runs produce. Llama runs the steps below on the release commit, writes one `NAME=value` line for
 each placeholder into `build/g12-values.txt`, and fills them all with one command (step 5).

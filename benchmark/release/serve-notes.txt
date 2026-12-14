@@ -1,0 +1,26 @@
+I chained launches: on -- the model's plugin measured a gain with them; their packets take no acquire from the packet processor
+I placement: token embedding (322.07 MiB a rank) ram (default): pinned in host memory and read over the link in place, so its VRAM goes to the KV cache and the experts
+I placement: n-gram table (26.82 GiB) disk: as asked
+I placement: encoder towers (856.68 MiB a rank) ram: pinned in host memory, read over the link once an image, their VRAM the KV cache's
+I kv: the pool backs 100% of the worst case (1 sequences all at 262144 tokens), 1.0 full-length sessions; a larger --host-pool-mib gives the cache more
+  elastic             25.83 GiB   the experts keep what the host pool cannot hold; the cache takes the rest
+host_pool        5.15 GiB budget,        0 B used,   5.15 GiB free
+I placement: 'token_embd.weight' (322.07 MiB) in the pinned host pool, read in place (--embedding-placement ram, the default)
+I placement: the encoder towers, 36 units (856.68 MiB), in the pinned host pool, read in place (--vision-tower-placement ram)
+I media: images and video through 'vision'; an image resizes to at most 4194304 pixels (16384 patches a pass), a video to 25165824 pixels over all its frames
+I   --host-pool-mib                    4096                                        [models.qwen3.8-flash-next-coder.host-pool-mib]
+I   --embedding-placement              ram                                         [auto]
+I   --vision-tower-placement           ram                                         [models.qwen3.8-flash-next-coder.vision-tower-placement]
+I   --ngram-placement                  disk                                        [models.qwen3.8-flash-next-coder.ngram-placement]
+I   --placement                        expert_tiered                               [models.qwen3.8-flash-next-coder.placement]
+I                                        the model carries a vision tower: 16384 patches is a 2048 x 2048 image, the largest one encoder pass takes
+I   RADIANCE_AQL_HOST_CHAIN
+I   chained launches                   on
+I                                          elastic             25.83 GiB   the experts keep what the host pool cannot hold; the cache takes the rest
+I   weights by tier                    VRAM 25.42 GiB, host pool 4.41 GiB, container on disk 0 B, mapped 26.82 GiB (rank 0)
+I                                        the host pool holds the 1.15 GiB the placement flags put there (the token embedding, the encoder towers, the drafter's experts) beside the weights placed in it
+I FINDINGS -- 1 warning, 2 notes
+I   WARN small-bar: card 0000:00:07.0 (rank 0): the host and the other cards see 256.00 MiB of its 31.86 GiB of VRAM
+I   note experts-from-host: 3.26 GiB of weights a rank live in the pinned host pool and cross PCIe when they are used
+I        fix: more VRAM for the experts: a shorter --max-model-len or fewer --max-num-seqs, --embedding-placement ram, --kv-cache-dtype i8, or more cards (--tp)
+I        why: a locked copy of the table in RAM is one of the faster tiers, and the memlock limit is one of the things that keeps --ngram-placement auto off it
