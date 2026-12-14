@@ -12,6 +12,9 @@
     static_assert(!kSilu || TY == GG_Q2_0 || TY == GG_IQ4_NL, "B3: the down types");
     static_assert(((OPT >> kI8HoldShift) & 3) == 0 || kKeep != 0, "B19: gate_up types, without EARLY or PIPE");
     constexpr int NRW = Q::NR > 4 ? Q::NR : 4;
+    /* kI8Quad (Q4G_I8_QUAD): token rows a pass, 4 in place of 2, so a depth-2 or depth-3 verify step reads each
+     * weight row once. Each row keeps its own staging, dot, multiply-add order and wave sum: the same bits. */
+    constexpr int RM = (OPT & kI8Quad) ? 4 : 2;
     if (CH::on) r4d_chain_wait();
     extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
     __shared__ int s_nlive;
@@ -20,8 +23,8 @@
     const uint32_t* grid = (const uint32_t*)gg_smem;
     int* live = (int*)(gg_smem + A.live_off);
     uint8_t* xq = gg_smem + A.x_off;
-    float* sx = (float*)(gg_smem + A.x_off + 2 * A.K);
-    int* sq = (int*)(gg_smem + A.x_off + 2 * A.K + 8 * (A.K / 32));
+    float* sx = (float*)(gg_smem + A.x_off + RM * A.K);
+    int* sq = (int*)(gg_smem + A.x_off + RM * A.K + 4 * RM * (A.K / 32));
     const int ng = A.K / 32, UK = A.K / 32, nrg = (A.N + 7) / 8;
     uint32_t held[3][NRW];                            /* kHold: the wave's next row, loaded ahead */
     bool have = false;                                /* wave-uniform: `held` holds the row the loop reaches next */
@@ -81,8 +84,8 @@
         gg_range(A.off, e, A.n_expert, A.M, &rs, &re);
         const uint8_t* wb = A.wtab ? A.wtab[e] : A.w + (long long)e * A.w_es;
         const int rg0 = ri * A.rgpi, rg1 = min(rg0 + A.rgpi, nrg);
-        for (int p0 = rs; p0 < re; p0 += 2) {
-            const int mc = min(2, re - p0);
+        for (int p0 = rs; p0 < re; p0 += RM) {
+            const int mc = min(RM, re - p0);
             lds_barrier();
             for (int idx = tid; idx < mc * ng; idx += kGgThreads) {
                 const int m = idx / ng, g = idx - m * ng;
@@ -161,17 +164,19 @@
 #pragma unroll
                         for (int j = 0; j < 3; ++j)
                             Q::template load<kNt>(wb + (long long)(ok[j] ? nr[j] : nr[0]) * A.w_ld + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, r3[j]);
-                        float acc[3][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+                        float acc[3][RM] = {};
                         if (V < UK) {
-                            const uint32_t* xp[2] = { (const uint32_t*)(xq + 32 * V), (const uint32_t*)(xq + A.K + 32 * V) };
-                            const int isum[2] = { sq[V], sq[ng + V] };
+                            const uint32_t* xp[RM];
+                            int isum[RM];
+#pragma unroll
+                            for (int m = 0; m < RM; ++m) { xp[m] = (const uint32_t*)(xq + m * A.K + 32 * V); isum[m] = sq[m * ng + V]; }
 #pragma unroll
                             for (int j = 0; j < 3; ++j) {
                                 if (!ok[j]) continue;
-                                float part[2] = { 0.0f, 0.0f };
-                                I8U<TY>::dot(r3[j], V % Q::UPB, grid, xp, isum, mc, part);
+                                float part[RM] = {};
+                                I8U<TY>::template dot<RM>(r3[j], V % Q::UPB, grid, xp, isum, mc, part);
 #pragma unroll
-                                for (int m = 0; m < 2; ++m)
+                                for (int m = 0; m < RM; ++m)
                                     if (m < mc) acc[j][m] += sx[m * ng + V] * part[m];
                             }
                         }
@@ -179,7 +184,7 @@
                         for (int j = 0; j < 3; ++j) {
                             if (!ok[j]) continue;
 #pragma unroll
-                            for (int m = 0; m < 2; ++m) {
+                            for (int m = 0; m < RM; ++m) {
                                 if (m >= mc) continue;
                                 const float v = r4d_wave_sum(acc[j][m]);
                                 if (lane == 0)
@@ -192,20 +197,20 @@
             }
             /* B19 (kKeep): the scales and activations this lane's units read, loaded once for the pass. */
             constexpr int KF = kKeep >= 3 ? 3 : kKeep >= 2 ? 1 : 0;   /* units whose activations are held */
-            float hsx[3][2];
-            uint32_t hx[KF > 0 ? KF : 1][2][8];
+            float hsx[3][RM];
+            uint32_t hx[KF > 0 ? KF : 1][RM][8];
             if constexpr (kKeep > 0) {
 #pragma unroll
                 for (int F = 0; F < 3; ++F) {
                     const int V = lane + 32 * F;
 #pragma unroll
-                    for (int m = 0; m < 2; ++m) hsx[F][m] = V < UK && m < mc ? sx[m * ng + V] : 0.0f;
+                    for (int m = 0; m < RM; ++m) hsx[F][m] = V < UK && m < mc ? sx[m * ng + V] : 0.0f;
                 }
 #pragma unroll
                 for (int F = 0; F < KF; ++F) {
                     const int V = lane + 32 * F;
 #pragma unroll
-                    for (int m = 0; m < 2; ++m) {
+                    for (int m = 0; m < RM; ++m) {
                         const uint32_t* xs = (const uint32_t*)(xq + m * A.K + 32 * V);
 #pragma unroll
                         for (int i = 0; i < 8; ++i) hx[F][m][i] = V < UK && m < mc ? xs[i] : 0u;
@@ -236,24 +241,29 @@
                         if (kWide || V < UK) Q::template load<kNt>(wn + (long long)(Vc / Q::UPB) * Q::BB, Vc % Q::UPB, nxt[F]);
                     }
                 }
-                float acc[2] = { 0.0f, 0.0f };
+                float acc[RM] = {};
 #pragma unroll
                 for (int F = 0; F < 3; ++F) {
                     const int V = lane + 32 * F;
                     if (V >= UK) continue;
-                    const uint32_t* xp[2] = { (const uint32_t*)(xq + 32 * V), (const uint32_t*)(xq + A.K + 32 * V) };
-                    if constexpr (KF > 0) {
-                        if (F < KF) { xp[0] = hx[F < KF ? F : 0][0]; xp[1] = hx[F < KF ? F : 0][1]; }
-                    }
-                    float part[2] = { 0.0f, 0.0f };
-                    const int isum[2] = { sq[V], sq[ng + V] };
-                    I8U<TY>::dot(raw[F], V % Q::UPB, grid, xp, isum, mc, part);
+                    const uint32_t* xp[RM];
+                    int isum[RM];
 #pragma unroll
-                    for (int m = 0; m < 2; ++m)
+                    for (int m = 0; m < RM; ++m) { xp[m] = (const uint32_t*)(xq + m * A.K + 32 * V); isum[m] = sq[m * ng + V]; }
+                    if constexpr (KF > 0) {
+                        if (F < KF) {
+#pragma unroll
+                            for (int m = 0; m < RM; ++m) xp[m] = hx[F < KF ? F : 0][m];
+                        }
+                    }
+                    float part[RM] = {};
+                    I8U<TY>::template dot<RM>(raw[F], V % Q::UPB, grid, xp, isum, mc, part);
+#pragma unroll
+                    for (int m = 0; m < RM; ++m)
                         if (m < mc) acc[m] += (kKeep > 0 ? hsx[F][m] : sx[m * ng + V]) * part[m];
                 }
 #pragma unroll
-                for (int m = 0; m < 2; ++m) {
+                for (int m = 0; m < RM; ++m) {
                     if (m >= mc) continue;
                     const float v = r4d_wave_sum(acc[m]);
                     if (lane == 0) gg_put((uint16_t*)A.y + (long long)(p0 + m) * A.y_ld + n, ((livem >> m) & 1u) ? v : 0.0f);

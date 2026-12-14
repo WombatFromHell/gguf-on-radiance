@@ -9,6 +9,9 @@
 #   H     + draft-hybrid on                       (prompt lookup of 8+ tokens replaces the head's draft)
 #   W2    (out: changes the output, G8) num-speculative-tokens 2 + draft-window adaptive (each request picks depth 1 or 2 by its own acceptance)
 #   W2S4  W2 and S4 together
+#   K6/K4 R with Q4G_DRAFT_TOPK=6 / 4 (the draft pass routes to 6 or 4 experts; only acceptance may move)
+#   D2/D3 depth 2 / 3 (needs the i8m4 build as Q4G_HOME, and R on that same build); D2Q/D3Q the same with
+#         Q4G_I8_QUAD=1 (the int8 expert kernel takes 4 rows a pass). Text against R decides whether depth 2-3 is usable.
 #   RR    R with Q4G_DRAFT_RERANK=1 (the draft head's top 8 rescored against the q6_K head; needs a build of branch
 #         claude/project-thread-s5pac5 (or a dev tree with 0003-draft-rerank-ggml-on-g9-stack.patch), so set Q4G_HOME to it, and run R on the same build for the comparison)
 # Env: Q4G_HOME (default build/serve-i8-5/radiance_home; use the dev build for the H0 comparison), LONG (default
@@ -27,7 +30,7 @@ long=${LONG:-$here/build/sweep/long-context.txt}
 out=${SWEEP_OUT:-$here/build/accept/$(date +%Y%m%d-%H%M)}; mkdir -p "$out"
 keys() {
   case $1 in
-    R|RR) ;;
+    R|RR|K6|K4|D2|D3|D2Q|D3Q) ;;
     S1) printf '    draft-suffix: on\n    draft-suffix-max: 1\n' ;;
     S4) printf '    draft-suffix: on\n    draft-suffix-max: 4\n' ;;
     S7) printf '    draft-suffix: on\n' ;;
@@ -36,8 +39,9 @@ keys() {
     W2S4) printf '    draft-window: adaptive\n    draft-suffix: on\n    draft-suffix-max: 4\n' ;;
     *) return 1 ;;
   esac; }
-env_of() { case $1 in RR) echo "-e Q4G_DRAFT_RERANK=1" ;; esac; }
-depth() { case $1 in W2*) echo 2 ;; *) echo 1 ;; esac; }
+env_of() { case $1 in RR) echo "-e Q4G_DRAFT_RERANK=1" ;; K6) echo "-e Q4G_DRAFT_TOPK=6" ;; K4) echo "-e Q4G_DRAFT_TOPK=4" ;;
+                       D2Q|D3Q) echo "-e Q4G_I8_QUAD=1" ;; esac; }
+depth() { case $1 in W2*|D2*) echo 2 ;; D3*) echo 3 ;; *) echo 1 ;; esac; }
 for l in $labels; do
   keys "$l" > "$out/keys-$l" || { echo "unknown config $l"; exit 1; }
   sed "s/num-speculative-tokens: 1/num-speculative-tokens: $(depth "$l")/" serve/coder-mtp.yaml \
@@ -49,7 +53,7 @@ for r in $(seq 1 "$rounds"); do
     echo "$(date +%T) round $r config $l build $home env $base_env $(env_of "$l")" | tee -a "$out/sweep.log"
     Q4G_HOME=$home Q4G_ENV="-e Q4G_I8=1 -e RADIANCE_AQL_HOST_CHAIN=1 $base_env $(env_of "$l")" SERVE_LOG=$out/$l-r$r.serve.log \
       tests/start_server.sh "$out/cfg-$l.yaml" >> "$out/sweep.log" 2>&1 || { echo "$l r$r: server failed" | tee -a "$out/sweep.log"; continue; }
-    grep -iE "draft (suffix|window|depth)|hybrid|Q4G_DRAFT_RERANK|chained launches|gpu errors" "$out/$l-r$r.serve.log" | head -8 >> "$out/sweep.log"
+    grep -iE "draft (suffix|window|depth)|hybrid|Q4G_DRAFT_RERANK|Q4G_DRAFT_TOPK|chained launches|gpu errors" "$out/$l-r$r.serve.log" | head -8 >> "$out/sweep.log"
     timeout -k 30 1500 python3 -I "$kit/accept_bench.py" "$l" "$r" "$out/$l-r$r.json" "$long" 2>&1 | tee -a "$out/sweep.log"
   done
 done

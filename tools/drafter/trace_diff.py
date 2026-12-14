@@ -1,10 +1,10 @@
 """Where the drafter's time goes: each kernel's own time a decode step at depth 0, 1 and 2, from rocprofv3
 --kernel-trace CSVs of the same build (D0 in DRAFT-COST-PLAN.md).
-   python3 -I trace_diff.py d0=TRACE0.csv d1=TRACE1.csv [d2=TRACE2.csv] [STEPS=60]
+   python3 -I trace_diff.py d0=TRACE0.csv d1=TRACE1.csv [d2=TRACE2.csv] [d3=TRACE3.csv] [STEPS=60]
 Steps are cut and own time counted exactly as tools/g9/trace_excl.py does (own time: from the later of a kernel's
 start and the end of the last kernel before it, to its own end), so the columns add up to each step's busy time.
 Prints, per label: span and idle a step; then by family and by kernel, own us a step at each depth and the
-differences d1-d0 (what one draft costs) and d2-d1 (what a third verify row and a second draft cost), largest first.
+differences d1-d0 (what one draft costs) and d2-d1 (what a third verify row and a second draft cost) and d3-d2 (a fourth row and third draft), largest first.
 A kernel absent at depth 0 is marked "draft only" (the MTP block's own kernels and the draft head show this way).
 Reads the CSVs only; no GPU."""
 import csv, sys, re, statistics as st, collections
@@ -70,15 +70,16 @@ def table(key):
         for k, us in runs[lab][3].items(): tot[lab][key(k)] += us
     names = set().union(*[set(t) for t in tot.values()])
     def d(n, a, b): return tot[b].get(n, 0.0) - tot[a].get(n, 0.0) if a in tot and b in tot else 0.0
-    order = sorted(names, key=lambda n: -max(d(n, "d0", "d1"), d(n, "d1", "d2")))
-    hdr = "".join(f"{l:>9}" for l in labs) + ("   d1-d0" if "d1" in tot else "") + ("   d2-d1" if "d2" in tot else "")
+    order = sorted(names, key=lambda n: -max(d(n, "d0", "d1"), d(n, "d1", "d2"), d(n, "d2", "d3")))
+    hdr = "".join(f"{l:>9}" for l in labs) + ("   d1-d0" if "d1" in tot else "") + ("   d2-d1" if "d2" in tot else "") + ("   d3-d2" if "d3" in tot else "")
     print(hdr + "  name")
     for n in order:
         line = "".join(f"{tot[l].get(n, 0.0):9.1f}" for l in labs)
         if "d1" in tot and "d0" in tot: line += f"{d(n, 'd0', 'd1'):+9.1f}"
         if "d2" in tot and "d1" in tot: line += f"{d(n, 'd1', 'd2'):+9.1f}"
+        if "d3" in tot and "d2" in tot: line += f"{d(n, 'd2', 'd3'):+9.1f}"
         tag = "  draft only" if "d0" in tot and n not in tot["d0"] else ""
-        if abs(d(n, "d0", "d1")) >= 2 or abs(d(n, "d1", "d2")) >= 2 or tag:
+        if abs(d(n, "d0", "d1")) >= 2 or abs(d(n, "d1", "d2")) >= 2 or abs(d(n, "d2", "d3")) >= 2 or tag:
             print(f"{line}  {n}{tag}")
 
 
