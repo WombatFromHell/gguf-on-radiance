@@ -70,7 +70,7 @@ default switches and rescoring, served through llama-swap, temp 0.7, 20 passes a
 |---|---|
 | weighted decode, tok/s | 91.3 |
 | time to first token, p50 | 125 ms |
-| update gap, p99 | TODO-BETTERBENCH-UPDATE-P99 ms |
+| update gap, p99 | 28.0 ms |
 | prefill 2K / 8K / 16K / 32K / 64K, tok/s | 3,137 / 3,182 / 3,181 / 3,167 / 3,216 |
 
 118 of the 160 decode runs stopped at the token limit, most of them still in the thinking phase, so the

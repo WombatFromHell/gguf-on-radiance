@@ -38,7 +38,7 @@ figures come from the sweep's own prompts and are not comparable with the 92.85 
 The BetterBench run of the final config (no concurrency phase, 20 passes a category, 15 Dec 2026, build `6f32943`
 with switches `Q4G_I8`, `RADIANCE_AQL_HOST_CHAIN`, `Q4G_I8_TRI`, `Q4G_I8_WIDE`, `Q4G_I8_HOLD=3`, `Q4G_HC=2` and
 `Q4G_DRAFT_RERANK`, served through llama-swap, `benchmark/release/`): 91.3 tok/s weighted decode, 125 ms TTFT p50,
-TODO-BETTERBENCH-UPDATE-P99 ms update p99, prefill 3,137 / 3,182 / 3,181 / 3,167 / 3,216 tok/s at 2K-64K; 118 of 160 decode runs
+28.0 ms update p99, prefill 3,137 / 3,182 / 3,181 / 3,167 / 3,216 tok/s at 2K-64K; 118 of 160 decode runs
 stopped at the token limit. Against the 14 Dec quick run (82.4 tok/s, 5 passes, straight to the server) that is
 +10.8 %, but only part of it is rescoring: weighted tokens an update rose 5.2 %, matching rescoring's measured gain,
 while the updates also came about 2.5 % faster and prefill rose (2,662-3,100 to 3,137-3,216 tok/s), which rescoring
