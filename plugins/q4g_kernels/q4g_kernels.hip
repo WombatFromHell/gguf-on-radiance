@@ -5,7 +5,10 @@
  * its weight-streaming (gemv) and tiled kernels, embedding gather and launch code. Changed: the
  * block types and their decoders. Left out: the grouped decode kernel, the WMMA and multi-row forms,
  * and logits_gemm_ggml (the head of this model is a type the stock library serves).
- * q4g_ssm_regroup at the end is new. */
+ * New in this project, not from Radiance: the int8 expert decode kernels (gg_i8_kernel, gg_i8_cu_kernel, with
+ * q4g_i8_body.inc), the switch forms gg_gemv_x_kernel and gg_gemv_w4_kernel, q4g_rerank_kernel (logit_rerank over
+ * a q6_K / q8_0 head, q4g_rerank.h) and q4g_ssm_regroup at the end. q4g_gemv_body.inc is gg_gemv_kernel's body,
+ * moved out of this file. */
 #include "r4d.h"
 #include "r4d_args.h"
 #include "r4d_chain.h"

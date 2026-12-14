@@ -34,15 +34,15 @@ Texts kept in this repository:
 |---|---|---|
 | `vendor/libquant/lq_ggml_planes.cpp` | `libquant/lq_ggml_planes.cpp` | pack functions for q4_K, iq4_xs, iq2_s and iq3_s, and the whole of Q2_0 (about 120 lines) |
 | `plugins/qwen4exp_gguf/rad_block_ple.h` | `arch/qwen4exp_fp8/rad_block_ple.h` | `--ngram-table` tables in llama.cpp block types read as affine planes |
-| `plugins/qwen4exp_gguf/rad_block_mtp_hc.h` | `arch/qwen4exp_fp8/rad_block_mtp_hc.h` | GGUF block types for the draft head's table and head |
+| `plugins/qwen4exp_gguf/rad_block_mtp_hc.h` | `arch/qwen4exp_fp8/rad_block_mtp_hc.h` | GGUF block types for the draft head's table and head; over a GGUF head, the draft candidates are rescored only when the plugin asks (`rerank_ggml`, `Q4G_DRAFT_RERANK`) |
 | `plugins/qwen4exp_gguf/arch/rad_block_attn_gated_q.h` | `arch/common/rad_block_attn_gated_q.h` | joint [q\|gate] GEMM through a flat buffer plus copy |
 | `plugins/qwen4exp_gguf/arch/rad_block_gdn_q.h` | `arch/common/rad_block_gdn_q.h` | split qkv / gate linears and the regrouped output order of a GGUF |
 | `plugins/qwen4exp_gguf/arch/rad_block_moe_q.h` | `arch/common/rad_block_moe_q.h` | split shared-expert gate / up; `report_experts` |
 | `plugins/q4g_kernels/r4d_chain.h` | `libr4d/r4d_chain.h` | `r4d_chain_wait_impl` empties the scalar data cache before it reads the record (matches upstream Radiance PR 1104); otherwise unchanged (says so in its header) |
 | `plugins/q4g_kernels/q4g_layout.cpp` | `libr4d/r4d_ds41_ggml_layout.cpp` | includes, names, type list (says so in its header) |
-| `plugins/q4g_kernels/q4g_kernels.hip` | `libr4d/r4d_ds41_ggml.hip` | cut-down copy: other block types and decoders; `q4g_ssm_regroup` is new (says so in its header) |
+| `plugins/q4g_kernels/q4g_kernels.hip`, with `q4g_gemv_body.inc` | `libr4d/r4d_ds41_ggml.hip` | cut-down copy: other block types and decoders. New: the int8 expert kernels (with `q4g_i8_body.inc`), the switch forms of the decode rows, the `logit_rerank` rows over q6_K and q8_0 heads and `q4g_ssm_regroup` (says so in its header) |
 | `plugins/q4g_kernels/q4g_hc.hip` | `libr4d/r4d_hc_bf16.hip`, with a few helpers from `libr4d/r4d_gdn_wmma.h` and `r4d_gdn_args.h` | the bf16 decode path of `hc_read` and `hc_write_read` only (E4M3, tiled, prefill and G/S forms left out), `q4g_` names, and two new forms behind `Q4G_HC`: a preloaded prologue for bf16 and kernels A and B as one grid (says so in its header) |
-| `plugins/q4g_kernels/q4g_wmma.hip` | `libr4d/r4d_ds41_ggml.hip` (WMMA kernel) | kernel unchanged but for an odd slab count; the per-type decoders are new (says so in its header) |
+| `plugins/q4g_kernels/q4g_wmma.hip`, with `q4g_wm_body.inc` | `libr4d/r4d_ds41_ggml.hip` (WMMA kernel) | kernel unchanged but for an odd slab count; the per-type decoders are new (says so in its header), and so are the step-schedule forms (`Q4G_WMMA_SGB`, in `q4g_wm_body.inc`) |
 
 The lookup grids in `plugins/q4g_kernels/q4g_dev.h` (including the iq3_xxs grid used by the int8 kernels) are
 llama.cpp / ggml tables (`ggml-common.h`, MIT, `LICENSE.llama-cpp`), as they are in Radiance's own copy.
