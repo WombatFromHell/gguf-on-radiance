@@ -68,6 +68,23 @@ int main(int argc, char** argv) {
     std::vector<float> ov(idx.size() + G);
     HIP(hipMemcpy(oi.data(), di, oi.size() * 4, hipMemcpyDeviceToHost));
     HIP(hipMemcpy(ov.data(), dv, ov.size() * 4, hipMemcpyDeviceToHost));
+    /* The same case with the head as the model declares it, [V, n_embd] u8, which is how a served
+     * model hands it over: the kernel must take it and give the same bytes. */
+    HIP(hipMemcpy(di, idx.data(), idx.size() * 4, hipMemcpyHostToDevice));
+    HIP(hipMemset(dv, 0x5a, idx.size() * 4));
+    const RadTensor ops2[6] = { ops[0], tensor(dw, RAD_U8, V, K), ops[2], ops[3], ops[4], RadTensor{} };
+    ra.t = ops2;
+    const int rc2 = q4g_logit_rerank_ggml(&ra, nullptr);
+    if (rc2) { std::fprintf(stderr, "launch failed with the declared head shape: %d\n", rc2); return 1; }
+    HIP(hipDeviceSynchronize());
+    std::vector<int32_t> oi2(idx.size());
+    std::vector<float> ov2(idx.size());
+    HIP(hipMemcpy(oi2.data(), di, oi2.size() * 4, hipMemcpyDeviceToHost));
+    HIP(hipMemcpy(ov2.data(), dv, ov2.size() * 4, hipMemcpyDeviceToHost));
+    if (std::memcmp(oi.data(), oi2.data(), idx.size() * 4) || std::memcmp(ov.data(), ov2.data(), idx.size() * 4)) {
+        std::fprintf(stderr, "the declared head shape gives different output\n");
+        return 1;
+    }
     for (int g = 0; g < G; ++g) {
         uint32_t a, b;
         std::memcpy(&a, &oi[idx.size() + g], 4);

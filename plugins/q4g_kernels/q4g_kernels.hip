@@ -1952,8 +1952,9 @@ extern "C" int q4g_ssm_regroup(const RadArgs* a, RadStream s) {
 }
 
 /* logit_rerank over a GGUF head (q4g_rerank.h). Operands: x [M, n_embd] bf16, head (the weight, u8
- * [rows, n_embd / QK * BB] llama.cpp blocks), idx_in [M, R] i32, idx [M, R] i32, val [M, R] f32,
- * pairs (a vocab-parallel head's; not served here: the MTP head runs at one rank). */
+ * [rows, n_embd / QK * BB] llama.cpp blocks, or the same bytes declared [rows, n_embd]), idx_in
+ * [M, R] i32, idx [M, R] i32, val [M, R] f32, pairs (a vocab-parallel head's; not served here:
+ * the MTP head runs at one rank). */
 extern "C" int q4g_logit_rerank_ggml(const RadArgs* a, RadStream s) {
     if (!a || a->n_t < 5) return R4D_NO(RAD_E_INVAL);
     const RadTensor *x = r4d_opt(a, 0), *w = r4d_opt(a, 1), *in = r4d_opt(a, 2), *ix = r4d_opt(a, 3),
@@ -1976,8 +1977,11 @@ extern "C" int q4g_logit_rerank_ggml(const RadArgs* a, RadStream s) {
         return R4D_NO(RAD_E_SHAPE);
     if (x->dtype != RAD_BF16 || in->dtype != RAD_I32 || ix->dtype != RAD_I32 || vl->dtype != RAD_F32)
         return R4D_NO(RAD_E_DTYPE);
+    /* The head as the engine hands it over: u8 blocks, [rows, row bytes] as the layout stores it
+     * or [rows, n_embd] as the model declares it (gg_weight2 takes both). Rows past V are another
+     * rank's or padding. */
     const long long rb = K / qk * bb;
-    if (w->dtype != RAD_U8 || w->rank != 2 || w->shape[0] < V || w->shape[1] != rb)
+    if (w->dtype != RAD_U8 || w->rank != 2 || w->shape[0] < V || (w->shape[1] != rb && w->shape[1] != K))
         return R4D_NO(RAD_E_SHAPE);
     long long M = 0, Mi = 0, Mo = 0, Mv = 0;
     const long long x_ld = r4d_rows_pitch(x, K, &M), in_ld = r4d_rows_pitch(in, R, &Mi);
