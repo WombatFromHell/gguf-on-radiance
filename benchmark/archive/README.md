@@ -2,6 +2,9 @@
 > the second `2026-12-12-llama-swap-vision-ram/`.
 > `2026-12-13-release-b1-b2w/` is the 13 Dec release run (B1 and B2-W, build `38d2f73`), moved here from
 > `benchmark/final/` when the 14 Dec release replaced it; it has its own `summary.md` and `run.txt`.
+> `2026-12-14-release-b19h3-hc1/` is the 14 Dec release run (B1, B2-W, B19.h3 and HC1, build `fb9269e`, a quick
+> run of 5 passes a category), moved here from `benchmark/release/` when the final config (with drafter rescoring)
+> replaced it; it has its own `summary.md` and `run.txt`.
 
 # BetterBench runs: the final MTP depth 1 setup
 
