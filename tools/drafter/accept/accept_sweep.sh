@@ -12,6 +12,7 @@
 #   K6/K4 R with Q4G_DRAFT_TOPK=6 / 4 (the draft pass routes to 6 or 4 experts; only acceptance may move)
 #   D2/D3 depth 2 / 3 (needs the i8m4 build as Q4G_HOME, and R on that same build); D2Q/D3Q the same with
 #         Q4G_I8_QUAD=1 (the int8 expert kernel takes 4 rows a pass). Text against R decides whether depth 2-3 is usable.
+#   R0    R with Q4G_DRAFT_RERANK=0: plain drafting, now that serve/coder-default.env turns rescoring on (so R = RR there)
 #   RR    R with Q4G_DRAFT_RERANK=1 (the draft head's top 8 rescored against the q6_K head; needs a build of branch
 #         claude/project-thread-s5pac5 (or a dev tree with 0003-draft-rerank-ggml-on-g9-stack.patch), so set Q4G_HOME to it, and run R on the same build for the comparison)
 # Env: Q4G_HOME (default build/serve-i8-5/radiance_home; use the dev build for the H0 comparison), LONG (default
@@ -30,7 +31,7 @@ long=${LONG:-$here/build/sweep/long-context.txt}
 out=${SWEEP_OUT:-$here/build/accept/$(date +%Y%m%d-%H%M)}; mkdir -p "$out"
 keys() {
   case $1 in
-    R|RR|K6|K4|D2|D3|D2Q|D3Q) ;;
+    R|R0|RR|K6|K4|D2|D3|D2Q|D3Q) ;;
     S1) printf '    draft-suffix: on\n    draft-suffix-max: 1\n' ;;
     S4) printf '    draft-suffix: on\n    draft-suffix-max: 4\n' ;;
     S7) printf '    draft-suffix: on\n' ;;
@@ -39,7 +40,7 @@ keys() {
     W2S4) printf '    draft-window: adaptive\n    draft-suffix: on\n    draft-suffix-max: 4\n' ;;
     *) return 1 ;;
   esac; }
-env_of() { case $1 in RR) echo "-e Q4G_DRAFT_RERANK=1" ;; K6) echo "-e Q4G_DRAFT_TOPK=6" ;; K4) echo "-e Q4G_DRAFT_TOPK=4" ;;
+env_of() { case $1 in R0) echo "-e Q4G_DRAFT_RERANK=0" ;; RR) echo "-e Q4G_DRAFT_RERANK=1" ;; K6) echo "-e Q4G_DRAFT_TOPK=6" ;; K4) echo "-e Q4G_DRAFT_TOPK=4" ;;
                        D2Q|D3Q) echo "-e Q4G_I8_QUAD=1" ;; esac; }
 depth() { case $1 in W2*|D2*) echo 2 ;; D3*) echo 3 ;; *) echo 1 ;; esac; }
 for l in $labels; do

@@ -46,6 +46,7 @@ passed to the container with `podman --env-file`.
 | `Q4G_I8_WIDE=1` | the int8 gate_up kernels issue their row loads together (B2-W) |
 | `Q4G_I8_HOLD=3` | the int8 gate_up kernels hold the activation scales and all three units' int8 activations in registers, instead of reading them from LDS for every weight row (B19.h3). Stacks on `Q4G_I8_WIDE`; ignored with the dropped `Q4G_I8_EARLY`, `Q4G_I8_PIPE` and `Q4G_NT_MOE` |
 | `Q4G_HC=2` | the plugin declares its own `hc_read` and `hc_write_read` rows for bf16 mixes at up to 8 rows, and their kernel A loads a thread's h and gain values (and y, for the write) before the norm (HC1). Larger batches and prefill stay on Radiance's rows. The serve log says `Q4G_HC=2 (HC1 preload)` once at load |
+| `Q4G_DRAFT_RERANK=1` | the MTP draft head's top 8 candidates are rescored against the Coder's own q6_K output layer before the draft is taken (G7). Acceptance rose from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856 on llama on 14 Dec, with identical output and no extra VRAM. Ignored if the output layer is not q6_K or q8_0 |
 
 ### Memory
 

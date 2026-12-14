@@ -34,6 +34,7 @@ Built and measured on one machine. Every number here is for this quant on that m
 | gate_up kernels | row loads issued together (B2-W) | `Q4G_I8_WIDE=1` |
 | gate_up kernels | activations and their scales held in registers (B19.h3) | `Q4G_I8_HOLD=3` |
 | hc mixes | the plugin's rows, with the prologue loaded up front (HC1) | `Q4G_HC=2` |
+| draft candidates | rescored against the q6_K output layer (G7) | `Q4G_DRAFT_RERANK=1` |
 
 [docs/SERVE.md](docs/SERVE.md) explains each setting and the memory it takes.
 
