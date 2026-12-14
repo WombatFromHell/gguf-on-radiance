@@ -2,7 +2,7 @@
 # accept_sweep.sh [ROUNDS=3] [LABELS...]: Radiance 2.9.0's own drafting switches, on the same build and model file,
 # against plain depth 1. Run from the gguf-on-radiance checkout on the host. Each config is serve/coder-mtp.yaml with
 # a few model keys added; the repo's configs are not changed (the copies go to OUT).
-#   R     reference: serve/coder-mtp.yaml as it is (depth 1)
+#   R     reference: serve/coder-mtp.yaml as it is (depth 1), with BASE_ENV's switches (rescoring included on the default)
 #   S1    + draft-suffix on, draft-suffix-max 1   (lookup replaces the head's one draft; still 2 verify rows)
 #   S4    + draft-suffix on, draft-suffix-max 4   (history lookup, at most 4 drafts a lookup step)
 #   S7    + draft-suffix on                       (default: at most 7)
@@ -13,8 +13,8 @@
 #   D2/D3 depth 2 / 3 (needs the i8m4 build as Q4G_HOME, and R on that same build); D2Q/D3Q the same with
 #         Q4G_I8_QUAD=1 (the int8 expert kernel takes 4 rows a pass). Text against R decides whether depth 2-3 is usable.
 #   R0    R with Q4G_DRAFT_RERANK=0: plain drafting, now that serve/coder-default.env turns rescoring on (so R = RR there)
-#   RR    R with Q4G_DRAFT_RERANK=1 (the draft head's top 8 rescored against the q6_K head; needs a build of branch
-#         claude/project-thread-s5pac5 (or a dev tree with 0003-draft-rerank-ggml-on-g9-stack.patch), so set Q4G_HOME to it, and run R on the same build for the comparison)
+#   RR    R with Q4G_DRAFT_RERANK=1 (the draft head's top 8 rescored against the q6_K head; needs a build with the
+#         rescoring commits, main after the final merge, so set Q4G_HOME to it, and run R0 or R on the same build)
 # Env: Q4G_HOME (default build/serve-i8-5/radiance_home; use the dev build for the H0 comparison), LONG (default
 # build/sweep/long-context.txt), SWEEP_OUT, BASE_ENV (default "--env-file serve/coder-default.env", the release default: B1, B2-W, B19.h3, HC1; on a
 # g9-stack build; set BASE_ENV= for an older build without those switches). Forced chaining and int8 experts as in the reference runs.

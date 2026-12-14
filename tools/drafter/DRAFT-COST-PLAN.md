@@ -1,5 +1,11 @@
 # Cheaper drafting: cutting the cost of each accepted token (plan, 14 Dec)
 
+**Outcome (14 Dec, three rounds on llama, `RUNBOOK.md`):** D7's rescoring is in the final config (acceptance 74.7 %
+to 85.4 %, 6.1 % more tokens a step, the same text). D1 (`Q4G_DRAFT_TOPK`) and D6 (lookup capped at one draft) gave
+no gain; depth 2 and 3 stay out. D0 measured 13.6 and 17.6 ms of kernel time a step at depth 0 and 1. The head
+variants (h2c, h2s, hx), B11, D2-D5, D8 and D9 were not built or not served. The plan below is as written before
+the rounds, so its base and "today" figures are the 14 Dec ones.
+
 Patrick, 14 Dec: "I don't just want a smaller drafter, I really want one with less expensive acceptance - so it is
 actually faster overall." Plan only; nothing here is built. Marks: [m] measured, [e] estimated from measurements,
 [g] a guess. Base: B19.h3 + HC1 (`Q4G_I8_HOLD=3 Q4G_HC=2`, g9-stack 6dd89f4), 18.7 ms a depth-1 step on code,
@@ -82,9 +88,9 @@ weights may change under Patrick's rule.
 
 Serve every drafter test on the new base so its numbers compare with 92.85 tok/s: a build of g9-stack 6dd89f4 with
 the rescoring patch (`0003-draft-rerank-ggml-on-g9-stack.patch`), served with `Q4G_I8=1 RADIANCE_AQL_HOST_CHAIN=1
-Q4G_I8_HOLD=3 Q4G_HC=2` (B19.h3 + HC1; both still off by default until Patrick turns them on), and run R on the same
-build and switches as each test's control. `accept/accept_sweep.sh` now adds `Q4G_I8_HOLD=3 Q4G_HC=2` by default
-(`BASE_ENV` overrides it).
+Q4G_I8_HOLD=3 Q4G_HC=2` (B19.h3 + HC1, in the default since the 14 Dec release), and run R on the same
+build and switches as each test's control. `accept/accept_sweep.sh` now passes `serve/coder-default.env` by default
+(`BASE_ENV` overrides it); since that file turns rescoring on, use R0 there for plain drafting.
 
 ## Ready-made draft heads, and MXFP4 (survey, 14 Dec)
 

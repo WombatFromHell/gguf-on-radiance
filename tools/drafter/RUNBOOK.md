@@ -1,6 +1,32 @@
 # Drafter rounds on llama
 
+**Done.** Three rounds ran on llama on 14 Dec; the third confirmed rescoring, which is in the final config
+(`Q4G_DRAFT_RERANK=1` in `serve/coder-default.env`). The results are in [docs/RELEASE.md](../../docs/RELEASE.md)
+and [docs/attempts/README.md](../../docs/attempts/README.md). The steps below are kept as they were run, newest
+first. They fetch the drafter branch `claude/project-thread-s5pac5`; once it is merged, run them from main. Since
+the default env now turns rescoring on, `accept_sweep.sh`'s config R includes it: use R0 for plain drafting.
+
+## Round 3: rescoring against plain depth 1, 5 rounds alternating (Patrick, 14 Dec: "Confirm, then add it")
+
+Same build and variables (`R`, `WT`, `H1`) as round 2 (6f32943, i8 build), with the card's used VRAM read after
+loading each way first:
+
+```
+O=build/drafter/run-$(date +%Y%m%d-%H%M)-confirm; mkdir -p $O
+BASE="--env-file $R/$WT/serve/coder-default.env"
+BASE_ENV="$BASE" Q4G_HOME=$H1 SWEEP_OUT=$R/$O/sweep $WT/tools/drafter/accept/accept_sweep.sh 5 R RR
+python3 -I $WT/tools/drafter/accept/accept_report.py $O/sweep | tee $O/sweep-report.txt
+```
+
+The bar was RR's text equal to R's in every output, RR faster in at least 4 of 5 rounds and by 2 % or more over all
+5, and used VRAM within 0.5 GB of R's. Result: R 86.78, RR 94.92 tok/s geomean, faster in 4 of 5 rounds, 1.749
+against 1.856 tokens a step, 0 of 30 outputs changed, VRAM 12 KB apart. (Run on the branch before the default env
+held rescoring, so R there is plain depth 1.)
+
 ## Round 2: the two crash fixes (Patrick said "Fix them" on 14 Dec)
+
+Result: both crashes fixed, the GPU check passed (35 cases). RR 94.41 against R 90.49 tok/s geomean, acceptance
+86.0 % against 76.1 %, the same text in 18 of 18; K6 87.42 and K4 90.26, no gain.
 
 Round 1 (below, run 14 Dec as build/drafter/run-20261214-2054) left RR, K6 and K4 unmeasured: each stopped the
 server on the first draft step. Both causes are fixed on this branch:
@@ -33,6 +59,10 @@ acceptance against R. Send `rerank-gpu.txt`, `sweep-report.txt`, the grep's line
 Put llama-swap back afterwards.
 
 ## Round 1 (14 Dec): where the draft's time goes, rescoring, one-token lookup
+
+Result: RR, K6 and K4 crashed at the first draft step (fixed for round 2). Depth 2 and 3 were slower than depth 1
+and changed the text, with or without `Q4G_I8_QUAD`; S1 matched depth 1 with no gain, S4 was slower and changed every
+output. Kernel time a step: 13.6, 17.6, 22.9 and 26.2 ms at depth 0 to 3.
 
 Patrick said yes on 14 Dec ("Yes, run them"). Run after the prefill check of the release config, with the card
 free. Nothing here pushes, deletes, changes `serve/` or touches the model file: configs are copied under `$O`, the
