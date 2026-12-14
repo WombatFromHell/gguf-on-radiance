@@ -1,5 +1,7 @@
 > Moved here from `benchmark/` on the release branch. The first run is now `2026-12-12-direct-vision-vram/`,
 > the second `2026-12-12-llama-swap-vision-ram/`.
+> `2026-12-13-release-b1-b2w/` is the 13 Dec release run (B1 and B2-W, build `38d2f73`), moved here from
+> `benchmark/final/` when the 14 Dec release replaced it; it has its own `summary.md` and `run.txt`.
 
 # BetterBench runs: the final MTP depth 1 setup
 

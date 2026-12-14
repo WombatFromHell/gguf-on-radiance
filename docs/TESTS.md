@@ -32,6 +32,7 @@ kernels. Several need references you supply: a Radiance v2.9.0 checkout (`RADIAN
 |---|---|---|
 | `tests/moe_bench.sh [i8]`, `tests/moe_bench_ab.sh` | the card | the expert decode kernel outside the server |
 | `tests/gemv_bench.sh` | the card | the dense decode rows, with checksums |
+| `tests/hc_bench.sh N HC LOWRANK ITERS` (`tests/hc_bench.cpp`) | the card, the SDK image | the plugin's hc forms (HC0, HC1, HC2) against libr4d's own `hc_read` and `hc_write_read`, every output byte at 1-8 rows, and a time a launch; it must end `all identical`. The served shape is `2560 4 320 200` |
 | `tests/wmma_peak.cpp` | the card | sustained matrix-core rate (bf16, f16, fp8, int8) |
 | `tests/mtp_bench.py`, `tests/mtp_sweep.sh`, `tests/mtp_sweep.py`, `tests/mtp_sweep_report.py` | the card | greedy decode speed and draft acceptance on code, prose, tool-call and long prompts; the MTP depth sweep (the long prompt is `build/sweep/long-context.txt`, a ~32K-token file you supply) |
 | `tests/speed_table.sh` | the card, `betterbench` | BetterBench quick runs at depth 0 and 1 |
@@ -43,7 +44,7 @@ Part of the release, for anyone repeating the speedup work recorded in [attempts
 
 | folder | does | run sheet |
 |---|---|---|
-| `tools/g9/` | a full A/B sitting on the test host: the reference, every switch alone and all together, kernel benches (`kbench`), register and occupancy counts (`regs`), cache and trace tests, the quantise-cost bench (`quant_cost.sh`) | `tools/g9/RUN.md`, `tools/g9/CACHE.md`, `tools/g9/NEXT.md` |
+| `tools/g9/` | a full A/B sitting on the test host: the reference, every switch alone and all together, kernel benches (`kbench`), register and occupancy counts (`regs`), cache and trace tests, the quantise-cost bench (`quant_cost.sh`) | `tools/g9/RUN.md`, `tools/g9/CACHE.md`, `tools/g9/NEXT.md` (section 0 and 0b: the 14 Dec round) |
 | `tools/g7/` | re-encodes the MTP head's routed experts in a copy of the pack (the smaller-drafter test, B11) | `tools/g7/README.md` |
 
 Both need the card except `regs` and `tools/g7`'s conversion, which run on the CPU. `tools/g9/dryrun.sh` and

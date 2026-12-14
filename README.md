@@ -16,7 +16,7 @@ Built and measured on one machine. Every number here is for this quant on that m
 |---|---|
 | `plugins/ggufimport` | reads the GGUF's blocks during conversion |
 | `plugins/qwen4exp_gguf` | the architecture: serves the GGUF's own blocks, with the MTP draft head |
-| `plugins/q4g_kernels` | GPU rows for q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 (Radiance 2.9.0 has none); matrix-core (WMMA) prompt rows for them and for iq4_nl; int8 expert decode for iq2_s, iq4_nl, iq3_s, q2_0 and iq3_xxs; chained forms of the decode launches |
+| `plugins/q4g_kernels` | GPU rows for q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 (Radiance 2.9.0 has none); matrix-core (WMMA) prompt rows for them and for iq4_nl; int8 expert decode for iq2_s, iq4_nl, iq3_s, q2_0 and iq3_xxs; chained forms of the decode launches; its own decode rows for the bf16 hc mixes (`hc_read`, `hc_write_read`, the four-stream mixing around each layer), copied from Radiance 2.9.0 and sped up |
 | `plugins/q4g_ref` | CPU reference rows, used only by the checks |
 
 ## The default setup
@@ -32,6 +32,8 @@ Built and measured on one machine. Every number here is for this quant on that m
 | launches | chained, forced on | `RADIANCE_AQL_HOST_CHAIN=1` |
 | down kernels | three rows a wave (B1) | `Q4G_I8_TRI=1` |
 | gate_up kernels | row loads issued together (B2-W) | `Q4G_I8_WIDE=1` |
+| gate_up kernels | activations and their scales held in registers (B19.h3) | `Q4G_I8_HOLD=3` |
+| hc mixes | the plugin's rows, with the prologue loaded up front (HC1) | `Q4G_HC=2` |
 
 [docs/SERVE.md](docs/SERVE.md) explains each setting and the memory it takes.
 
@@ -44,7 +46,7 @@ tools/build.sh                         # SDK image and plugins (long the first t
 tools/pack.sh MODELDIR DONOR.rad       # the model pack: build/model/qwen3.8-flash-next-coder-iq1_m.rad
 tools/serve_default.sh --bg            # the default config on 127.0.0.1:5810
 curl -s http://127.0.0.1:5810/health
-tools/bench_default.sh final           # BetterBench, no concurrency phase, into benchmark/final/
+tools/bench_default.sh release        # BetterBench, no concurrency phase, into benchmark/release/
 ```
 
 | step | document |
@@ -54,24 +56,42 @@ tools/bench_default.sh final           # BetterBench, no concurrency phase, into
 | serving, settings and switches | [docs/SERVE.md](docs/SERVE.md) |
 | the benchmark run and its folder | [benchmark/README.md](benchmark/README.md) |
 | the checks and test tools | [docs/TESTS.md](docs/TESTS.md) |
-| what's left before the release | [docs/RELEASE.md](docs/RELEASE.md) |
+| what this release changed, and how its numbers are made | [docs/RELEASE.md](docs/RELEASE.md) |
+| the runs that fill this release's numbers | [docs/FILL-G12.md](docs/FILL-G12.md) |
 
 ## Results
 
-BetterBench, no concurrency phase, the default setup (`benchmark/final/`, 13 Dec 2026, build `38d2f73`, temp 0.7, 20 passes a category):
+BetterBench, no concurrency phase, the default setup (`benchmark/release/`, {{G12_BB_DATE}}, build `{{G12_COMMIT}}`, temp 0.7, 20 passes a category):
 
 | | value |
 |---|---|
-| weighted decode, tok/s | 79.6 |
-| time to first token, p50 | 125 ms |
-| update gap, p99 | 29.3 ms |
-| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 2,883 / 3,060 / 3,069 / 3,109 / 3,126 |
+| weighted decode, tok/s | {{G12_BB_DECODE}} |
+| time to first token, p50 | {{G12_BB_TTFT}} ms |
+| update gap, p99 | {{G12_BB_UPDATE_P99}} ms |
+| prefill 2K / 8K / 16K / 32K / 64K, tok/s | {{G12_BB_PP_2K}} / {{G12_BB_PP_8K}} / {{G12_BB_PP_16K}} / {{G12_BB_PP_32K}} / {{G12_BB_PP_64K}} |
 
-120 of the 160 decode runs stopped at the token limit, most of them still in the thinking phase, so the decode figure mostly measures thinking. The prefill targets are nominal; the median prompts were 1.6K, 6.0K, 11.9K, 23.6K and 47.1K tokens. These figures come from BetterBench's prompts and sampling and are not comparable with the 86.97 below.
+{{G12_BB_TRUNC}} of the 160 decode runs stopped at the token limit, most of them still in the thinking phase, so the
+decode figure mostly measures thinking. The prefill targets are nominal: BetterBench's prompts come out shorter (on
+13 Dec the medians were 1.6K, 6.0K, 11.9K, 23.6K and 47.1K tokens). These figures come from BetterBench's prompts and
+sampling and are not comparable with the greedy figures below.
 
-Greedy decode at MTP depth 1 with forced chaining and B1 with B2-W, 13 Dec 2026 (`tests/mtp_sweep.py`,
-vision tower in VRAM): code 90.9, prose 82.1, tool calls 88.2, a 44K-token prompt 77.9 tok/s, geomean 86.97.
-Without B1 and B2-W the geomean is 86.03; the output is byte-identical.
+Greedy decode at MTP depth 1 with forced chaining and the default switches, {{G12_DATE}} (`tools/g9/g9_sitting.sh
+yolo`, 3 rounds, vision tower in VRAM):
+
+| prompt | tok/s | ms a step |
+|---|---|---|
+| code | {{G12_CODE_TOKS}} | {{G12_CODE_MS}} |
+| prose | {{G12_PROSE_TOKS}} | {{G12_PROSE_MS}} |
+| tool calls | {{G12_TOOL_TOKS}} | {{G12_TOOL_MS}} |
+| a 44K-token prompt | {{G12_LONG_TOKS}} | {{G12_LONG_MS}} |
+| geomean | {{G12_GEOMEAN}} | |
+
+The output is byte-identical to the depth-1 reference with every switch off (geomean 86.03 on 13 Dec). On 14 Dec
+B19.h3 with HC1 measured 92.85 tok/s against 86.91 with B1 and B2-W alone (+6.8 %), and left prefill level
+(about 3,080-3,250 tok/s from 2K to 64K).
+
+The previous release (13 Dec, B1 and B2-W) measured 79.6 tok/s weighted decode in BetterBench and 86.97 tok/s
+greedy; its run is in `benchmark/archive/2026-12-13-release-b1-b2w/`.
 
 ## Tested on
 
@@ -96,10 +116,10 @@ The unpruned Flash-Next's IQ3_S build uses exactly the Coder's block types, with
 of 256, so it may be an easy next model. It needs about 30 GiB of pinned host RAM beside one 32 GB card
 (an estimate). [docs/UNPRUNED.md](docs/UNPRUNED.md) has the figures.
 
-On the kernels, B19 is next: the int8 gate_up kernels would hold their activations, sums and scales in
-registers instead of reading them from LDS for every weight row. It's byte-identical by design, and a guess
-puts it at 0.2-0.6 ms a step. B18 (smaller blocks for the small dense rows, 0-0.05 ms) comes after it.
-Beyond those, most of a step's time is in Radiance's own code.
+The drafter comes next: this release is the base for it. Raising the MTP head's acceptance (65-82 % today) is
+the largest gain left that fits the current rules; each 5 points is worth roughly 3-4 % (a guess). After that, the
+largest kernel items are Radiance's own q6_K and q5_K dense rows and the logits head, as plugin copies.
+[docs/RELEASE.md](docs/RELEASE.md) lists them.
 
 ## Repository layout
 
