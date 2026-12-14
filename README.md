@@ -16,7 +16,7 @@ Built and measured on one machine. Every number here is for this quant on that m
 |---|---|
 | `plugins/ggufimport` | reads the GGUF's blocks during conversion |
 | `plugins/qwen4exp_gguf` | the architecture: serves the GGUF's own blocks, with the MTP draft head |
-| `plugins/q4g_kernels` | GPU rows for q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 (Radiance 2.9.0 has none); matrix-core (WMMA) prompt rows for them and for iq4_nl; int8 expert decode for iq2_s, iq4_nl, iq3_s, q2_0 and iq3_xxs; chained forms of the decode launches; its own decode rows for the bf16 hc mixes (`hc_read`, `hc_write_read`, the four-stream mixing around each layer), copied from Radiance 2.9.0 and sped up |
+| `plugins/q4g_kernels` | GPU rows for q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 (Radiance 2.9.0 has none); matrix-core (WMMA) prompt rows for them and for iq4_nl; int8 expert decode for iq2_s, iq4_nl, iq3_s, q2_0 and iq3_xxs; chained forms of the decode launches; its own decode rows for the bf16 hc mixes (`hc_read`, `hc_write_read`, the four-stream mixing around each layer), copied from Radiance 2.9.0 and sped up; `logit_rerank` rows over the q6_K and q8_0 output layers, which rescore the MTP head's draft candidates |
 | `plugins/q4g_ref` | CPU reference rows, used only by the checks |
 
 ## The default setup
@@ -58,30 +58,31 @@ tools/bench_default.sh release        # BetterBench, no concurrency phase, into 
 | the benchmark run and its folder | [benchmark/README.md](benchmark/README.md) |
 | the checks and test tools | [docs/TESTS.md](docs/TESTS.md) |
 | what this release changed, and how its numbers are made | [docs/RELEASE.md](docs/RELEASE.md) |
-| the steps used to fill this release's numbers | [docs/FILL-G12.md](docs/FILL-G12.md) |
+| the steps used to fill the 14 Dec release's numbers | [docs/FILL-G12.md](docs/FILL-G12.md) |
+| the drafter rounds that led to rescoring | [tools/drafter/RUNBOOK.md](tools/drafter/RUNBOOK.md) |
 
 ## Results
 
-BetterBench, no concurrency phase, the default setup (`benchmark/release/`, 14 Dec 2026, build `fb9269e`, temp 0.7, a quick run: 5 passes a category):
+BetterBench, no concurrency phase, the final config (`benchmark/release/`, TODO-BETTERBENCH-DATE, build
+`TODO-BETTERBENCH-BUILD`, temp 0.7, TODO-BETTERBENCH-PASSES):
 
 | | value |
 |---|---|
-| weighted decode, tok/s | 82.4 |
-| time to first token, p50 | 137 ms |
-| update gap, p99 | 30.2 ms |
-| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 2,662 / 2,929 / 2,994 / 3,078 / 3,100 |
+| weighted decode, tok/s | TODO-BETTERBENCH-DECODE |
+| time to first token, p50 | TODO-BETTERBENCH-TTFT ms |
+| update gap, p99 | TODO-BETTERBENCH-UPDATE-P99 ms |
+| prefill 2K / 8K / 16K / 32K / 64K, tok/s | TODO-BETTERBENCH-PP-2K / TODO-BETTERBENCH-PP-8K / TODO-BETTERBENCH-PP-16K / TODO-BETTERBENCH-PP-32K / TODO-BETTERBENCH-PP-64K |
 
-29 of the 40 decode runs stopped at the token limit, most of them still in the thinking phase, so the
+TODO-BETTERBENCH-TRUNC decode runs stopped at the token limit, most of them still in the thinking phase, so the
 decode figure mostly measures thinking. The prefill targets are nominal: BetterBench's prompts come out shorter (on
 13 Dec the medians were 1.6K, 6.0K, 11.9K, 23.6K and 47.1K tokens). These figures come from BetterBench's prompts and
-sampling and are not comparable with the greedy figures below. A quick run has too few passes to compare closely: the
-13 Dec run used 20 passes a category. Prefill here reads 1 to 8 % under that run (the most at 2K).
-A paired run with and without B19.h3 and HC1 was level, within 0.6 %, so it is not put down to them; the cause was
-not checked.
+sampling and are not comparable with the greedy figures below. The 14 Dec release (no rescoring, a quick run of 5
+passes a category) measured 82.4 tok/s weighted decode, 137 ms TTFT p50 and 2,662 to 3,100 tok/s prefill; its run
+is in `benchmark/archive/2026-12-14-release-b19h3-hc1/`.
 
-Greedy decode at MTP depth 1 with forced chaining and the default switches, 14 Dec 2026 (`tools/g9/g9_sitting.sh
-yolo`, 3 rounds, vision tower in VRAM). These are from the run on build `6dd89f4`, whose kernels and switches are the
-release's; the three rounds were not repeated on the release commit.
+Greedy decode at MTP depth 1 with forced chaining and the 14 Dec switches, before rescoring, 14 Dec 2026
+(`tools/g9/g9_sitting.sh yolo`, 3 rounds, vision tower in VRAM). These are from the run on build `6dd89f4`, whose
+kernels and switches are the 14 Dec release's (`fb9269e`); the three rounds were not repeated on that commit.
 
 | prompt | tok/s | ms a step |
 |---|---|---|
@@ -93,11 +94,29 @@ release's; the three rounds were not repeated on the release commit.
 
 The output was byte-identical to the depth-1 reference with every switch off (geomean 86.03 on 13 Dec). The same
 run is +6.8 % on B1 and B2-W alone (86.91 tok/s). Prefill with B19.h3 and HC1 on was level with both off (about
-3,080-3,250 tok/s from 2K to 64K). On the release build, one untimed round of the same prompts was also
+3,080-3,250 tok/s from 2K to 64K). On the 14 Dec release build, one untimed round of the same prompts was also
 byte-identical to the reference.
 
-The previous release (13 Dec, B1 and B2-W) measured 79.6 tok/s weighted decode in BetterBench and 86.97 tok/s
-greedy; its run is in `benchmark/archive/2026-12-13-release-b1-b2w/`.
+Drafter rescoring (`Q4G_DRAFT_RERANK=1`) on top of those switches, greedy, MTP depth 1, measured with
+`tools/drafter/accept/accept_sweep.sh` against the same build with rescoring off (build `6f32943`, 14 Dec 2026, the
+code, prose, tool-call and long prompts of that script). Its figures compare with each other, not with the table
+above: its prompts and long file differ from the sitting's, and its plain runs read lower.
+
+| | rescoring off | rescoring on |
+|---|---|---|
+| tokens a step | 1.749 | 1.856 (+6.1 %) |
+| draft acceptance | 74.7 % | 85.4 % |
+| geomean tok/s, 5 rounds alternating | 86.78 | 94.92 (faster in 4 of 5 rounds) |
+| geomean tok/s, an earlier 3-round run | 90.49 | 94.41 |
+
+The time a step stayed level (within 0.2 ms), so the steadier measure of the gain is the 6.1 % more tokens a step;
+the geomean gap moved with the plain runs' spread (+4.3 % and +9.4 %). All 30 outputs of the 5 rounds, and all 18 of
+the earlier run, were byte-identical with rescoring off. In the 5-round run the card's used VRAM was the same both
+ways (12 KB apart). The
+greedy sitting above was not re-run with rescoring on.
+
+The 13 Dec release (B1 and B2-W) measured 79.6 tok/s weighted decode in BetterBench and 86.97 tok/s greedy; its run
+is in `benchmark/archive/2026-12-13-release-b1-b2w/`.
 
 ## Tested on
 
@@ -122,9 +141,11 @@ The unpruned Flash-Next's IQ3_S build uses exactly the Coder's block types, with
 of 256, so it may be an easy next model. It needs about 30 GiB of pinned host RAM beside one 32 GB card
 (an estimate). [docs/UNPRUNED.md](docs/UNPRUNED.md) has the figures.
 
-The drafter comes next: this release is the base for it. Raising the MTP head's acceptance (65-82 % today) is
-the largest gain left that fits the current rules; each 5 points is worth roughly 3-4 % (a guess). After that, the
-largest kernel items are Radiance's own q6_K and q5_K dense rows and the logits head, as plugin copies.
+Rescoring raised the MTP head's acceptance to about 85 %. The drafter round's other ideas gave no gain or changed
+the text ([docs/attempts/README.md](docs/attempts/README.md)). What is left: drafting still costs about 4 ms a step
+(13.6 against 17.6 ms of kernel time at depth 0 and 1, 14 Dec), and
+[tools/drafter/DRAFT-COST-PLAN.md](tools/drafter/DRAFT-COST-PLAN.md) lists the untried ways to cut it. The largest
+kernel items are Radiance's own q6_K and q5_K dense rows and the logits head, as plugin copies.
 [docs/RELEASE.md](docs/RELEASE.md) lists them.
 
 ## Repository layout
