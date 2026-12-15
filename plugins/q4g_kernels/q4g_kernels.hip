@@ -18,6 +18,7 @@
 #include "q4g_wmma.h"
 #include "q4g_sb2.h"
 #include "q4g_rerank.h"
+#include "q4g_rows.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -743,10 +744,17 @@ static bool q4g_i8_type(int ty) {
     const char* name = ty == GG_IQ2_S ? "iq2_s" : ty == GG_IQ3_S ? "iq3_s" : ty == GG_Q2_0 ? "q2_0" : ty == GG_IQ3_XXS ? "iq3_xxs" : "iq4_nl";
     return std::strstr(e, name) != nullptr;
 }
-/* Q4G_I8_MAXM: the most token rows of an expert step the int8 kernels take (default 2: decode and a depth-1 verify). */
-#ifndef Q4G_I8_MAXM
-#define Q4G_I8_MAXM 2
-#endif
+/* Q4G_I8_MAXM (q4g_rows.h): the most token rows of an expert step the int8 kernels are built for (default 2: decode
+ * and a depth-1 verify). Q4G_I8_ROWS picks the cap at run time, up to it (default: it): with S sequences at MTP depth 1
+ * a step has 2 S rows. Each row's staging, dot, multiply-add order and wave sum are its own, so a row's bits are the
+ * same whatever else is in the step; only a row past the cap changes, to the exact kernel's bits. */
+static const int q4g_i8_rows = [] {
+    const int v = q4g_i8_rows_cap();
+    if (v != Q4G_I8_MAXM && std::getenv("Q4G_I8"))
+        std::fprintf(stderr, "q4g: Q4G_I8_ROWS=%d: int8 expert kernels on steps of up to %d token rows (build cap %d)\n",
+                     v, v, Q4G_I8_MAXM);
+    return v;
+}();
 static const bool q4g_force_decode = std::getenv("Q4G_FORCE_DECODE") != nullptr;
 /* The int8 kernel's load forms (gg_i8_kernel's OPT), each off unless its variable is 1; read at load, as Q4G_I8 is.
  * Not static, so a test (moe_bench) can set them. */
@@ -765,9 +773,9 @@ static int q4g_env_hold() {
     return v;
 }
 int q4g_i8_hold = q4g_env_hold();
-/* Q4G_I8_QUAD=1: steps of 3 or 4 token rows take the int8 kernel in passes of 4 rows (kI8Quad), reading each weight
- * row once a step. Only in a build whose token cap is above 2 (Q4G_I8_MAXM, the i8m4 variant); NT and the
- * early/pipe forms keep passes of 2 (the same bits either way). */
+/* Q4G_I8_QUAD=1: steps of 3 or more token rows take the int8 kernel in passes of 4 rows (kI8Quad), so an expert with
+ * up to 4 rows in the step reads each weight row once. Only in a build whose token cap is above 2 (Q4G_I8_MAXM); NT
+ * and the early/pipe forms keep passes of 2 (the same bits either way: tests/quad_check.sh, tests/rows_check.sh). */
 int q4g_i8_quad = q4g_env1("Q4G_I8_QUAD");
 /* C1: Q4G_I8_CU=1 launches gg_i8_cu_kernel (CU mode) for the served int8 forms; see that kernel. */
 static int q4g_env_cu() {
@@ -1656,7 +1664,8 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
     const long long tb = gg_r16(gg_tab_bytes(ty));
     const long long tokens = a_sorted ? (T + top_k - 1) / top_k : AR;
     const long long L = ne < T ? ne : T;       /* experts that can have rows */
-    const bool chain = r4d_geti_or(a, "chain", 0) != 0 && tokens <= 4 && r4d_chain_rows_ok(tokens);
+    /* Q4G_MOE_CHAIN_ROWS (default 4, as before): the expert steps that launch chained. */
+    const bool chain = r4d_geti_or(a, "chain", 0) != 0 && tokens <= q4g_moe_chain_rows() && r4d_chain_rows_ok(tokens);
     /* One kernel for the decode band whichever row (gemv or tiled) the engine picked, so a token's
      * outputs are the same bits whatever else is in the pass. */
     (void)gemv;
@@ -1691,7 +1700,7 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
         A.live_off = (int)tb;
         A.x_off = (int)(tb + gg_r16(ne * 4));
 #ifdef Q4G_I8
-        if (q4g_proto_i8 && q4g_i8_type(ty) && (ty == GG_IQ2_S || ty == GG_IQ4_NL || ty == GG_IQ3_S || ty == GG_Q2_0 || ty == GG_IQ3_XXS) && K <= 3072 && (tokens <= Q4G_I8_MAXM || force_dec) &&
+        if (q4g_proto_i8 && q4g_i8_type(ty) && (ty == GG_IQ2_S || ty == GG_IQ4_NL || ty == GG_IQ3_S || ty == GG_Q2_0 || ty == GG_IQ3_XXS) && K <= 3072 && (tokens <= q4g_i8_rows || force_dec) &&
             (xf == kXfNone || ty == GG_Q2_0 || ty == GG_IQ4_NL)) {
 #if Q4G_I8_MAXM > 2
             const bool quad = q4g_i8_quad && tokens > 2 && !q4g_nt_moe;

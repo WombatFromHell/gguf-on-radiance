@@ -9,6 +9,7 @@
 
 #include "q4g_schema.h"
 #include "q4g_shapes.h"
+#include "q4g_rows.h"
 
 extern "C" {
 int q4g_gemm_nt_ggml(const RadArgs*, RadStream);
@@ -57,16 +58,15 @@ const RadConstraint cMoeTiled64[] = MOE_C(T64, 64, );
  * rows (30) and below its decode rows (58). Same stored blocks and layout tag as stock. */
 const RadConstraint cTiledNl[] = GEMM_C("iq4_nl", 32, );
 const RadConstraint cMoeTiledNl[] = MOE_C("iq4_nl", 32, );
-#ifndef Q4G_I8_MAXM
-#define Q4G_I8_MAXM 2
-#endif
 #ifdef Q4G_I8
-/* iq3_xxs (experimental, Q4G_I8): a stock type; this row takes only its one- and two-token expert steps (decode and MTP
- * verify), above stock's decode row (58). Q4G_I8_XXS_ALLM lifts the token cap for the output test only. */
+/* iq3_xxs (experimental, Q4G_I8): a stock type; this row takes only the expert steps the int8 kernel takes, up to
+ * Q4G_I8_ROWS token rows (q4g_rows.h; default 2: decode and an MTP depth-1 verify), above stock's decode row (58).
+ * Read at load, so with the variable unset the row is what it was. Q4G_I8_XXS_ALLM lifts the token cap for the output
+ * test only. */
 #ifdef Q4G_I8_XXS_ALLM
 const RadConstraint cMoeXxs[] = MOE_C("iq3_xxs", 256, );
 #else
-const RadConstraint cMoeXxs[] = MOE_C("iq3_xxs", 256, RAD_CLE("M", Q4G_I8_MAXM),);
+const RadConstraint cMoeXxs[] = MOE_C("iq3_xxs", 256, RAD_CLE("M", q4g_i8_rows_cap()),);
 #endif
 #endif
 const RadConstraint cEmbed[] = { RAD_CGE("M", 1), RAD_CGE("n_embd", 256), RAD_CDIV("n_embd", 256),
@@ -251,14 +251,15 @@ constexpr int kNF = N_OF(kFold);
 const RadOpSchema* const kFoldSchemas[] = { &kQ4gGemmRegroupSchema, &kQ4gGemmActSchema, &kQ4gMoeSiluSchema, &kQ4gGemmPairSchema };
 constexpr int kNFS = N_OF(kFoldSchemas);
 /* hc_read / hc_write_read at decode (Q4G_HC=1..3, q4g_hc.hip): stock's bf16 constraints, the
- * decode band only (M <= 8; stock's rows serve M >= 9). Off (no rows) unless Q4G_HC is set. */
-const RadConstraint cHcRead[] = { RAD_CGE("M", 1), RAD_CLE("M", 8), RAD_CDIV("n", 128), RAD_CLE("n", 7552),
+ * decode band only (M <= Q4G_HC_ROWS, default 8, read at load; stock's rows serve the rest, and switch to their
+ * tiled forms at 9). Off (no rows) unless Q4G_HC is set. */
+const RadConstraint cHcRead[] = { RAD_CGE("M", 1), RAD_CLE("M", q4g_hc_rows_cap()), RAD_CDIV("n", 128), RAD_CLE("n", 7552),
                                   RAD_CGE("hc", 2), RAD_CLE("hc", 4), RAD_CGE("lowrank", 1),
                                   RAD_CLE("group", 128), RAD_CLE("inject", 1), RAD_CIN("dtype", "bf16"),
                                   RAD_CIN("mix", "bf16") };
 #define HC_ROW(nm, opname, fn)                                                                        \
     { .name = nm, .op = opname, .family = "norm", .computes = "libr4d's hc kernels, decode forms",      \
-      .shape = "M 1..8, hc 2..4", .dtypes = "bf16", .domain = RAD_DOMAIN_DEVICE, .priority = 50,       \
+      .shape = "M 1..Q4G_HC_ROWS, hc 2..4", .dtypes = "bf16", .domain = RAD_DOMAIN_DEVICE, .priority = 50,       \
       .constraints = cHcRead, .n_constraints = N_OF(cHcRead), .launch = fn,                           \
       .scratch = q4g_hc_read_scratch }
 const RadKernelInfo kHc[] = {

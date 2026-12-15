@@ -14,6 +14,7 @@ kernels. Several need references you supply: a Radiance v2.9.0 checkout (`RADIAN
 | `exact` | `build/cmake` | none |
 | `i8` | `build/cmake-i8`, copied to `build/serve-i8-5` | `-DQ4G_I8` |
 | `i8m4` | `build/cmake-i8m4` | `-DQ4G_I8 -DQ4G_I8_MAXM=4` |
+| `i8m16` | `build/cmake-i8m16` | `-DQ4G_I8 -DQ4G_I8_MAXM=16 -DQ4G_HC_MAXM=16` (several requests at once) |
 | `i8x` | `build/cmake-i8x` | `-DQ4G_I8 -DQ4G_I8_XXS_ALLM` |
 
 ## Correctness
@@ -34,8 +35,10 @@ kernels. Several need references you supply: a Radiance v2.9.0 checkout (`RADIAN
 |---|---|---|
 | `tests/moe_bench.sh [i8]`, `tests/moe_bench_ab.sh` | the card | the expert decode kernel outside the server. It passes `Q4G_I8`, `Q4G_I8_HOLD`, `Q4G_I8_TRI`, `Q4G_I8_WIDE` and `Q4G_I8_QUAD` through; without `Q4G_I8=1` an int8 build still times libr4d's exact expert kernels |
 | `tests/quad_check.sh` | the card | `Q4G_I8_QUAD` (int8 expert passes of 4 token rows, i8m4 build) against passes of 2, every int8 type at 1-4 tokens, with the release forms; each pair must print the same checksum |
+| `tests/rows_check.sh [-D...] -- TYPE N K [TOP_K] [M...]` (`tests/rows_check.cpp`) | the card, the SDK image | whether a token's expert output depends on how many tokens share the step: a routing like the model's, every row of an M-token launch against the same token alone, bit for bit, at M = 1-16, with the experts touched and the time; exit 1 on a difference. `tools/concurrency/rows_checks.sh` runs it on every int8 type with the release forms |
+| `tests/conc_bench.py ref OUT` / `conc N OUT REF` | a running server | N requests at once: each one's tok/s and text against the same request alone, the total tok/s, drafts accepted ([tools/concurrency/RUNBOOK.md](../tools/concurrency/RUNBOOK.md)) |
 | `tests/gemv_bench.sh` | the card | the dense decode rows, with checksums |
-| `tests/hc_bench.sh N HC LOWRANK ITERS` (`tests/hc_bench.cpp`) | the card, the SDK image | the plugin's hc forms (HC0, HC1, HC2) against libr4d's own `hc_read` and `hc_write_read`, every output byte at 1-8 rows, and a time a launch; it must end `all identical`. The served shape is `2560 4 320 200` |
+| `tests/hc_bench.sh N HC LOWRANK ITERS` (`tests/hc_bench.cpp`) | the card, the SDK image | the plugin's hc forms (HC0, HC1, HC2) against libr4d's own `hc_read` and `hc_write_read`, every output byte at 1-8 rows (1-16 on a `-DQ4G_HC_MAXM=16` build with `Q4G_HC_ROWS=16`), every row against itself alone, and a time a launch; it must end `all identical`. The served shape is `2560 4 320 200` |
 | `tests/wmma_peak.cpp` | the card | sustained matrix-core rate (bf16, f16, fp8, int8) |
 | `tests/mtp_bench.py`, `tests/mtp_sweep.sh`, `tests/mtp_sweep.py`, `tests/mtp_sweep_report.py` | the card | greedy decode speed and draft acceptance on code, prose, tool-call and long prompts; the MTP depth sweep (the long prompt is `build/sweep/long-context.txt`, a ~32K-token file you supply) |
 | `tests/speed_table.sh` | the card, `betterbench` | BetterBench quick runs at depth 0 and 1 |
