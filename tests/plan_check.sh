@@ -19,7 +19,7 @@ rc=0
 podman run --rm --network none --memory 4g --entrypoint /opt/radiance/bin/rad-convert \
     -v "$here/build:/b:ro" -v "$work:/w" -v "$(dirname "$gguf"):/m:ro" \
     -e RADIANCE_HOME=/b/cmake/radiance_home:/b/stub_home:/opt/radiance/share/radiance \
-    docker.io/stilldeadcode/radiance:2.9.0 \
+    docker.io/stilldeadcode/radiance:2.10.1 \
     /w/skel --recipe /w/skel/recipe.txt --plan-only --cpu --sources /w/sources.jsonl \
     -o /w/model.rad "$@" > "$work/plan.log" 2>&1 || rc=$?
 tail -30 "$work/plan.log"

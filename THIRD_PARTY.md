@@ -4,7 +4,7 @@ This repository is licensed under Apache-2.0 (`LICENSE`, `NOTICE`). Third-party 
 licences below.
 
 Everything listed here was copied or adapted from **Radiance 2.9.0** (tag `v2.9.0`, commit
-`acd90986`, <https://codeberg.org/StillDeadcode/radiance>, Apache-2.0, Copyright 2026 Deadcode and
+`acd90986`) and **2.10.0** (tag `v2.10.0`, commit `666dc202`; each section below says which) (<https://codeberg.org/StillDeadcode/radiance>, Apache-2.0, Copyright 2026 Deadcode and
 the Radiance contributors), which itself carries code from **llama.cpp / ggml** (MIT, Copyright (c)
 2023-2026 The ggml authors) and from **mikoskinen/r9700-exact-serving** (Apache-2.0, Copyright 2026
 Mikael Koskinen). Nothing is taken from radiance-ktq or from any other project.
@@ -17,7 +17,7 @@ Texts kept in this repository:
 | `NOTICE.radiance` | the parts of Radiance's NOTICE file that apply to what is copied here (Apache-2.0 section 4(d)); the full file is upstream |
 | `plugins/q4g_kernels/LICENSE.radiance`, `plugins/qwen4exp_gguf/LICENSE.radiance`, `vendor/libquant/LICENSE.radiance` | the Apache-2.0 text, one beside each directory of copied code (identical files) |
 
-## Files copied unchanged from Radiance 2.9.0
+## Files copied unchanged from Radiance 2.10.0
 
 | here | Radiance path | notes |
 |---|---|---|
@@ -28,7 +28,7 @@ Texts kept in this repository:
 | `plugins/q4g_kernels/r4d_q8.h`, `r4d_fwht.h` | `libr4d/` same names | the int8 and E4M3 row quantisers (and the rotation) that `q4g_hc.hip`'s up-mix writes with |
 | `vendor/libquant/lq_ggml_planes.h`, `lq_ggml_port.h`, `lq_ggml_tables.cpp` | `libquant/` same names | llama.cpp / ggml code (MIT, notice in the files and in `LICENSE.llama-cpp`) |
 
-## Files adapted from Radiance 2.9.0 (changed; each carries a "MODIFIED" line at the top)
+## Files adapted from Radiance (2.10.0 for the headers; the .hip and layout files from 2.9.0) (changed; each carries a "MODIFIED" line at the top)
 
 | here | Radiance path | what changed |
 |---|---|---|
@@ -58,7 +58,7 @@ against Radiance's plugin ABI and use its names, and the decoders follow llama.c
 
 | thing | source | licence | note |
 |---|---|---|---|
-| Radiance 2.9.0 runtime image | `docker.io/stilldeadcode/radiance:2.9.0` | Apache-2.0 (plus its own third-party notices) | pulled, not bundled |
+| Radiance 2.10.1 runtime image | `docker.io/stilldeadcode/radiance:2.10.1` | Apache-2.0 (plus its own third-party notices) | pulled, not bundled |
 | ROCm dev image | `docker.io/rocm/dev-ubuntu-24.04:10.1.0-full` | various (AMD ROCm, Ubuntu) | pulled at build |
 | llama.cpp `libggml-base.so` | llama.cpp release builds, tested with b12738 | MIT | reference decoder for the checks; you supply it |
 | Qwen3.8-Flash-Next GSQ-RCO Coder GGUF | <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF> | the card says **Apache-2.0**; its base model `Qwen/Qwen3.8-Flash-Next` is under the **Qwen Community License 1.0** | link only. The two do not obviously agree: read both cards before redistributing anything derived from the weights, including a converted `.rad` |

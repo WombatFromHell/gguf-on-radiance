@@ -10,7 +10,7 @@ defs="-DQ4G_I8"; while [ $# -gt 0 ] && [ "${1#-D}" != "$1" ]; do defs="$defs $1"
 mkdir -p "$here/build"
 exec podman run --rm --network none --name q4g-gemvbench --memory 8g \
   --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
-  -v "$here:/p" localhost/radiance-sdk:2.9.0 sh -ec '
+  -v "$here:/p" localhost/radiance-sdk:2.10.1 sh -ec '
     k=/p/plugins/q4g_kernels; b=/p/build/gemv_bench'"$(echo $defs | tr -dc 'A-Za-z0-9=' | sed 's/^/_/')"'
     if [ ! -x $b ] || [ -n "$(find $k /p/tests/gemv_bench.cpp /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then
       hipcc --offload-arch=gfx1201 -O3 -std=c++20 -ffp-contract=off '"$defs"' -I $k -I /opt/radiance/include/radiance \

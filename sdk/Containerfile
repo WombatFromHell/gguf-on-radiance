@@ -1,9 +1,9 @@
-# SDK builder for out-of-tree Radiance 2.9.0 plugins.
+# SDK builder for out-of-tree Radiance 2.10.1 plugins.
 # The installed prefix is copied from the published runtime image, not rebuilt: its headers are
-# byte-identical to the v2.9.0 source (acd90986), so a plugin built here sees exactly the ABI the
+# byte-identical to the v2.10.1 source (fb0b4a3c), so a plugin built here sees exactly the ABI the
 # stock engine was built with. Base image, g++-14 and C++ settings follow Radiance's Dockerfile.
 # Device code built here uses ROCm's stock clang, not Radiance's repeatable-VOPD rebuild.
-FROM docker.io/stilldeadcode/radiance:2.9.0 AS stock
+FROM docker.io/stilldeadcode/radiance:2.10.1 AS stock
 
 FROM docker.io/rocm/dev-ubuntu-24.04:10.1.0-full
 RUN apt-get update \

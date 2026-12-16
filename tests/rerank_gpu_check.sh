@@ -12,7 +12,7 @@ args=""
 for a in "$@"; do args="$args /p/$(realpath --relative-to="$here" "$a")"; done
 exec podman run --rm --network none --name q4g-rrcheck --memory 8g \
   --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
-  -v "$here:/p" localhost/radiance-sdk:2.9.0 sh -ec '
+  -v "$here:/p" localhost/radiance-sdk:2.10.1 sh -ec '
     k=/p/plugins/q4g_kernels
     b=/p/build/rerank_gpu_check
     if [ ! -x $b ] || [ -n "$(find $k /p/tests/rerank_gpu_check.cpp /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then

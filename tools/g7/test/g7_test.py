@@ -267,7 +267,7 @@ check("verify_planes: FAIL when the experts did not move", r.returncode != 0)
 
 # ---- 5. rule syntax in the Radiance image
 if DOCKER:
-    IMG = os.environ.get("IMAGE", "mirror.gcr.io/stilldeadcode/radiance:2.9.0")
+    IMG = os.environ.get("IMAGE", "mirror.gcr.io/stilldeadcode/radiance:2.10.1")
     for v in ("e3", "e3d4", "e2"):
         d = os.path.join(T, "dock-" + v)
         os.makedirs(os.path.join(d, "ck"))

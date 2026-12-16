@@ -12,7 +12,7 @@ mkdir -p "$here/build"
 exec podman run --rm --network none --name q4g-moebench --memory 8g ${Q4G_IQ2S_SB2:+-e Q4G_IQ2S_SB2=$Q4G_IQ2S_SB2} \
   ${Q4G_I8:+-e Q4G_I8=$Q4G_I8} ${Q4G_I8_QUAD:+-e Q4G_I8_QUAD=$Q4G_I8_QUAD} ${Q4G_I8_HOLD:+-e Q4G_I8_HOLD=$Q4G_I8_HOLD} ${Q4G_I8_TRI:+-e Q4G_I8_TRI=$Q4G_I8_TRI} ${Q4G_I8_WIDE:+-e Q4G_I8_WIDE=$Q4G_I8_WIDE} \
   --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
-  -v "$here:/p" localhost/radiance-sdk:2.9.0 sh -ec '
+  -v "$here:/p" localhost/radiance-sdk:2.10.1 sh -ec '
     k=/p/plugins/q4g_kernels; b=/p/build/moe_bench'"${defs:+_$(echo $defs | tr -dc 'A-Za-z0-9=')}"'
     if [ ! -x $b ] || [ -n "$(find $k /p/tests/moe_bench.cpp /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then
       hipcc --offload-arch=gfx1201 -O3 -std=c++20 -ffp-contract=off '"$defs"' -I $k -I /opt/radiance/include/radiance \

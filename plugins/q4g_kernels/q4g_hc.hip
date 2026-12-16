@@ -2,7 +2,7 @@
  * plugin rows behind the switch Q4G_HC (q4g_plugin.cpp). Off (0, the default) the rows are not
  * declared and Radiance serves these ops as before.
  *
- * MODIFIED from Radiance 2.9.0's libr4d/r4d_hc_bf16.hip (tag v2.9.0, commit acd90986, Apache-2.0,
+ * MODIFIED from Radiance 2.9.0's libr4d/r4d_hc_bf16.hip (tag v2.9.0, commit acd90986; rotated-only outputs as in v2.10.0, 666dc202, Apache-2.0,
  * LICENSE.radiance): only the bf16 per-row decode path is kept (the E4M3, tiled, prefill and G/S
  * forms are left out), the kernels carry a q4g_ prefix, and the forms below are added. The kept
  * bodies are Radiance's text with the E4M3 branches removed; their comments are Radiance's.
@@ -967,7 +967,7 @@ __device__ __forceinline__ void hc_up_mix_body(const unsigned short* __restrict_
         acc *= inv_hc;
         x[r * xrow + i] = f2bf(acc);
     }
-    if (!q || !ctr) return;
+    if ((!q && !rq) || !ctr) return;
 
     /* The group's last workgroup quantises it: kUpTB / ipb of them cover one group of a row group. */
     const int nb = kUpTB / ipb;
@@ -999,9 +999,11 @@ __device__ __forceinline__ void hc_up_mix_body(const unsigned short* __restrict_
     m = r4d_wave_max(m);
     const float sc  = m > 0.0f ? m * (1.0f / q8_top<I8>()) : 1.0f;
     const float inv = 1.0f / sc;
-    if (lane == 0) qs[r * srow + base / kUpTB] = sc;
-    const uint32_t pk = q8_pack4<I8>(v[0], v[1], v[2], v[3], inv);
-    *(unsigned*)(q + r * qrow + base + lane * 4) = (unsigned)pk;
+    if (q) {
+        if (lane == 0) qs[r * srow + base / kUpTB] = sc;
+        const uint32_t pk = q8_pack4<I8>(v[0], v[1], v[2], v[3], inv);
+        *(unsigned*)(q + r * qrow + base + lane * 4) = (unsigned)pk;
+    }
     if (rq) hc_rot_group<I8>(v, lane, rq + r * rqrow + base, rqs + r * rsrow + base / kUpTB);
 }
 
@@ -1117,26 +1119,28 @@ void q4g_hc_mix_kernel(const unsigned short* __restrict__ h, const float* __rest
         }
         s_x[tid] = acc;
     }
-    if (!q) return;
+    if (!q && !rq) return;
     __syncthreads();
+    if (q) {
 
-    /* Quantise what was written: `s_x` is narrowed to bf16 first, as the reference reads it back. */
-    float m = 0.0f;
-    for (int t = tid; t < kUpTB; t += kThreads) m = fmaxf(m, fabsf(nbf(s_x[t])));
-    m = r4d_wave_max(m);
-    if (lane == 0) s_amax[wave] = m;
-    __syncthreads();
-    float amax = 0.0f;
-    for (int k = 0; k < kWaves; ++k) amax = fmaxf(amax, s_amax[k]);
-    const float sc  = amax > 0.0f ? amax * (1.0f / q8_top<I8>()) : 1.0f;
-    const float inv = 1.0f / sc;
-    if (tid == 0) qs[r * srow + blockIdx.y] = sc;
-    if (tid < kUpTB / 4) {
-        const long c0 = i0 + (long)tid * 4;
-        float v[4];
-        for (int j = 0; j < 4; ++j) v[j] = (c0 + j) < n ? nbf(s_x[tid * 4 + j]) : 0.0f;
-        const uint32_t pk = q8_pack4<I8>(v[0], v[1], v[2], v[3], inv);
-        if (c0 < n) *(unsigned*)(q + r * qrow + c0) = (unsigned)pk;
+        /* Quantise what was written: `s_x` is narrowed to bf16 first, as the reference reads it back. */
+        float m = 0.0f;
+        for (int t = tid; t < kUpTB; t += kThreads) m = fmaxf(m, fabsf(nbf(s_x[t])));
+        m = r4d_wave_max(m);
+        if (lane == 0) s_amax[wave] = m;
+        __syncthreads();
+        float amax = 0.0f;
+        for (int k = 0; k < kWaves; ++k) amax = fmaxf(amax, s_amax[k]);
+        const float sc  = amax > 0.0f ? amax * (1.0f / q8_top<I8>()) : 1.0f;
+        const float inv = 1.0f / sc;
+        if (tid == 0) qs[r * srow + blockIdx.y] = sc;
+        if (tid < kUpTB / 4) {
+            const long c0 = i0 + (long)tid * 4;
+            float v[4];
+            for (int j = 0; j < 4; ++j) v[j] = (c0 + j) < n ? nbf(s_x[tid * 4 + j]) : 0.0f;
+            const uint32_t pk = q8_pack4<I8>(v[0], v[1], v[2], v[3], inv);
+            if (c0 < n) *(unsigned*)(q + r * qrow + c0) = (unsigned)pk;
+        }
     }
     /* The rotated codes from the same narrowed values; the launch requires whole groups. */
     if (rq && wave == 0) {
@@ -1330,10 +1334,13 @@ static int hc_read_impl(const RadArgs* a, RadStream s, const RadTensor* injp) {
     if ((q != nullptr) != (qs != nullptr)) return R4D_NO(RAD_E_INVAL);
     if (q && q->dtype != RAD_F8E4M3 && q->dtype != RAD_I8) return R4D_NO(RAD_E_DTYPE);
     if (q) R4D_DT(qs, RAD_F32);
-    const bool i8 = q && q->dtype == RAD_I8;
-    if ((rq != nullptr) != (rqs != nullptr) || (rq && !q)) return R4D_NO(RAD_E_INVAL);
+    if ((rq != nullptr) != (rqs != nullptr)) return R4D_NO(RAD_E_INVAL);
+    if (rq && rq->dtype != RAD_F8E4M3 && rq->dtype != RAD_I8) return R4D_NO(RAD_E_DTYPE);
+    /* Radiance 2.10.0 asks for the rotated codes alone (no q) where the connection feeds only them. */
+    const bool i8 = q ? (q->dtype == RAD_I8) : (rq && rq->dtype == RAD_I8);
+    const bool any_q = q != nullptr || rq != nullptr;
     if (rq) {
-        if (rq->dtype != (i8 ? (uint32_t)RAD_I8 : (uint32_t)RAD_F8E4M3)) return R4D_NO(RAD_E_DTYPE);
+        if (q && rq->dtype != q->dtype) return R4D_NO(RAD_E_DTYPE);
         R4D_DT(rqs, RAD_F32);
     }
 
@@ -1372,6 +1379,7 @@ static int hc_read_impl(const RadArgs* a, RadStream s, const RadTensor* injp) {
     }
     long long rqrow = 0, rsrow = 0;
     if (rq) {
+        if (r4d_geti_or(a, "group", 0) != kFp8Grp) return R4D_NO(RAD_E_SHAPE);
         long long qrows = 0, srows = 0;
         rqrow = r4d_rows_pitch(rq, n, &qrows);
         rsrow = r4d_rows_pitch(rqs, n / kFp8Grp, &srows);
@@ -1410,7 +1418,7 @@ static int hc_read_impl(const RadArgs* a, RadStream s, const RadTensor* injp) {
         aw = inj && inj->data != injp->data && x->data != h->data
              && ipb_ > 0 && (kUpTB % ipb_) == 0 && (n % ipb_) == 0
              && ((rows + rg_ - 1) / rg_) * (n / kUpTB) <= (long long)kMaxMixCtr
-             && (!q || hc_mix_ctr(s) != nullptr) && ubytes >= rows * HN * 2;
+             && (!any_q || hc_mix_ctr(s) != nullptr) && ubytes >= rows * HN * 2;
         if (!aw) {
             const unsigned wb = (unsigned)((n + kThreads - 1) / kThreads);
 #define Q4G_HCW_F(CH_)                                                                           \
@@ -1457,7 +1465,7 @@ static int hc_read_impl(const RadArgs* a, RadStream s, const RadTensor* injp) {
                 upd, (unsigned short*)x->data,                                                   \
                 q ? (unsigned char*)q->data : nullptr, q ? (float*)qs->data : nullptr,           \
                 rq ? (unsigned char*)rq->data : nullptr, rq ? (float*)rqs->data : nullptr,       \
-                q ? fctr : nullptr, (long)rows, (long)n, (int)hc, (long)lr,                      \
+                any_q ? fctr : nullptr, (long)rows, (long)n, (int)hc, (long)lr,                      \
                 (long)hrow, (long)xrow, (long)qrow, (long)srow, (long)rqrow,                     \
                 (long)rsrow, wadd, fctr + kMaxMixCtr, na, gxa, gxb, nbf_,                        \
                 WR_ ? (const unsigned short*)x->data : nullptr,                                  \
@@ -1528,7 +1536,7 @@ static int hc_read_impl(const RadArgs* a, RadStream s, const RadTensor* injp) {
     const long long slots = ((rows + hc_up_rg(rows, lr) - 1) / hc_up_rg(rows, lr)) * (n / kUpTB);
     unsigned int* mctr = nullptr;
     bool fused = ipb > 0 && (kUpTB % ipb) == 0 && (n % ipb) == 0 && slots <= (long long)kMaxMixCtr;
-    if (fused && q) {
+    if (fused && any_q) {
         mctr = hc_mix_ctr(s);
         fused = (mctr != nullptr);
     }

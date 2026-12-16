@@ -15,5 +15,5 @@ python3 -I "$here/tools/skeleton.py" "$gguf" "$work/skel" --mmproj "$mm" \
 podman run --rm --network none --memory 24g --name q4g-convert --entrypoint /opt/radiance/bin/rad-convert \
     -v "$here/build:/b:ro" -v "$work:/w" -v "$(dirname "$gguf"):/m:ro" -v "$(dirname "$out"):/o" \
     -e RADIANCE_HOME=/b/cmake/radiance_home:/b/stub_home:/opt/radiance/share/radiance \
-    docker.io/stilldeadcode/radiance:2.9.0 \
+    docker.io/stilldeadcode/radiance:2.10.1 \
     /w/skel --recipe /w/skel/recipe.txt --cpu -o "/o/$(basename "$out")" > "$work/convert.log" 2>&1

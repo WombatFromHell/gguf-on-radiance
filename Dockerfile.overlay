@@ -1,0 +1,7 @@
+# Stock Radiance with the prebuilt plugins baked in. Build from an unpacked release tarball:
+#   docker build -f Dockerfile.overlay -t gguf-on-radiance:2.10.1 gguf-on-radiance-*-gfx1201/
+# The ENV lines are serve/coder-default.env's switches; keep them in step.
+FROM docker.io/stilldeadcode/radiance:2.10.1
+COPY radiance_home /opt/gguf-on-radiance
+ENV RADIANCE_HOME=/opt/gguf-on-radiance:/opt/radiance/share/radiance \
+    Q4G_I8=1 RADIANCE_AQL_HOST_CHAIN=1 Q4G_I8_TRI=1 Q4G_I8_WIDE=1 Q4G_I8_HOLD=3 Q4G_HC=2 Q4G_DRAFT_RERANK=1

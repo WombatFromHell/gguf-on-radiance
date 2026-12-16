@@ -10,7 +10,7 @@ mkdir -p "$here/build"
 python3 -I "$here/tests/jobs.py" "$gguf" > "$here/build/jobs.txt"
 podman run --rm --network none \
   -v "$here:/p" -v "$radiance:/radiance:ro" -v "$llama:/llama:ro" -v "$(dirname "$gguf"):/data:ro" \
-  localhost/radiance-sdk:2.9.0 sh -ec '
+  localhost/radiance-sdk:2.10.1 sh -ec '
     cmake -G Ninja -S /p -B /p/build/cmake -Dradiance_DIR=/opt/radiance/lib/cmake/radiance > /p/build/configure.log
     cmake --build /p/build/cmake -j2
     so=$(find /p/build/cmake -name "*ggufimport*.so" | head -1)

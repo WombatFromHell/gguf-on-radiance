@@ -13,7 +13,7 @@ python3 -I "$here/tests/tok_corpus.py" "$work/corpus"
 cp "$here/tools/skeleton.py" "$work/corpus/large_py.txt"
 cp "$work/tok/chat_template.jinja" "$work/corpus/template.txt"
 podman run --rm --network none -v "$llama:/llama:ro" -v "$work:/data" -e LD_LIBRARY_PATH=/llama \
-  localhost/radiance-sdk:2.9.0 sh -ec 'for f in /data/corpus/*; do
+  localhost/radiance-sdk:2.10.1 sh -ec 'for f in /data/corpus/*; do
     /llama/llama-tokenize -m /data/vocab.gguf -f "$f" --ids --no-bos --no-escape --log-disable 2>/dev/null |
       tail -1 > "/data/ids/${f##*/}.list"; done'
 python3 -I - "$work/ids" <<'PY'
@@ -25,5 +25,5 @@ for name in os.listdir(sys.argv[1]):
         open(path[:-5] + ".ids", "wb").write(struct.pack(f"<{len(ids)}i", *ids))
 PY
 # rad-tokcheck calls its external reference "huggingface"; here those ids are llama.cpp's.
-podman run --rm --network none -v "$work:/data:ro" localhost/radiance-sdk:2.9.0 sh -c \
+podman run --rm --network none -v "$work:/data:ro" localhost/radiance-sdk:2.10.1 sh -c \
   '/opt/radiance/bin/rad-tokcheck --hf-dir /data/ids --turns 0 --repeat 1 /data/tok/tokenizer.json /data/corpus/*'

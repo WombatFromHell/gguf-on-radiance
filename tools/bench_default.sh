@@ -46,7 +46,7 @@ has_out=0; grep -q -- '--out' <<< "$help" && has_out=1
 echo "== betterbench run ${opts[*]}"
 BETTERBENCH_NO_UPDATE_CHECK=1 "$bb" run --endpoint http://127.0.0.1:5810/v1 --model qwen3.8-flash-next-coder \
   --name "flashnext-coder-$name" "${opts[@]}" \
-  --note engine=radiance --note engine_version=2.9.0 --note quant=iq1_m --note kv=i8 --note spec=mtp1 \
+  --note engine=radiance --note engine_version=2.10.1 --note quant=iq1_m --note kv=i8 --note spec=mtp1 \
   --note tp=1 --note seqs=2 --note ctx=262144 --note vision=ram --note chain=forced --note phase=$phase \
   --note "switches=$(echo "$switches" | sed 's/=1//g; s/ /,/g')" \
   --note patch=qwen4exp_gguf,q4g_kernels,ggufimport,wmma,i8,iq3xxs-i8,chain \

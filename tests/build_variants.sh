@@ -8,12 +8,12 @@
 #                                        steps of up to 16 rows (eight requests at MTP depth 1). Run-time caps Q4G_I8_ROWS
 #                                        (default 16) and Q4G_HC_ROWS (default 8); Q4G_I8_ROWS=2 gives the earlier cap's bits.
 #   i8x     build/cmake-i8x             -DQ4G_I8 -DQ4G_I8_XXS_ALLM: iq3_xxs int8 at any token count, for the KLD test (tests/kld_run.sh)
-# Default: exact and i8. Needs the SDK image (podman build -t localhost/radiance-sdk:2.9.0 -f sdk/Containerfile sdk).
+# Default: exact and i8. Needs the SDK image (podman build -t localhost/radiance-sdk:2.10.1 -f sdk/Containerfile sdk).
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd); cd "$here"
 mkdir -p build/ccache
 build() {  # build DIR "FLAGS"
-  podman run --rm --network none -v "$here:/p" -e CCACHE_DIR=/p/build/ccache localhost/radiance-sdk:2.9.0 sh -c "
+  podman run --rm --network none -v "$here:/p" -e CCACHE_DIR=/p/build/ccache localhost/radiance-sdk:2.10.1 sh -c "
     cmake -G Ninja -S /p -B /p/build/$1 -Dradiance_DIR=/opt/radiance/lib/cmake/radiance \\
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_HIP_COMPILER_LAUNCHER=ccache \\
           '-DCMAKE_CXX_FLAGS=$2' '-DCMAKE_HIP_FLAGS=$2' > /p/build/$1.configure.log &&
