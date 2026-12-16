@@ -35,6 +35,7 @@
 #include "r4d_common.h"
 #include "r4d_emit.h"
 #include "r4d_q8.h"
+#include "q4g_rows.h"
 
 namespace {
 
@@ -1272,8 +1273,12 @@ enum { HCR_INJP = HCR_RS + 1 };
 
 /* LDS for kernel A's bf16 N beside its static planes. */
 static const long kHcLdsMaxHN = (65536 - kHcReadAStaticLds) / (long)sizeof(unsigned short);
-/* The band these rows declare (q4g_plugin.cpp): Radiance's per-row decode kernels serve it. */
-constexpr long long kQ4gHcMaxRows = 8;
+/* The band these rows declare (q4g_plugin.cpp): Radiance's per-row decode kernels serve it, 1..8 rows in Radiance.
+ * Q4G_HC_ROWS (q4g_rows.h, default 8, at most the build's Q4G_HC_MAXM) widens it to 16 for steps of several
+ * sequences: rows 9..16 run the same per-row kernel A and the up-mix in a second row group of up to 8 rows
+ * (hc_up_rg), so each row keeps the sums it has at 8 rows or fewer (tests/hc_bench.cpp checks every row against a
+ * launch of that row alone). Above the cap Radiance's own rows serve, which switch to their tiled forms at 9 rows. */
+static const long long kQ4gHcMaxRows = q4g_hc_rows_cap();
 
 /* The switch, read once; q4g_hc_set_level overrides it (tests). */
 static int g_level = [] {
@@ -1388,7 +1393,7 @@ static int hc_read_impl(const RadArgs* a, RadStream s, const RadTensor* injp) {
     float*          scale = (float*)((unsigned char*)a->scratch + Mband * lr * 2);
     unsigned short* ubuf  = (unsigned short*)((unsigned char*)a->scratch
                                               + Mband * (lr * 2 + kHcMax * 4));
-    const bool ch_dec = chain;            /* rows <= 8 */
+    const bool ch_dec = chain;            /* rows <= kQ4gHcMaxRows */
     const unsigned short* const upd = (const unsigned short*)up->data;
 
     /* hc_write_read: the write rides kernel A (q4g_hc_read_aw_kernel) when kernel B is the fused

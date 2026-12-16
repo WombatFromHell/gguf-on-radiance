@@ -27,15 +27,18 @@ passed to the container with `podman --env-file`.
 
 | setting | key | value |
 |---|---|---|
-| one request at a time | `max-num-seqs` | 1 |
-| context | `max-model-len` | 262144 |
+| two requests at once | `max-num-seqs` | 2 |
+| KV pool, elastic, shared by both | `flex: kv: min-tokens, max-tokens` | 131072, 524288 |
+| context of each request | `max-model-len` | 262144 |
 | MTP depth | `num-speculative-tokens` | 1 |
 | vision tower placement | `vision-tower-placement` | `ram` |
 | KV cache | `kv-cache-dtype` | `i8` |
 | weight placement | `placement` | `expert_tiered`: experts that don't fit in VRAM live in the host pool |
-| host pool | `host-pool-mib` | 4096 |
+| host pool | `host-pool-mib` | 8192 (4096 before the KV pool was raised) |
 | n-gram table | `ngram-placement` | `disk`: read through the page cache |
 | prefix cache | `prefix-cache-mib` | 1024 |
+| prefill beside decode | `busy-prefill-chunk`, `prefill-interleave`, `prefill-room-gate`, `preempt-wait-ms` | 1024, `auto:0.25`, `on`, 30000 |
+| sampling defaults | `defaults:` | temp 1.0, top-p 0.95, top-k 20; request fields override |
 | VRAM left free | `gpu-headroom-mib` | 96 |
 
 | switch | effect |
@@ -67,6 +70,11 @@ This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchm
 | `Q4G_NO_CHAIN=1` | the plugin answers "no chaining" for every row |
 | `Q4G_FORCE_DECODE=1` | test only: the decode kernels on prompts too (KLD) |
 | `Q4G_HC=1` | test only: the plugin's hc rows with Radiance's kernels copied as they are (HC0); proves the rows, no gain |
+| `max-num-seqs: 2` (YAML) | two requests at once; needs the int8 cap at 4 rows (the default). Measured in [CONCURRENCY.md](CONCURRENCY.md#measured-two-slots-16-dec-2026) |
+| `Q4G_I8_ROWS=N` | the most token rows a step may have and still take the int8 expert kernels (default: the build's `-DQ4G_I8_MAXM`, 4 unless set). For S requests at once set 2 S, on a build of at least that ([CONCURRENCY.md](CONCURRENCY.md)) |
+| `Q4G_HC_ROWS=N` | the most rows the plugin's hc rows take (default 8; up to 16 on a `-DQ4G_HC_MAXM=16` build) |
+| `Q4G_MOE_CHAIN_ROWS=N` | the most token rows of an expert step that launch chained (default 4); speed only |
+| `Q4G_MOE_MIXED_SPLIT=1` | in a step that mixes one request's prompt with others' decode, give the decode rows (up to 16) a routed-expert pass of their own, so their experts take the decode kernels ([CONCURRENCY.md](CONCURRENCY.md)); off by default |
 | `RAD_R4D_TRACE=1` | `tools/serve.sh` passes it through: a row that refuses its operands prints the exact check (`[r4d] FILE:LINE refused`) |
 
 The switches of ideas that were tried and dropped stay in the code, off by default, and are listed in

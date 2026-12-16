@@ -1,0 +1,11 @@
+run: two slots (max-num-seqs 2) with a concurrency sweep at 1 and 2 requests
+date: 2026-12-16T16:38+10:00
+plugins: the -DQ4G_I8 -DQ4G_I8_MAXM=4 build of commit 6897baa (the default build from e335051 sets the same cap)
+config: coder-two-slot.yaml
+switches: Q4G_I8=1 Q4G_I8_ROWS=4 RADIANCE_AQL_HOST_CHAIN=1 Q4G_I8_TRI=1 Q4G_I8_WIDE=1 Q4G_I8_HOLD=3 Q4G_HC=2 Q4G_DRAFT_RERANK=1
+served by: llama-swap (endpoint 127.0.0.1:1234)
+betterbench: BetterBench 0.6.1, --config config.json (concurrency levels 1 and 2, 48 requests a level),
+  20 measured passes a category (3 warm-up), prefill 8 runs a depth (2 warm-up)
+exit: 0
+note: a request for another model arrived in the first minutes and llama-swap swapped the server out and back once.
+  One chat request waited 54 s for its first token (chat TTFT p99); no other request was affected.

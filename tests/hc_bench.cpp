@@ -1,11 +1,14 @@
 /* hc_bench -- the q4g hc_read / hc_write_read decode forms (Q4G_HC, q4g_hc.hip) against each other and,
  * where the SDK's libr4d can be loaded, against Radiance's own entry points, outside the server.
  *   hc_bench [N HC LOWRANK] [ITERS]          default 2560 4 320 200
- * For each M in 1 2 4 7 8, each output form (no q, i8 q, i8 q + rotated q, e4m3 q) and both ops, it runs
- * HC0 (copy), HC1 (preload) and HC2 (fused, also with its row limit at 8), compares every output byte
- * (x, inj, q, scale, rq, rscale, and h for hc_write_read) with HC0 and with libr4d, and times each form
- * (median microseconds a launch over batches of ITERS). Exit status 1 on any byte that differs.
- * Built by tests/hc_bench.sh. */
+ * For each M in 1 2 4 7 8 (and 9 12 16 when the plugin's rows take them: Q4G_HC_ROWS=16 in a -DQ4G_HC_MAXM=16 build),
+ * each output form (no q, i8 q, i8 q + rotated q, e4m3 q) and both ops, it runs HC0 (copy), HC1 (preload) and HC2
+ * (fused, also with its row limit at 8), compares every output byte (x, inj, q, scale, rq, rscale, and h for
+ * hc_write_read) with HC0 and with libr4d, and times each form (median microseconds a launch over batches of ITERS).
+ * Above 8 rows libr4d's own rows are its tiled forms, another order, so there libr4d is shown but not compared.
+ * Row check (the "rows" column): for M > 1 each q4g form's M-row launch must give every row the bytes that M launches
+ * of that row alone give, so a sequence's bytes do not depend on how many others share the step.
+ * Exit status 1 on any byte that differs. Built by tests/hc_bench.sh. */
 #include <hip/hip_runtime.h>
 #include <dlfcn.h>
 #include <algorithm>
@@ -18,6 +21,7 @@
 #include <string>
 #include <vector>
 #include "rad_abi.h"
+#include "q4g_rows.h"
 
 extern "C" int q4g_hc_read(const RadArgs*, RadStream);
 extern "C" int q4g_hc_write_read(const RadArgs*, RadStream);
@@ -54,7 +58,7 @@ int main(int argc, char** argv) {
     const long HC = argc > 3 ? std::atol(argv[2]) : 4;
     const long LR = argc > 3 ? std::atol(argv[3]) : 320;
     const int  IT = argc > 4 ? std::atoi(argv[4]) : argc == 2 ? std::atoi(argv[1]) : 200;
-    const long HN = N * HC, MMAX = 8, G = 128;
+    const long HN = N * HC, MMAX = 16, G = 128;
 
     /* libr4d, if the SDK has it: Radiance's own entry points are the reference. */
     LaunchFn ref_read = nullptr, ref_wread = nullptr; ScratchFn ref_scr = nullptr;
@@ -87,10 +91,13 @@ int main(int argc, char** argv) {
     const int qforms = 4;   /* 0 none, 1 i8, 2 i8 + rotated, 3 e4m3 */
     const char* qname[] = { "no q", "i8 q", "i8 q+rot", "e4m3 q" };
     int bad = 0;
-    std::printf("%-14s %-9s %2s  %9s %9s %9s %9s %9s  %s\n", "op", "q", "M", "libr4d", "HC0", "HC1", "HC2", "HC2@8", "bytes");
+    const long cap = q4g_hc_rows_cap();
+    std::printf("plugin hc rows up to %ld (Q4G_HC_ROWS; build cap %d)\n", cap, Q4G_HC_MAXM);
+    std::printf("%-14s %-9s %2s  %9s %9s %9s %9s %9s  %-5s %s\n", "op", "q", "M", "libr4d", "HC0", "HC1", "HC2", "HC2@8", "rows", "bytes");
     for (int op = 0; op < 2; ++op)
     for (int qf = 0; qf < qforms; ++qf)
-    for (long M : { 1L, 2L, 4L, 7L, 8L }) {
+    for (long M : { 1L, 2L, 4L, 7L, 8L, 9L, 12L, 16L }) {
+        if (M > cap) continue;
         const uint32_t qdt = qf == 3 ? RAD_F8E4M3 : RAD_I8;
         auto pi = [](const char* k, long long v) { RadParam r{}; r.key = k; r.kind = RAD_P_INT; r.ival = v; return r; };
         auto ps = [](const char* k, const char* v) { RadParam r{}; r.key = k; r.kind = RAD_P_STR; r.sval = v; return r; };
@@ -98,18 +105,30 @@ int main(int argc, char** argv) {
         const RadParam par[] = { pi("M", M), pi("n", N), pi("hc", HC), pi("lowrank", LR), pf("eps", 1e-6),
                                  ps("dtype", "bf16"), pf("wadd", 0.0), pi("inject", 1), pi("group", G),
                                  pi("rotate", qf == 2), ps("mix", "bf16") };
-        RadTensor ops[12] = {
-            tensor(h.d, RAD_BF16, { M, HN }, { HN, 1 }), tensor(w.d, RAD_F32, { HN }, { 1 }),
-            tensor(down.d, RAD_BF16, { LR, HN }, { HN, 1 }), tensor(up.d, RAD_BF16, { HN, LR }, { LR, 1 }),
-            tensor(injw.d, RAD_BF16, { HC, HN }, { HN, 1 }), tensor(x.d, RAD_BF16, { M, N }, { N, 1 }),
-            tensor(inj.d, RAD_BF16, { M, HC }, { HC, 1 }),
-            tensor(qf ? q.d : nullptr, qdt, { M, N }, { N, 1 }), tensor(qf ? qs.d : nullptr, RAD_F32, { M, N / G }, { N / G, 1 }),
-            tensor(qf == 2 ? rq.d : nullptr, qdt, { M, N }, { N, 1 }),
-            tensor(qf == 2 ? rqs.d : nullptr, RAD_F32, { M, N / G }, { N / G, 1 }),
-            tensor(injp.d, RAD_BF16, { M, HC }, { HC, 1 }) };
+        /* The operands of rows [r0, r0 + m). */
+        auto at = [](const Buf& b, long off) { return b.d ? (void*)((char*)b.d + off) : nullptr; };
+        auto make_ops = [&](RadTensor* o, long m, long r0) {
+            o[0] = tensor(at(h, r0 * HN * 2), RAD_BF16, { m, HN }, { HN, 1 }); o[1] = tensor(w.d, RAD_F32, { HN }, { 1 });
+            o[2] = tensor(down.d, RAD_BF16, { LR, HN }, { HN, 1 }); o[3] = tensor(up.d, RAD_BF16, { HN, LR }, { LR, 1 });
+            o[4] = tensor(injw.d, RAD_BF16, { HC, HN }, { HN, 1 }); o[5] = tensor(at(x, r0 * N * 2), RAD_BF16, { m, N }, { N, 1 });
+            o[6] = tensor(at(inj, r0 * HC * 2), RAD_BF16, { m, HC }, { HC, 1 });
+            o[7] = tensor(qf ? at(q, r0 * N) : nullptr, qdt, { m, N }, { N, 1 });
+            o[8] = tensor(qf ? at(qs, r0 * (N / G) * 4) : nullptr, RAD_F32, { m, N / G }, { N / G, 1 });
+            o[9] = tensor(qf == 2 ? at(rq, r0 * N) : nullptr, qdt, { m, N }, { N, 1 });
+            o[10] = tensor(qf == 2 ? at(rqs, r0 * (N / G) * 4) : nullptr, RAD_F32, { m, N / G }, { N / G, 1 });
+            o[11] = tensor(at(injp, r0 * HC * 2), RAD_BF16, { m, HC }, { HC, 1 });
+        };
+        RadTensor ops[12];
+        make_ops(ops, M, 0);
         /* An absent optional operand is a null data pointer (r4d_opt). */
         RadArgs a{}; a.p = par; a.n_p = (int)(sizeof par / sizeof par[0]);
         a.t = ops; a.n_t = op ? 12 : 11;
+        /* One row alone: M = 1 in the params (the band), the operands at the row. */
+        RadParam par1[sizeof par / sizeof par[0]];
+        std::copy(std::begin(par), std::end(par), par1);
+        par1[0].ival = 1;
+        RadTensor ops1[12];
+        RadArgs a1 = a; a1.p = par1; a1.t = ops1;
         const int64_t need = std::max<int64_t>(q4g_hc_read_scratch(&a), ref_scr ? ref_scr(&a) : 0);
         if (!scr.d || scr.bytes < (size_t)need) { if (scr.d) HIP(hipFree(scr.d)); scr.alloc((size_t)need); }
         a.scratch = scr.d; a.scratch_bytes = need;
@@ -129,7 +148,7 @@ int main(int argc, char** argv) {
         struct Form { const char* name; int level, fmax; bool ref; } forms[] = {
             { "libr4d", 0, 0, true }, { "HC0", 1, 7, false }, { "HC1", 2, 7, false }, { "HC2", 3, 7, false }, { "HC2@8", 3, 8, false } };
         std::vector<uint8_t> base;
-        char cell[5][16]; std::string verdict;
+        char cell[5][16]; std::string verdict, rowcheck = M > 1 ? "same" : "-";
         for (int f = 0; f < 5; ++f) {
             const Form& F = forms[f];
             LaunchFn fn = F.ref ? ref : mine;
@@ -140,6 +159,16 @@ int main(int argc, char** argv) {
             if (rc != RAD_OK) { std::snprintf(cell[f], 16, "rc %d", rc); if (!F.ref) ++bad; continue; }
             HIP(hipDeviceSynchronize());
             const std::vector<uint8_t> o = outputs();
+            /* Rows above 8: libr4d serves them with its tiled forms, so it is no reference there. */
+            if (F.ref && M > 8) { std::snprintf(cell[f], 16, "tiled"); continue; }
+            if (!F.ref && M > 1) {   /* the row check: every row launched alone, one after another, from the same start */
+                reset();
+                int rc1 = RAD_OK;
+                for (long r = 0; r < M; ++r) { make_ops(ops1, 1, r); rc1 |= fn(&a1, nullptr); }
+                HIP(hipDeviceSynchronize());
+                if (rc1 != RAD_OK) { rowcheck = "rc"; ++bad; }
+                else if (outputs() != o) { rowcheck = std::string("DIFF:") + F.name; ++bad; }
+            }
             if (base.empty()) base = o;
             else if (o != base) {
                 size_t first = 0; while (first < o.size() && o[first] == base[first]) ++first;
@@ -161,8 +190,8 @@ int main(int argc, char** argv) {
             std::sort(t.begin(), t.end());
             std::snprintf(cell[f], 16, "%.2f", t[t.size() / 2]);
         }
-        std::printf("%-14s %-9s %2ld  %9s %9s %9s %9s %9s  %s\n", op ? "hc_write_read" : "hc_read", qname[qf], M,
-                    cell[0], cell[1], cell[2], cell[3], cell[4], verdict.empty() ? "identical" : verdict.c_str());
+        std::printf("%-14s %-9s %2ld  %9s %9s %9s %9s %9s  %-5s %s\n", op ? "hc_write_read" : "hc_read", qname[qf], M,
+                    cell[0], cell[1], cell[2], cell[3], cell[4], rowcheck.c_str(), verdict.empty() ? "identical" : verdict.c_str());
     }
     std::printf(bad ? "FAIL: %d\n" : "all identical\n", bad);
     return bad ? 1 : 0;

@@ -788,7 +788,10 @@ struct MoeQ {
     /* The block over the first `T` rows of its buffers, for passes that need fewer rows than the
      * batch (the MTP head's history pass reads its output only at drafting rows). */
     void step_rows(RadCtx* c, int64_t T, const Beside* beside = nullptr,
-                   bool ext_scatter = false) const;
+                   bool ext_scatter = false, int64_t dec_rows = 0) const;
+    /* Where a mixed prefill-and-decode step's decode rows end, when the routed arm should give
+     * them a pass of their own (Q4G_MOE_MIXED_SPLIT=1); 0 otherwise. step_rows() says why. */
+    int64_t mixed_split(const RadBatch* batch, bool ext_scatter) const;
     /* One pass of at most `c.rows` tokens. `own_ar` false: the caller issues the pass's
      * all-reduce itself (issue_ar), as GdnQ::step describes. */
     void pass(RadCtx* c, int64_t T, int64_t r0, int64_t rows, bool own_ar = true,
@@ -3005,17 +3008,50 @@ inline void MoeQ::step(RadCtx* c_, const RadBatch* batch, bool ext_scatter) cons
     /* One pass over the whole step: `split` gives the rows before the checkpoint runs of their
      * own (split_tok). */
     split_tok = cut ? batch->ckpt_cu + 1 : nullptr;
-    step_rows(c_, T, nullptr, ext_scatter);
+    step_rows(c_, T, nullptr, ext_scatter, cut ? 0 : mixed_split(batch, ext_scatter));
     split_tok = nullptr;
 }
 
 inline void MoeQ::step(RadCtx* c_, const RadBatch* batch, const Beside& beside) const {
     vl_mask_ = batch->vl_mask;
-    step_rows(c_, batch->n_tok, &beside);
+    const bool cut = batch->ckpt_cut > 0 && batch->ckpt_cut < batch->n_tok && batch->ckpt_cu;
+    step_rows(c_, batch->n_tok, &beside, false, cut ? 0 : mixed_split(batch, false));
 }
 
-inline void MoeQ::step_rows(RadCtx* c_, int64_t T, const Beside* beside, bool ext_scatter) const {
-    for (int64_t r0 = 0; r0 < T; r0 += c.rows) {
+inline int64_t MoeQ::mixed_split(const RadBatch* batch, bool ext_scatter) const {
+    static const bool on = [] {
+        const char* const e = std::getenv("Q4G_MOE_MIXED_SPLIT");
+        const bool v = e && e[0] == '1';
+        if (v) std::fprintf(stderr, "q4g: Q4G_MOE_MIXED_SPLIT=1: a mixed step's decode rows "
+                                    "get a routed-expert pass of their own\n");
+        return v;
+    }();
+    /* Only where this block routes the step itself: with an external router (or scatter) the
+     * caller wrote ids, sorted and eoff for the whole step, and a pass over part of it would
+     * read them against the wrong rows. */
+    if (!on || batch->phase != RAD_PHASE_MIXED || c.ext_router || ext_scatter) return 0;
+    int64_t D = 0, DT = 0;
+    batch_split(batch, &D, &DT);
+    const int64_t T = batch->n_tok;
+    /* 16 rows is the decode band the expert kernels are built for (q4g_rows.h). */
+    if (D <= 0 || DT <= 0 || DT >= T || DT > 16 || DT > c.rows) return 0;
+    return DT;
+}
+
+inline void MoeQ::step_rows(RadCtx* c_, int64_t T, const Beside* beside, bool ext_scatter,
+                            int64_t dec_rows) const {
+    /* A mixed step puts its decode rows first (batch_split). Passed with the prompt rows, the
+     * routed GEMMs see one pass of T rows and take the prompt kernels, so a decode row's experts
+     * are summed in another order than in a decode-only step. With `dec_rows` the decode rows
+     * get a pass of their own, of the height a decode step of the same sequences has, and the
+     * prompt rows follow in passes of `c.rows` as the checkpoint split above does. This covers
+     * the routed experts only: the step's dense layers still run all T rows. */
+    int64_t r0 = 0;
+    if (dec_rows > 0) {
+        pass(c_, T, 0, dec_rows, true, beside, ext_scatter);
+        r0 = dec_rows;
+    }
+    for (; r0 < T; r0 += c.rows) {
         const int64_t n = (T - r0 < c.rows) ? (T - r0) : c.rows;
         pass(c_, T, r0, n, true, beside, ext_scatter);
     }
