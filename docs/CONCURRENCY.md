@@ -2,7 +2,8 @@
 
 Today the Coder serves one request at a time (`max-num-seqs: 1`). This page says what limits a step of several
 requests, what this branch changes, and what is still open. Figures marked *estimate* come from the cost model at
-the end, not from the card; [tools/concurrency/RUNBOOK.md](../tools/concurrency/RUNBOOK.md) measures them on llama.
+the end, not from the card; [tools/concurrency/RUNBOOK.md](../tools/concurrency/RUNBOOK.md) measures two requests on
+llama (the 4- and 8-request runs are in its version at commit `fedb083`).
 
 A step's token rows are the requests in it times (1 + the draft depth). At MTP depth 1 (served): one request is 2
 rows, two are 4, four are 8, eight are 16.
@@ -163,7 +164,7 @@ of 4:
 A pass is over the rows routed to one expert, not over the step: a 4-row step of two requests runs each expert's
 one or two rows in one pass of 2, with the same kernel, registers and occupancy as one request. Passes of 4 only
 help an expert routed by 3 or 4 rows, which is rare across different requests, and cost the gate_up kernels a fifth to a
-third of their waves; the runbook leaves them off and compares them once at 8 requests.
+third of their waves; the two-slot runbook leaves them off.
 
 **Weight bytes a step against the caches** [estimate: the routed experts are about 26 GB over 48 layers × 256
 experts, 2.1 MB an expert a layer, docs/UNPRUNED.md; distinct experts from random routing]. Dense linears are about
