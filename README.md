@@ -86,6 +86,21 @@ does not touch. So part of the difference is run to run, and the per-category di
 are not gains to quote. A greedy check on the same live server accepted 336 of 364 drafts with rescoring and 315 of
 384 without.
 
+### Two requests at once
+
+BetterBench with its concurrency sweep on two slots (`max-num-seqs: 2`, `Q4G_I8_ROWS=4`), 16 Dec 2026, served
+through llama-swap, 48 requests a level (`benchmark/two-slot/`):
+
+| requests at once | aggregate tok/s | decode per request, tok/s (median) | TTFT p50 |
+|---|---|---|---|
+| 1 | 87.9 | 94.6 | 129 ms |
+| 2 | 119.3 | 63.1 | 147 ms |
+
+Two requests give 1.36 times the total of one, and each runs a third slower. A request's text can differ from what it
+gives alone. Two full-length requests do not run together with `host-pool-mib: 4096`: the KV cache holds at most
+291,500 tokens, and of two 251K-token requests the second waited for the first. More in
+[docs/CONCURRENCY.md](docs/CONCURRENCY.md).
+
 Greedy decode at MTP depth 1 with forced chaining and the 14 Dec switches, before rescoring, 14 Dec 2026
 (`tools/g9/g9_sitting.sh yolo`, 3 rounds, vision tower in VRAM). These are from the run on build `6dd89f4`, whose
 kernels and switches are the 14 Dec release's (`fb9269e`); the three rounds were not repeated on that commit.

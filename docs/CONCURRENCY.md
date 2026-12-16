@@ -220,3 +220,32 @@ the dense layers, the draft) grows less. Rough step times, from the 18.7 ms a st
 All estimates. Experts that live in the host pool (`expert_tiered`, PCIe) make wider steps cost more than this. KV for
 a 262,144-token context already fills most of the card, so several requests may need a shorter `max-model-len` each;
 the runbook checks the engine's plan first.
+
+## Measured: two slots, 16 Dec 2026
+
+One R9700, `max-num-seqs: 2`, `max-model-len` 262,144, the 4-row int8 build, mixed split off.
+
+**Row check.** With the cap at 4, rows are identical at 1 to 4 rows for iq2_s, iq3_s, iq3_xxs, iq4_nl and q2_0. With
+the cap at 2, steps of 3 and 4 rows differ and take about 1.8 to 3.6 times as long.
+
+**BetterBench** (`benchmark/two-slot/`, 20 passes a category, served through llama-swap):
+
+| requests at once | aggregate tok/s | decode per request, tok/s (median) | TTFT p50 |
+|---|---|---|---|
+| 1 | 87.9 | 94.6 | 129 ms |
+| 2 | 119.3 | 63.1 | 147 ms |
+
+Single-stream: 88.8 tok/s weighted decode, 133 ms TTFT p50, prefill 2,123 / 2,546 / 2,733 / 2,831 / 2,968 tok/s at the
+2K to 64K targets. The one-slot release run (15 Dec) gave 91.3 tok/s and 3,137 to 3,216 tok/s prefill. The prefill
+gap is not from the second slot: BetterBench's prefill sweep alone, sent straight to the server twice for each setting,
+gave 2,923 to 3,144 tok/s with one slot and 2,962 to 3,230 with two. Its cause is not known.
+
+**Greedy, two prompts** (code and prose, 600 tokens): 121 to 134 tok/s in total at the 4-row cap, 89 to 93 at a cap of
+2. Each request alone gives the same text on one slot and on two; batched, the text differed at the cap of 4 and of 2.
+
+**Second request 3 s after the first.** `Q4G_MOE_MIXED_SPLIT=1` showed no gain (110 to 112 tok/s with it, 111 to 112
+without), but each run had one mixed step, so this hardly tests it.
+
+**Memory.** The KV cache holds up to 291,500 tokens (4.30 GiB; 262,212 with one slot), 1.1 full-length sessions.
+Experts on the card go from 21.89 to 21.19 GiB. Two 251,060-token requests sent together ran one after the other (first
+token at 177 s and 269 s; one alone 101 s), with no preemption and no error.
