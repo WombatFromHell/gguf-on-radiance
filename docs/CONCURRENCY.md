@@ -95,14 +95,30 @@ Traced from the code, not yet run.
 | accept and roll back | per sequence | | Radiance's scheduler; the delta net takes each sequence's accepted count | the same |
 
 **The main fallback left: a step that mixes one request's prompt with another's decode.** When a request arrives
-while others are generating, the engine can run its prompt chunk in the same step as their decode rows (the
-`RAD_PHASE_MIXED` steps that attention and the delta net split by sequence, `rad_block_gdn_q.h:812-820`). The
-expert block does not split them: it runs one pass over every row of the step (`rad_block_moe_q.h:3006-3009`).
-A prompt chunk is usually far more than 16 tokens, so for that step every decoding request's expert rows take the
-prompt kernels: slower, and other bits, so its text can change from the run alone. Splitting the expert pass at
-the decode rows is a plugin change (two launches in a mixed step); it is not on this branch. How often it happens
-depends on how often requests arrive mid-generation; the runbook's benches start all requests together, so their
-first steps show it.
+while others are generating, the engine runs its prompt chunk in the same step as their decode rows (the
+`RAD_PHASE_MIXED` steps that attention and the delta net split by sequence, `rad_block_gdn_q.h:812-820`). A prompt
+chunk is at least one chunk quantum (the attention block and the delta net's chunk), far more than 16 rows, so in that
+step the decoding requests' rows go through the prompt kernels: slower, and other bits, so their text can change from
+the run alone.
+
+The routed experts now have a split for this, off unless `Q4G_MOE_MIXED_SPLIT=1` (`MoeQ::mixed_split` and
+`step_rows` in `rad_block_moe_q.h`). In a mixed step whose decode rows are 16 or fewer, the expert block runs those
+rows as a pass of their own, the height a decode-only step of the same requests has, so their experts take the decode
+kernels; the prompt rows follow in their own passes, as the checkpoint split already does. It stays off where the
+caller routes the step (an external router or scatter) or a checkpoint cuts the step, and the engine log prints a
+`Q4G_MOE_MIXED_SPLIT=1` line the first time it is used.
+
+What it does not fix: the step's dense layers (the delta net's and attention's projections, the shared expert, the
+hc rows) still run all T rows at once, on the prompt kernels. So a decoding request's text in a mixed step can still
+differ from its run alone; the split removes the expert part of that difference, which is most of the step's
+weights. It also costs something on those steps: the decode rows' experts are read in their own pass, and the
+prompt pass reads most of the same experts again (a 64-row pass, for example, touches about 236 of 256) [estimate: about a sixth
+more expert reads on a mixed step]. Decode-only steps are untouched. Whether it pays is the runbook's step 5b.
+
+Radiance has no switch to keep prompts out of decode steps altogether (its options, read from the 2.9.0 binary).
+`--prefill-interleave N` runs N decode-only steps after each prompt chunk that shares a step with decoding requests,
+which makes mixed steps rarer but leaves the chunk's own step mixed; `--busy-prefill-chunk` caps how much of a shared
+step a chunk takes, down to one quantum. Neither appears in this repo's configs.
 
 **Draft acceptance.** The change touches nothing a single request runs: at one request every decode step is 2 rows,
 under every cap, and with `Q4G_I8_ROWS` unset the served build is as before. Batched, a request's verify rows stay

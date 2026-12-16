@@ -7,8 +7,8 @@ request alone, the total tok/s and the drafts accepted. Background and the open 
 
 Nothing here pushes, changes `serve/`, the model files or the served plugins in `~/engine/releases`. llama-swap is
 stopped for the run and started again at the end with its config as it was (a dated copy is kept first). Everything
-written goes under `$O` and the worktree's `build/`. About 3 h: build 30-60 min (no GPU), kernel checks 15 min,
-the engine's plan 10 min, benches about 90 min.
+written goes under `$O` and the worktree's `build/`. About 3.5 h: build 30-60 min (no GPU), kernel checks 15 min,
+the engine's plan 10 min, benches about 2 h (step 5b included).
 
 ## 0. Card, llama-swap and setup
 
@@ -54,7 +54,7 @@ mkdir -p $WT/build; ln -sfn $R/build/ccache $WT/build/ccache
 H16=$WT/build/cmake-i8m16/radiance_home; ls -d $H16
 ```
 It needs the SDK image `localhost/radiance-sdk:2.9.0` (`podman images | grep radiance-sdk`); if it is missing, build
-it as tools/build.sh does. Both the served build (`i8`) and `i8m16` compiled in the cloud on 16 Dec with the same SDK image, as did
+it as tools/build.sh does. Both the served build (`i8`) and `i8m16` compiled in the cloud on 16 Dec with the same SDK image (again with the mixed-step split), as did
 `tests/rows_check` and `tests/hc_bench` at 16 rows (one warning, `cumode` at `q4g_kernels.hip:965`, which main has
 too), and both builds load in `rad-info --plugins` with the caps read as set. If the build still fails here, stop
 and send `build.log`.
@@ -130,6 +130,25 @@ request against the served release alone (`ref-rel.json`). Also compare `ref-s$n
 2: a difference there comes from `max-num-seqs` alone (Radiance's split-KV sizing), not from batching. In
 `conc-s2-r2.txt`, today's cap, texts are expected to differ and the steps to be slower.
 
+## 5b. Requests that arrive while others generate: the mixed-step split (about 30 min)
+
+Two and four requests started 3 seconds apart, so each later prompt prefills beside the earlier requests' decode, with
+the expert split off and then on (`Q4G_MOE_MIXED_SPLIT=1`):
+```
+for n in 2 4; do
+  rows=$((2 * n)); F="-e Q4G_I8_ROWS=$rows -e Q4G_I8_QUAD=1"
+  srv $H16 $O/cfg-s$n.yaml $O/serve-s$n-st.log $F
+  python3 -I $WT/tests/conc_bench.py conc $n $O/conc-s$n-st.json $O/ref-rel.json --runs 2 --stagger 3 | tee $O/conc-s$n-st.txt; stop
+  srv $H16 $O/cfg-s$n.yaml $O/serve-s$n-split.log $F -e Q4G_MOE_MIXED_SPLIT=1
+  python3 -I $WT/tests/conc_bench.py conc $n $O/conc-s$n-split.json $O/ref-rel.json --runs 2 --stagger 3 | tee $O/conc-s$n-split.txt; stop
+done
+grep -h 'MIXED_SPLIT' $O/serve-s*-split.log | sort | uniq -c
+```
+The split logs must show `q4g: Q4G_MOE_MIXED_SPLIT=1: a mixed step's decode rows get a routed-expert pass of their
+own`; if not, no step mixed (the run line's `mixed` count says so too). Read, with the split off and on: the `mixed`
+step count, the `ms/step`, the `total` tok/s, and which requests say `same text`. The split covers only the experts,
+so `DIFFERS` can remain with it on; fewer differences, or later first differences, show it helping.
+
 ## 6. Put llama back
 
 ```
@@ -141,5 +160,6 @@ The worktree can stay (`git worktree remove build/conc/src` frees it later).
 ## Results to send
 
 `rows-check.txt`, `hc-bench.txt`, step 2's lines, the `check-s*.log` lines from step 4 (and any `max-model-len` you
-changed), `conc-s2.txt`, `conc-s4.txt`, `conc-s8.txt`, `conc-s2-r2.txt`, `conc-s8-c16.txt`, the `ref-s*` against
+changed), `conc-s2.txt`, `conc-s4.txt`, `conc-s8.txt`, `conc-s2-r2.txt`, `conc-s8-c16.txt`, the four `conc-s*-st.txt` and
+`conc-s*-split.txt` files from step 5b, the `ref-s*` against
 `ref-rel` comparison, and any step that stopped with its log.

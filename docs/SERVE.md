@@ -70,6 +70,7 @@ This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchm
 | `Q4G_I8_ROWS=N` | the most token rows a step may have and still take the int8 expert kernels (default: the build's `-DQ4G_I8_MAXM`, 2 when served). For S requests at once set 2 S, on a build of at least that ([CONCURRENCY.md](CONCURRENCY.md)) |
 | `Q4G_HC_ROWS=N` | the most rows the plugin's hc rows take (default 8; up to 16 on a `-DQ4G_HC_MAXM=16` build) |
 | `Q4G_MOE_CHAIN_ROWS=N` | the most token rows of an expert step that launch chained (default 4); speed only |
+| `Q4G_MOE_MIXED_SPLIT=1` | in a step that mixes one request's prompt with others' decode, give the decode rows (up to 16) a routed-expert pass of their own, so their experts take the decode kernels ([CONCURRENCY.md](CONCURRENCY.md)); off by default |
 | `RAD_R4D_TRACE=1` | `tools/serve.sh` passes it through: a row that refuses its operands prints the exact check (`[r4d] FILE:LINE refused`) |
 
 The switches of ideas that were tried and dropped stay in the code, off by default, and are listed in

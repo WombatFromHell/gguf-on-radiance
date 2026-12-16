@@ -1,10 +1,12 @@
 """N requests at once against the server on :5810 (temperature 0), each compared with the same request run alone.
    python3 -I tests/conc_bench.py ref  OUT.json [--long FILE]           # every request alone, one after another
-   python3 -I tests/conc_bench.py conc N OUT.json REF.json [--long FILE] [--runs R]
+   python3 -I tests/conc_bench.py conc N OUT.json REF.json [--long FILE] [--runs R] [--stagger S]
 `ref` runs the 8 requests (four prompts, two nonces each; five with --long) one at a time: the reference text and the
 single-request speed. `conc N` starts the first N of them together, R times (default 2), and for each run prints each
 request's decode tok/s, the total tok/s over the run, the drafts accepted, the step count and time from /metrics, and
 whether each request's text is byte-identical to its reference. The server must allow N sequences (max-num-seqs).
+--stagger S starts request i S*i seconds after the first, so later prompts prefill beside earlier requests' decode
+(the engine's mixed steps, counted as `mixed` from /metrics); without it all N start together.
 Prompts and seed follow tools/drafter/accept/accept_bench.py, so the code prompt compares with its runs."""
 import json, re, sys, threading, time, urllib.request
 BASE = "http://127.0.0.1:5810"
@@ -16,11 +18,12 @@ PROMPTS = [("code", CODE, {}, 600),
            ("prose", "In about 300 words, explain to a newcomer why the sea is salty.", {}, 600),
            ("tool", "Use the write_file tool to create src/stats.py containing mean, median, mode and population standard deviation functions with docstrings.", {"tools": TOOLS}, 600),
            ("sql", "Write a PostgreSQL schema for a small library (books, members, loans) with constraints, then three example queries with comments.", {}, 600)]
-NAMES = ("draft_tokens_total", "draft_accepted_total", "engine_steps_decode_total", "engine_step_seconds_decode_total")
+NAMES = ("draft_tokens_total", "draft_accepted_total", "engine_steps_decode_total", "engine_step_seconds_decode_total",
+         "engine_steps_mixed_total")
 
 def args():
     a = sys.argv[1:]
-    opt = {"--long": None, "--runs": "2"}
+    opt = {"--long": None, "--runs": "2", "--stagger": "0"}
     pos = []
     while a:
         x = a.pop(0)
@@ -64,14 +67,16 @@ def run(key, prompt, extra, mt, out):
     except Exception as e:  # noqa: BLE001 -- report and carry on, so one refused request shows rather than hangs the run
         out[key] = dict(error=repr(e))
 
-def batch(reqs):
+def batch(reqs, stagger=0.0):
     out = {}
     a = counters()
     th = [threading.Thread(target=run, args=(k, p, x, mt, out)) for (k, p, x, mt) in reqs]
-    for t in th: t.start()
+    for i, t in enumerate(th):
+        if i and stagger > 0: time.sleep(stagger)
+        t.start()
     for t in th: t.join()
     b = counters()
-    d = dict(zip(("drafted", "accepted", "steps", "step_s"), [y - x for x, y in zip(a, b)]))
+    d = dict(zip(("drafted", "accepted", "steps", "step_s", "mixed"), [y - x for x, y in zip(a, b)]))
     return out, d
 
 def first_diff(a, b):
@@ -100,13 +105,13 @@ def main():
     res = {"mode": "conc", "n": n, "runs": []}
     bad = 0
     for ri in range(int(opt["--runs"])):
-        out, d = batch(sel)
+        out, d = batch(sel, float(opt["--stagger"]))
         ok = [o for o in out.values() if "error" not in o]
         t0 = min(o["first"] for o in ok) if ok else 0; t1 = max(o["end"] for o in ok) if ok else 1
         toks = sum(o["tokens"] for o in ok)
         acc = f"{d['accepted']/d['drafted']:.0%}" if d["drafted"] else "-"
         print(f"conc {n} run {ri}: total {toks/(t1-t0):.1f} tok/s over {t1-t0:.1f} s, {1000*d['step_s']/max(d['steps'],1):.1f} ms/step, "
-              f"{d['steps']:.0f} steps, drafted {d['drafted']:.0f} accepted {d['accepted']:.0f} ({acc})", flush=True)
+              f"{d['steps']:.0f} steps ({d['mixed']:.0f} mixed), drafted {d['drafted']:.0f} accepted {d['accepted']:.0f} ({acc})", flush=True)
         for k, *_ in sel:
             o = out[k]
             if "error" in o: print(f"  {k:8s} ERROR {o['error']}"); bad += 1; continue
