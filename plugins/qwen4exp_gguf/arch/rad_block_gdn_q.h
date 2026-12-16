@@ -1,4 +1,4 @@
-// MODIFIED from Radiance 2.9.0 arch/common/rad_block_gdn_q.h (Apache-2.0, see LICENSE.radiance and NOTICE.radiance). Changes: see THIRD_PARTY.md.
+// MODIFIED from Radiance 2.10.0 arch/common/rad_block_gdn_q.h (Apache-2.0, see LICENSE.radiance and NOTICE.radiance). Changes: see THIRD_PARTY.md.
 /* rad_block_gdn_q.h -- the gated-delta-net block over LinearQ projections.
  *
  * The architecture (A_log convention, in-kernel L2 norm of q and k, the two declared paths,
@@ -245,6 +245,15 @@ inline int GdnQ::declare(RadBuilder* b, Names& nm, const Geom& geom, const Confi
         fprintf(stderr, "radiance: the delta net's output gate is '%s'; libr4d's gated norm "
                         "implements silu and sigmoid and nothing else\n", cfg.act ? cfg.act : "(null)");
         return RAD_E_INVAL;
+    }
+    /* Anchor-mode GDN recurrence stores per-token replay factors in a fixed 16-token block
+     * (1 anchor + up to 15 speculative tokens). Refuse wider verify windows at startup rather
+     * than silently skipping recurrent updates on the GPU. */
+    if (g.max_spec > 15) {
+        fprintf(stderr, "radiance: gdn: speculative window of %d exceeds the 15-token limit of "
+                        "gated-delta-net anchor state (lower --num-speculative-tokens, "
+                        "--spec-ngram, or --draft-suffix-max to <= 15)\n", g.max_spec);
+        return RAD_E_UNSUPPORTED;
     }
     const int64_t v_dim    = cfg.v_dim();
     const int64_t conv_dim = cfg.conv_dim();

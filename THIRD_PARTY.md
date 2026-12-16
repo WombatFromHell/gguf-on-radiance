@@ -17,7 +17,7 @@ Texts kept in this repository:
 | `NOTICE.radiance` | the parts of Radiance's NOTICE file that apply to what is copied here (Apache-2.0 section 4(d)); the full file is upstream |
 | `plugins/q4g_kernels/LICENSE.radiance`, `plugins/qwen4exp_gguf/LICENSE.radiance`, `vendor/libquant/LICENSE.radiance` | the Apache-2.0 text, one beside each directory of copied code (identical files) |
 
-## Files copied unchanged from Radiance 2.9.0
+## Files copied unchanged from Radiance 2.10.0
 
 | here | Radiance path | notes |
 |---|---|---|
@@ -28,7 +28,7 @@ Texts kept in this repository:
 | `plugins/q4g_kernels/r4d_q8.h`, `r4d_fwht.h` | `libr4d/` same names | the int8 and E4M3 row quantisers (and the rotation) that `q4g_hc.hip`'s up-mix writes with |
 | `vendor/libquant/lq_ggml_planes.h`, `lq_ggml_port.h`, `lq_ggml_tables.cpp` | `libquant/` same names | llama.cpp / ggml code (MIT, notice in the files and in `LICENSE.llama-cpp`) |
 
-## Files adapted from Radiance 2.9.0 (changed; each carries a "MODIFIED" line at the top)
+## Files adapted from Radiance (2.10.0 for the headers; the .hip and layout files from 2.9.0) (changed; each carries a "MODIFIED" line at the top)
 
 | here | Radiance path | what changed |
 |---|---|---|

@@ -52,7 +52,7 @@ mkdir -p $WT/build; ln -sfn $R/build/ccache $WT/build/ccache
 (cd $WT && tests/build_variants.sh i8m4) 2>&1 | tee $O/build.log
 H4=$WT/build/cmake-i8m4/radiance_home; ls -d $H4
 ```
-It needs the SDK image `localhost/radiance-sdk:2.9.0` (`podman images | grep radiance-sdk`); if it is missing, build
+It needs the SDK image `localhost/radiance-sdk:2.10.0` (`podman images | grep radiance-sdk`); if it is missing, build
 it as tools/build.sh does. On 16 Dec `i8m4` compiled in the cloud with this SDK image in about 25 min (one warning, `cumode` at
 `q4g_kernels.hip:965`, which main has too), the mixed-step split included; it loads in `rad-info --plugins`, and it
 holds every kernel of the served build with the same instructions, registers and LDS (`tools/concurrency/kernel_resources.sh`). If the build fails here, stop and send `build.log`.

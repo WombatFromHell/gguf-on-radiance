@@ -15,7 +15,7 @@ C=6d6a9b29c0f7; WT=build/g9/src-$C; H9=build/g9/home-$C; R=$PWD
 O=build/g9/cache-$(date +%Y%m%d-%H%M); mkdir -p $O
 podman ps --format '{{.Names}}' | grep -E 'q4g|radiance' && echo "CARD BUSY: stop here"
 ls -d $H9 $WT/build/moe_bench_DQ4GI8 $WT/build/gemv_bench_DQ4GI8    # all three must exist
-SDK=localhost/radiance-sdk:2.9.0
+SDK=localhost/radiance-sdk:2.10.0
 SRV=(--rm --replace --name q4g-serve --memory 31g --device /dev/kfd --device /dev/dri --group-add keep-groups
   --ulimit memlock=-1:-1 --ipc=host -p 127.0.0.1:5810:5810
   -v $R/$H9/radiance_home:/plugins:ro -v $R/build/model:/model:ro -v $R/build/cache:/cache
@@ -52,7 +52,7 @@ folder (host-runs R1a). `SRV` mounts the real `build/tune`, so step 2 checks the
 
 1. Find the server's start command (no GPU):
 ```
-podman inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' docker.io/stilldeadcode/radiance:2.9.0 | tee $O/t1-entry.txt
+podman inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' docker.io/stilldeadcode/radiance:2.10.0 | tee $O/t1-entry.txt
 podman run --rm --entrypoint sh $SDK -c 'ls -l /opt/rocm/bin/rocprofv3 /opt/radiance/bin' | tee -a $O/t1-entry.txt
 E=/opt/radiance/bin/...     # the entrypoint's first word, which must also be listed in the SDK image
 ```

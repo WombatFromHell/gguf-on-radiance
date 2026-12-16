@@ -278,7 +278,7 @@ struct Model {
      * spanned step sorts its slots once and each expert's run is the step's. A sizing declare
      * takes it from the real one, as span_on. */
     bool      pass_step = false;
-    /* {0, pass, T} for a step wider than a pass (pipe_bounds): the windows of the indexer's score
+    /* {0, pass, T, 0, tail_wn} for a step wider than a pass (pipe_bounds): the windows of the indexer's score
      * plane and the delta net's pieces. A transient (declare), uploaded by every step that reads
      * it -- the first two from the pinned host copy `pipe_cu_h`, made once. */
     rad_buf   b_pipe_cu = 0;
@@ -496,6 +496,10 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     RAD_ARCH_TRY(check_layer_schedule("qwen4exp", meta_text_gets(meta, "layer_types", nullptr),
                                       g.n_layer, interval,
                                       {"full_attention", "qwen_sparse_attention"}));
+    /* The trunk's full layers bind the streamed group (Geom::kv_stream_layers). */
+    g.kv_stream_layers = 0;
+    for (int64_t l = 0; l < g.n_layer; ++l)
+        if (is_full_attention(l, interval)) ++g.kv_stream_layers;
 
     /* ---- the delta net. */
     {
@@ -889,6 +893,13 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         /* The MTP head's layer shares this group. */
         m.kv_full = rad_decl_kv_group(b, nm.f("kv_attn"), &fd);
         g.kv_dtype = rad_dtype_name(fd.dtype);
+        /* Which of the model's KV heads this rank holds (Radiance 2.10.0). */
+        if (m.kv_full && g.n_head_kv_all > 0) {
+            const int64_t aw = g.attn_world, ar = g.attn_rank;
+            const int64_t head_off = aw > g.n_head_kv_all ? ar / (aw / g.n_head_kv_all)
+                                                          : ar * g.n_head_kv;
+            RAD_ARCH_TRY(rad_kv_group_head_span(b, m.kv_full, head_off, g.n_head_kv_all));
+        }
 
         RadKVGroupDecl sd{};
         sd.kind         = RAD_KV_LINEAR;
@@ -926,6 +937,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
             td.state_dim[1] = m.qsacfg.head_dim;
             m.qsacfg.kv_tail = rad_decl_kv_group(b, nm.f("kv_qsa_tail"), &td);
             if (!m.qsacfg.kv_tail) return RAD_E_INVAL;
+            /* Whole on every rank, as the block keys are. */
+            RAD_ARCH_TRY(rad_kv_group_head_span(b, m.qsacfg.kv_tail, 0, 1));
         }
     }
 
@@ -1027,7 +1040,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
      * activation by 256 bytes, which on Flash-Next at four ranks slows the MoE gather by 73 % and
      * a prefill by 3 %. Every step that reads it rewrites it (pipe_bounds). */
     if (m.span_on)
-        m.b_pipe_cu = decl_b(b, nm.f("pipe_cu"), RAD_I32, {4});
+        m.b_pipe_cu = decl_b(b, nm.f("pipe_cu"), RAD_I32, {8});
     /* Under a span every connection reads a step wider than a pass a pass at a time
      * (HyperConn::read_pieces, and the pipelined step's own reads), so the reads are declared no
      * wider than a pass and their scratch is sized for that band. */
@@ -1063,6 +1076,10 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     }
     m.b_inj = decl_b(b, nm.f("hc_inj"), g.act_dtype, {T, m.hccfg.hc});
     m.b_inj2 = decl_b(b, nm.f("hc_inj2"), g.act_dtype, {T, m.hccfg.hc});
+    /* Each connection declares hc_write before its sub-block, so the planner must not see b_inj /
+     * b_inj2 end there (Radiance 2.10.0). */
+    RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_inj));
+    RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_inj2));
 
     m.b_qg     = decl_b(b, nm.f("attn_qg"),  g.act_dtype, {T, g.n_head, 2 * g.head_dim});
     if (m.gguf)
@@ -1821,8 +1838,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
             /* This rank's rows, not the model's: the 2-bit head is vocab-parallel and the merge
              * reassembles it (rad_arch.h). */
             m.b_mtp_dlog = decl_b(b, nm.f("mtp_dlog"), g.act_dtype,
-                                  {g.max_logit_rows, vocab_head_rows(g)});
-            if (vocab_head_sharded(g)) {
+                                  {g.max_logit_rows, MtpHcBlock::head_rows(g)});
+            if (MtpHcBlock::head_sharded(g)) {
                 m.b_mtp_dpair = decl_b(b, nm.f("mtp_dpair"), RAD_F32,
                                        {g.max_logit_rows, kDraftTopR, 2});
                 m.b_mtp_dgath = decl_b(b, nm.f("mtp_dgath"), RAD_F32,
@@ -2133,12 +2150,18 @@ static void mix_ar_piece(void* u, int64_t r0, int64_t n) {
  * wider than a pass (no b_pipe_cu) or the pinned copy could not be allocated. */
 static const int32_t* pipe_bounds(RadCtx* c, const RadBatch* batch, Model& m) {
     if (!m.b_pipe_cu) return nullptr;
+    const size_t pr = (size_t)(m.piece_rows > 0 ? m.piece_rows : 2048);
     if (!m.pipe_cu_tried) {
         m.pipe_cu_tried = true;
-        m.pipe_cu_h = (int32_t*)rad_dev_alloc(2 * sizeof(int32_t), RAD_MEM_HOST_PINNED);
+        m.pipe_cu_h = (int32_t*)rad_dev_alloc((2 + 2 * pr) * sizeof(int32_t),
+                                              RAD_MEM_HOST_PINNED);
         if (m.pipe_cu_h) {
             m.pipe_cu_h[0] = 0;
             m.pipe_cu_h[1] = (int32_t)m.piece_rows;
+            for (size_t r = 0; r < pr; ++r) {
+                m.pipe_cu_h[2 + 2 * r + 0] = 0;
+                m.pipe_cu_h[2 + 2 * r + 1] = (int32_t)(r > 0 ? r : pr);
+            }
         } else if (m.g.rank == 0) {
             fprintf(stderr, "radiance: qwen4exp: no pinned host memory for the window bounds; a "
                             "step wider than a pass cannot run\n");
@@ -2151,6 +2174,11 @@ static const int32_t* pipe_bounds(RadCtx* c, const RadBatch* batch, Model& m) {
         const RadStream s = rad_stream(c);
         if (rad_memcpy_async(d, m.pipe_cu_h, 2 * sizeof(int32_t), s) != RAD_OK ||
             rad_memcpy_async(d + 2, batch->cu_seqlens + 1, sizeof(int32_t), s) != RAD_OK)
+            return nullptr;
+        /* {0, tail_wn}: the short last window rad_qsa.h reads at win_cu + 3. */
+        const size_t rem = (size_t)(batch->n_tok % m.piece_rows);
+        if (rem > 0 &&
+            rad_memcpy_async(d + 3, m.pipe_cu_h + 2 + 2 * rem, 2 * sizeof(int32_t), s) != RAD_OK)
             return nullptr;
     }
     return d;
@@ -2422,7 +2450,7 @@ static void step(RadCtx* c, const RadBatch* batch) {
     const int32_t* pcu = pipe_bounds(c, batch, m);
     const bool pid_serial =
         m.cvec_has_pid &&
-        (batch->phase != RAD_PHASE_PREFILL || batch->n_tok_decode > 0 || batch->control_vector != 0);
+        (batch->phase != RAD_PHASE_PREFILL || batch->n_tok_decode > 0 || (batch->control_vector & 3) != 0);
     if (pipelined(m, T) && !pid_serial) step_pipelined(c, batch, m, pcu);
     else                                step_serial(c, batch, m, pcu);
 

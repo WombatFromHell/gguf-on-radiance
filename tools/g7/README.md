@@ -49,7 +49,7 @@ match the depth-1 reference byte for byte, and the sitting checks that.
 
 On the `g9-stack` branch this folder is `tools/g7/`.
 Run from the repo root on the branch the sitting uses. It needs the built tree (`build/cmake/radiance_home`,
-`build/stub_home`, README steps 5 and 6), podman with `docker.io/stilldeadcode/radiance:2.9.0`, the GGUF
+`build/stub_home`, README steps 5 and 6), podman with `docker.io/stilldeadcode/radiance:2.10.0`, the GGUF
 shards and mmproj, and network to huggingface.co.
 
 ```

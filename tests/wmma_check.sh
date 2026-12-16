@@ -8,7 +8,7 @@ llama=${LLAMA_CPP_DIR:?set LLAMA_CPP_DIR to a directory holding libggml-base.so 
 mkdir -p "$here/build"
 exec podman run --rm --network none --name q4g-wmcheck --memory 8g \
   --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
-  ${Q4G_NO_WMMA:+-e Q4G_NO_WMMA=1} -v "$here:/p" -v "$llama:/llama:ro" localhost/radiance-sdk:2.9.0 sh -ec '
+  ${Q4G_NO_WMMA:+-e Q4G_NO_WMMA=1} -v "$here:/p" -v "$llama:/llama:ro" localhost/radiance-sdk:2.10.0 sh -ec '
     k=/p/plugins/q4g_kernels
     b=/p/build/wmma_check
     if [ ! -x $b ] || [ -n "$(find $k /p/tests/wmma_check.cpp /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then
