@@ -1,6 +1,6 @@
 # gguf-on-radiance
 
-Out-of-tree plugins that let stock **Radiance 2.9.0** serve a llama.cpp **GGUF** model with its own block
+Out-of-tree plugins that let stock **Radiance 2.10.1** serve a llama.cpp **GGUF** model with its own block
 types, without requantising, on one AMD **Radeon AI PRO R9700** (gfx1201, 32 GB). Radiance itself is not
 patched.
 
@@ -16,7 +16,7 @@ Built and measured on one machine. Every number here is for this quant on that m
 |---|---|
 | `plugins/ggufimport` | reads the GGUF's blocks during conversion |
 | `plugins/qwen4exp_gguf` | the architecture: serves the GGUF's own blocks, with the MTP draft head |
-| `plugins/q4g_kernels` | GPU rows for q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 (Radiance 2.9.0 has none); matrix-core (WMMA) prompt rows for them and for iq4_nl; int8 expert decode for iq2_s, iq4_nl, iq3_s, q2_0 and iq3_xxs; chained forms of the decode launches; its own decode rows for the bf16 hc mixes (`hc_read`, `hc_write_read`, the four-stream mixing around each layer), copied from Radiance 2.9.0 and sped up; `logit_rerank` rows over the q6_K and q8_0 output layers, which rescore the MTP head's draft candidates |
+| `plugins/q4g_kernels` | GPU rows for q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 (stock Radiance had none at 2.9.0, when they were written); matrix-core (WMMA) prompt rows for them and for iq4_nl; int8 expert decode for iq2_s, iq4_nl, iq3_s, q2_0 and iq3_xxs; chained forms of the decode launches; its own decode rows for the bf16 hc mixes (`hc_read`, `hc_write_read`, the four-stream mixing around each layer), copied from Radiance 2.9.0 and sped up; `logit_rerank` rows over the q6_K and q8_0 output layers, which rescore the MTP head's draft candidates |
 | `plugins/q4g_ref` | CPU reference rows, used only by the checks |
 
 ## The default setup
@@ -39,6 +39,32 @@ Built and measured on one machine. Every number here is for this quant on that m
 | draft candidates | rescored against the q6_K output layer (G7) | `Q4G_DRAFT_RERANK=1` |
 
 [docs/SERVE.md](docs/SERVE.md) explains each setting and the memory it takes.
+
+## Install the prebuilt plugins
+
+gfx1201 only, for stock Radiance 2.10.1. Download the tarball and its `.sha256` from
+[Releases](https://github.com/zzpanic/gguf-on-radiance/releases), then:
+
+```
+sha256sum -c gguf-on-radiance-*.tar.gz.sha256
+tar -xzf gguf-on-radiance-*.tar.gz
+cd gguf-on-radiance-*-gfx1201
+podman run --rm --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
+    --memory 31g -p 127.0.0.1:5810:5810 --env-file serve/coder-default.env \
+    -e RADIANCE_HOME=/plugins:/opt/radiance/share/radiance \
+    -v "$PWD/radiance_home:/plugins:ro" -v "$PWD/serve/coder-default.yaml:/config.yaml:ro" \
+    -v /path/to/model-dir:/model:ro -v "$PWD/cache:/cache" \
+    docker.io/stilldeadcode/radiance:2.10.1 --config /config.yaml
+```
+
+Make `cache/` first. `model-dir` holds `qwen3.8-flash-next-coder-iq1_m.rad`, which you convert yourself
+([docs/PACK.md](docs/PACK.md)): clone this repository at the release tag, copy the tarball's `convert/build`
+into it as `build`, and run `tools/pack.sh`.
+
+To bake the plugins into an image instead, run this from the clone, pointing at the unpacked tarball:
+`podman build -f Dockerfile.overlay -t gguf-on-radiance:2.10.1 path/to/gguf-on-radiance-*-gfx1201/`.
+
+To build from source, see Quick start.
 
 ## Quick start
 
@@ -64,6 +90,9 @@ tools/bench_default.sh release        # BetterBench, no concurrency phase, into 
 | the drafter rounds that led to rescoring | [tools/drafter/RUNBOOK.md](tools/drafter/RUNBOOK.md) |
 
 ## Results
+
+The figures in this section were measured on Radiance 2.9.0. [The release notes](docs/releases/v0.1.0.md) give the
+2.10.1 check.
 
 BetterBench, no concurrency phase, the final config (`benchmark/release/`, 15 Dec 2026, build `6f32943` with the
 default switches and rescoring, served through llama-swap, temp 0.7, 20 passes a category):
@@ -145,7 +174,7 @@ is in `benchmark/archive/2026-12-13-release-b1-b2w/`.
 
 - One R9700 (32 GB) in a QEMU guest with a 256 MiB BAR, 40 GB of RAM (39 GiB visible), Linux, rootless
   podman, the ROCm kernel driver on the host.
-- Radiance 2.9.0, pinned: `docker.io/stilldeadcode/radiance:2.9.0`, source tag `v2.9.0`, commit `acd90986`.
+- Radiance 2.10.1, pinned: `docker.io/stilldeadcode/radiance:2.10.1`, source tag `v2.10.1`, commit `fb0b4a3c`.
   The plugins use Radiance's plugin ABI and copy parts of its headers and kernels, so each Radiance release
   needs a rebuild and may need changes.
 

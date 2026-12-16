@@ -16,7 +16,7 @@ Everything compiles in a container, so the host needs no ROCm compiler.
 tools/build.sh
 ```
 
-It builds the SDK image from `sdk/Containerfile` if podman doesn't have `localhost/radiance-sdk:2.9.0` yet,
+It builds the SDK image from `sdk/Containerfile` if podman doesn't have `localhost/radiance-sdk:2.10.1` yet,
 then three things, each in that image with the tree mounted at `/p`:
 
 | output | flags | used by |
@@ -42,6 +42,6 @@ steps of up to 16 rows, for several requests at once ([CONCURRENCY.md](CONCURREN
 
 ## A new Radiance release
 
-The plugins are pinned to Radiance 2.9.0. For another release, change the image tags in `sdk/Containerfile`
+The plugins are pinned to Radiance 2.10.1. For another release, change the image tags in `sdk/Containerfile`
 and the scripts, rebuild, and rerun `tests/run.sh`, `tests/decoder_check.sh` and `tests/wmma_check.sh`.
 `THIRD_PARTY.md` lists the files copied from Radiance, which may need the new release's changes.
