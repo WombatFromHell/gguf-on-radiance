@@ -27,15 +27,18 @@ passed to the container with `podman --env-file`.
 
 | setting | key | value |
 |---|---|---|
-| one request at a time | `max-num-seqs` | 1 |
-| context | `max-model-len` | 262144 |
+| two requests at once | `max-num-seqs` | 2 |
+| KV pool, elastic, shared by both | `flex: kv: min-tokens, max-tokens` | 131072, 524288 |
+| context of each request | `max-model-len` | 262144 |
 | MTP depth | `num-speculative-tokens` | 1 |
 | vision tower placement | `vision-tower-placement` | `ram` |
 | KV cache | `kv-cache-dtype` | `i8` |
 | weight placement | `placement` | `expert_tiered`: experts that don't fit in VRAM live in the host pool |
-| host pool | `host-pool-mib` | 4096 |
+| host pool | `host-pool-mib` | 8192 (4096 before the KV pool was raised) |
 | n-gram table | `ngram-placement` | `disk`: read through the page cache |
 | prefix cache | `prefix-cache-mib` | 1024 |
+| prefill beside decode | `busy-prefill-chunk`, `prefill-interleave`, `prefill-room-gate`, `preempt-wait-ms` | 1024, `auto:0.25`, `on`, 30000 |
+| sampling defaults | `defaults:` | temp 1.0, top-p 0.95, top-k 20; request fields override |
 | VRAM left free | `gpu-headroom-mib` | 96 |
 
 | switch | effect |

@@ -1,6 +1,6 @@
 #!/bin/bash
-# tools/serve_default.sh [--bg | --check]: serve the default config (serve/coder-default.yaml: concurrency 1,
-# 262,144-token context, vision tower in host RAM, MTP depth 1) on the served build with the switches in
+# tools/serve_default.sh [--bg | --check]: serve the default config (serve/coder-default.yaml: concurrency 2,
+# 262,144-token context each, vision tower in host RAM, MTP depth 1) on the served build with the switches in
 # serve/coder-default.env. Listens on 127.0.0.1:5810; nothing else may use the card.
 #
 #   (no option)  foreground; stop with Ctrl-C or `podman stop q4g-serve`

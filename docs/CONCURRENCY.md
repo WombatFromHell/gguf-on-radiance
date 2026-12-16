@@ -1,6 +1,7 @@
 # Serving several requests at once
 
-The repo's configs serve one request at a time (`max-num-seqs: 1`). The int8 cap defaults to 4 rows, two requests
+The default config serves two requests at once (`max-num-seqs: 2`,
+[the elastic KV pool](#the-elastic-kv-pool-two-full-length-requests)). The int8 cap defaults to 4 rows, two requests
 at MTP depth 1 (measured on llama, 16 Dec: 121-133 tok/s in total with two, about 97 with one). This page says what limits a step of several
 requests, what this branch changes, and what is still open. Figures marked *estimate* come from the cost model at
 the end, not from the card; [tools/concurrency/RUNBOOK.md](../tools/concurrency/RUNBOOK.md) measures two requests on
@@ -249,3 +250,33 @@ without), but each run had one mixed step, so this hardly tests it.
 **Memory.** The KV cache holds up to 291,500 tokens (4.30 GiB; 262,212 with one slot), 1.1 full-length sessions.
 Experts on the card go from 21.89 to 21.19 GiB. Two 251,060-token requests sent together ran one after the other (first
 token at 177 s and 269 s; one alone 101 s), with no preemption and no error.
+
+## The elastic KV pool: two full-length requests
+
+The Memory figures above are with `host-pool-mib: 4096` and no `flex` keys. The default config now has:
+
+```yaml
+    max-model-len: 262144        # each request up to 256K
+    max-num-seqs: 2
+    flex:
+      kv:
+        min-tokens: 131072       # 128K
+        max-tokens: 524288       # 512K
+    host-pool-mib: 8192          # was 4096
+```
+
+The KV cache is one pool that both requests share; what no request holds is lent to the experts. The larger host pool
+is needed because experts that leave the card as the cache grows go there: with 4096 it was nearly full and the cache
+stopped at 291,500 tokens. The test server ran this within `tools/serve.sh`'s 31 GB memory limit, on a 39 GiB host.
+
+| | before | now |
+|---|---|---|
+| KV cache, tokens | 291,500 (4.30 GiB) | 524,352 (7.39 GiB), 2.0 full-length sessions |
+| experts read from host memory at full cache | 3.96 GiB | 7.31 GiB |
+| two 251,060-token requests sent together, first tokens | 177 s, 269 s (the second waited) | 166 s, 168 s on the test server; 167 s, 167 s through llama-swap |
+| decode of each of those two, tok/s | 59, 68.5 (one after the other) | 29 to 34 (together) |
+
+**Slower right after long sessions.** Straight after those long requests, short requests gave 67 to 70 tok/s alone
+(94 to 102 before the change), and two at once 84 to 98 tok/s in total (132 before). After a fresh load they were back
+to 93 to 102 alone and 132 for two. The likely cause is that the finished conversations stay cached on the card and
+keep experts off it; this has not been measured. BetterBench has not been run with this config.

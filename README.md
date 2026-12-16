@@ -23,7 +23,9 @@ Built and measured on one machine. Every number here is for this quant on that m
 
 | setting | value | where |
 |---|---|---|
-| concurrency | 1 request at a time | `max-num-seqs: 1` in `serve/coder-default.yaml` |
+| concurrency | 2 requests at once | `max-num-seqs: 2` in `serve/coder-default.yaml` |
+| KV pool | 128K to 512K tokens, elastic | `flex: {kv: {min-tokens: 131072, max-tokens: 524288}}` |
+| host pool | 8192 MiB | `host-pool-mib: 8192` |
 | context | 262,144 tokens (256K) | `max-model-len: 262144` |
 | vision tower | host RAM (857 MiB, pinned) | `vision-tower-placement: ram` |
 | speculative decoding | MTP head, depth 1 | `num-speculative-tokens: 1` |
@@ -97,9 +99,10 @@ through llama-swap, 48 requests a level (`benchmark/two-slot/`):
 | 2 | 119.3 | 63.1 | 147 ms |
 
 Two requests give 1.36 times the total of one, and each runs a third slower. A request's text can differ from what it
-gives alone. Two full-length requests do not run together with `host-pool-mib: 4096`: the KV cache holds at most
-291,500 tokens, and of two 251K-token requests the second waited for the first. More in
-[docs/CONCURRENCY.md](docs/CONCURRENCY.md).
+gives alone. This run used `host-pool-mib: 4096` and no `flex` keys, where two full-length requests could not run
+together. The default config now sets the KV pool to 128K to 512K tokens with `host-pool-mib: 8192`: two 251K-token
+requests run together, and short requests sent right after them are slower. More in
+[docs/CONCURRENCY.md](docs/CONCURRENCY.md#the-elastic-kv-pool-two-full-length-requests).
 
 Greedy decode at MTP depth 1 with forced chaining and the 14 Dec switches, before rescoring, 14 Dec 2026
 (`tools/g9/g9_sitting.sh yolo`, 3 rounds, vision tower in VRAM). These are from the run on build `6dd89f4`, whose
