@@ -44,6 +44,6 @@ cat "$here/tools/dflash_df2.rules" "$work/skel/recipe.txt" > "$work/dflash-recip
 podman run --rm --network none --memory 24g --name q4g-dfconv --entrypoint /opt/radiance/bin/rad-convert \
     -v "$work:/w" -v "$here/build:/b:ro" -v "$here/build/dflash-hf:/d:ro" -v "$(dirname "$gguf"):/m:ro" -v "$(dirname "$rad"):/o" \
     -e RADIANCE_HOME=/b/cmake/radiance_home:/b/stub_home:/opt/radiance/share/radiance \
-    docker.io/stilldeadcode/radiance:2.10.0 /w/skel-df --recipe /w/dflash-recipe.txt --cpu --max-spec 7 --draft-model /d \
+    docker.io/stilldeadcode/radiance:2.10.1 /w/skel-df --recipe /w/dflash-recipe.txt --cpu --max-spec 7 --draft-model /d \
     --reuse "/o/$(basename "$rad")" --in-place -o "/o/$(basename "$rad")" > "$work/dflash-convert.log" 2>&1
 echo "rc=$? (log: $work/dflash-convert.log)"

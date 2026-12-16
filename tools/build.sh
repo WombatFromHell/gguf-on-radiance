@@ -10,7 +10,7 @@
 # Nothing here touches the card.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd); cd "$here"
-SDK=localhost/radiance-sdk:2.10.0
+SDK=localhost/radiance-sdk:2.10.1
 podman image exists "$SDK" || podman build -t "$SDK" -f sdk/Containerfile sdk
 mkdir -p build/ccache
 build() {  # build DIR "FLAGS"

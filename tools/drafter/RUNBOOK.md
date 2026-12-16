@@ -129,8 +129,8 @@ Same method as tools/g9/CACHE.md T1 (server in the SDK image under `rocprofv3 --
 all three depths so only the depth changes.
 
 ```
-SDK=localhost/radiance-sdk:2.10.0
-E=$(podman inspect --format '{{index .Config.Entrypoint 0}}' docker.io/stilldeadcode/radiance:2.10.0); echo $E
+SDK=localhost/radiance-sdk:2.10.1
+E=$(podman inspect --format '{{index .Config.Entrypoint 0}}' docker.io/stilldeadcode/radiance:2.10.1); echo $E
 sed 's/num-speculative-tokens: 1/num-speculative-tokens: 2/' serve/coder-mtp.yaml > $O/cfg-d2.yaml
 sed 's/num-speculative-tokens: 1/num-speculative-tokens: 3/' serve/coder-mtp.yaml > $O/cfg-d3.yaml
 cp serve/coder-d0.yaml $O/cfg-d0.yaml; cp serve/coder-mtp.yaml $O/cfg-d1.yaml
@@ -152,7 +152,7 @@ K() { find $O/trace-$1 -name '*kernel_trace.csv' | head -1; }
 python3 -I $WT/tools/drafter/trace_diff.py d0=$(K d0) d1=$(K d1) d2=$(K d2) d3=$(K d3) 60 | tee $O/d0-split.txt
 ```
 The SDK image may have no radiance binary (llama, 14 Dec): if `$E` is missing there, copy it from the runtime image
-(`c=$(podman create docker.io/stilldeadcode/radiance:2.10.0); podman cp $c:/opt/radiance $O/radiance; podman rm $c`)
+(`c=$(podman create docker.io/stilldeadcode/radiance:2.10.1); podman cp $c:/opt/radiance $O/radiance; podman rm $c`)
 and add `-v $R/$O/radiance:/opt/radiance:ro` to `SRV`.
 If `up` prints anything but `chained launches: on`, stop that depth. If the entrypoint has more words after the
 first, put them before `--config` (as in CACHE.md).

@@ -16,7 +16,7 @@
 # donor.list. A plan-only pass runs first, so a rule the plugins refuse stops before anything is written.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-IMAGE=docker.io/stilldeadcode/radiance:2.10.0
+IMAGE=docker.io/stilldeadcode/radiance:2.10.1
 HOMES=/b/cmake/radiance_home:/b/stub_home:/opt/radiance/share/radiance
 die() { echo "pack: $*" >&2; exit 1; }
 [ $# -ge 2 ] || die "usage: tools/pack.sh MODELDIR DONOR.rad|--no-mtp [OUT.rad]"

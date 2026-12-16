@@ -17,4 +17,4 @@ exec podman run --rm --replace --name q4g-serve --memory 31g \
     -v "$here/build/cache:/cache" -v "$here/build/tune:/opt/radiance/share/radiance/tune" \
     -v "$config:/config.yaml:ro" \
     -e RADIANCE_HOME=/plugins:/opt/radiance/share/radiance ${RAD_R4D_TRACE:+-e RAD_R4D_TRACE=1} ${Q4G_ENV:-} \
-    docker.io/stilldeadcode/radiance:2.10.0 --config /config.yaml "$@"
+    docker.io/stilldeadcode/radiance:2.10.1 --config /config.yaml "$@"

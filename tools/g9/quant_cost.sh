@@ -20,7 +20,7 @@ sh tests/moe_bench.sh -DQ4G_I8 -DQ4G_I8_SKIPQ
 if podman ps --format '{{.Names}}' | grep -Eq 'q4g|radiance'; then echo "the card is in use (a q4g/radiance container runs): stop" >&2; exit 65; fi
 out=build/quant-cost-$(date +%Y%m%d-%H%M).txt
 podman run --rm --network none --name q4g-quantcost --memory 8g --device /dev/kfd --device /dev/dri --group-add keep-groups \
-  --ulimit memlock=-1:-1 --ipc=host -e Q4G_I8=1 -e R="$R" -v "$here:/p" localhost/radiance-sdk:2.10.0 sh -c '
+  --ulimit memlock=-1:-1 --ipc=host -e Q4G_I8=1 -e R="$R" -v "$here:/p" localhost/radiance-sdk:2.10.1 sh -c '
 for round in $(seq 1 $R); do for v in asis copy; do
   b=/p/build/moe_bench_DQ4GI8; [ $v = copy ] && b=/p/build/moe_bench_DQ4GI8DQ4GI8SKIPQ
   for cfg in "iq2_s 1280 2560" "iq3_s 1280 2560" "iq3_xxs 1280 2560"; do

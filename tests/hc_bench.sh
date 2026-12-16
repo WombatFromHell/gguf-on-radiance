@@ -13,7 +13,7 @@ defs=""; while [ $# -gt 0 ] && [ "${1#-D}" != "$1" ]; do defs="$defs $1"; shift;
 mkdir -p "$here/build"
 exec podman run --rm --network none --name q4g-hcbench --memory 8g ${Q4G_HC_ROWS:+-e Q4G_HC_ROWS=$Q4G_HC_ROWS} \
   --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1:-1 --ipc=host \
-  -v "$here:/p" localhost/radiance-sdk:2.10.0 sh -ec '
+  -v "$here:/p" localhost/radiance-sdk:2.10.1 sh -ec '
     k=/p/plugins/q4g_kernels; b=/p/build/hc_bench'"${defs:+_$(echo $defs | tr -dc 'A-Za-z0-9=')}"'
     if [ ! -x $b ] || [ -n "$(find $k /p/tests/hc_bench.cpp -newer $b -print -quit)" ]; then
       hipcc --offload-arch=gfx1201 -O3 -std=c++20 -ffp-contract=off '"$defs"' -I $k -I /opt/radiance/include/radiance \

@@ -179,7 +179,7 @@ pull g9-stack first so `tools/g9/trace_excl.py` is there.
 
 ```
 cd ~/source/gguf-on-radiance
-C=6d6a9b29c0f7; WT=build/g9/src-$C; H9=build/g9/home-$C; R=$PWD; SDK=localhost/radiance-sdk:2.10.0
+C=6d6a9b29c0f7; WT=build/g9/src-$C; H9=build/g9/home-$C; R=$PWD; SDK=localhost/radiance-sdk:2.10.1
 O1=build/g9/cache-20261213-1744                   # T1's folder, from the 13 Dec run
 O2=build/g9/att-$(date +%Y%m%d-%H%M); mkdir -p $O2
 ls tools/g9/trace_excl.py $WT/build/moe_bench_DQ4GI8 $WT/build/gemv_bench_DQ4GI8   # all three must exist
