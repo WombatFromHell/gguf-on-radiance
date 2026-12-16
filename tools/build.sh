@@ -2,7 +2,7 @@
 # tools/build.sh: build everything the default setup needs, in the SDK image (long the first time: the
 # large kernel units take many minutes uncached; build/ccache keeps later builds short).
 #
-#   build/release/radiance_home   the served plugins: -DQ4G_I8 (int8 expert decode, token cap 2)
+#   build/release/radiance_home   the served plugins: -DQ4G_I8 (int8 expert decode, token cap 4)
 #   build/cmake/radiance_home     the exact plugins: conversion and the checks use them
 #   build/stub_home               test-only stub rows that a CPU conversion needs declared
 #

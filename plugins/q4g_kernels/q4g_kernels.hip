@@ -744,8 +744,8 @@ static bool q4g_i8_type(int ty) {
     const char* name = ty == GG_IQ2_S ? "iq2_s" : ty == GG_IQ3_S ? "iq3_s" : ty == GG_Q2_0 ? "q2_0" : ty == GG_IQ3_XXS ? "iq3_xxs" : "iq4_nl";
     return std::strstr(e, name) != nullptr;
 }
-/* Q4G_I8_MAXM (q4g_rows.h): the most token rows of an expert step the int8 kernels are built for (default 2: decode
- * and a depth-1 verify). Q4G_I8_ROWS picks the cap at run time, up to it (default: it): with S sequences at MTP depth 1
+/* Q4G_I8_MAXM (q4g_rows.h): the most token rows of an expert step the int8 kernels are built for (default 4: two
+ * requests' decode and depth-1 verify). Q4G_I8_ROWS picks the cap at run time, up to it (default: it): with S sequences at MTP depth 1
  * a step has 2 S rows. Each row's staging, dot, multiply-add order and wave sum are its own, so a row's bits are the
  * same whatever else is in the step; only a row past the cap changes, to the exact kernel's bits. */
 static const int q4g_i8_rows = [] {

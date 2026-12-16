@@ -33,7 +33,7 @@ kernel units); `build/ccache` keeps later builds short. `JOBS=N` sets the parall
 | switch | effect |
 |---|---|
 | `-DQ4G_I8` | compiles the int8 expert decode kernels (switched on at run time with `Q4G_I8=1`) |
-| `-DQ4G_I8_MAXM=N` | the most token rows the int8 expert kernels are built for, 1-16 (default 2: one request at MTP depth 1); `Q4G_I8_ROWS` lowers it at run time |
+| `-DQ4G_I8_MAXM=N` | the most token rows the int8 expert kernels are built for, 1-16 (default 4: two requests at MTP depth 1); `Q4G_I8_ROWS` lowers it at run time |
 | `-DQ4G_HC_MAXM=N` | the most rows the plugin's hc rows are built for, 1-16 (default 8); `Q4G_HC_ROWS` picks it at run time |
 | `-DQ4G_I8_XXS_ALLM` | iq3_xxs int8 at every token count (KLD test build only) |
 

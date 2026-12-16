@@ -1,6 +1,7 @@
 # Serving several requests at once
 
-Today the Coder serves one request at a time (`max-num-seqs: 1`). This page says what limits a step of several
+The repo's configs serve one request at a time (`max-num-seqs: 1`). The int8 cap defaults to 4 rows, two requests
+at MTP depth 1 (measured on llama, 16 Dec: 121-133 tok/s in total with two, about 97 with one). This page says what limits a step of several
 requests, what this branch changes, and what is still open. Figures marked *estimate* come from the cost model at
 the end, not from the card; [tools/concurrency/RUNBOOK.md](../tools/concurrency/RUNBOOK.md) measures two requests on
 llama (the 4- and 8-request runs are in its version at commit `fedb083`).
@@ -122,7 +123,7 @@ which makes mixed steps rarer but leaves the chunk's own step mixed; `--busy-pre
 step a chunk takes, down to one quantum. Neither appears in this repo's configs.
 
 **Draft acceptance.** The change touches nothing a single request runs: at one request every decode step is 2 rows,
-under every cap, and with `Q4G_I8_ROWS` unset the served build is as before. Batched, a request's verify rows stay
+under every cap. Batched, a request's verify rows stay
 on its own kernels (the table), so the drafts it is checked against are checked the same way. The drafts themselves
 come from the MTP head and the 2-bit draft head, which run on Radiance's kernels at one row a sequence; if those
 sum differently with more rows, a draft can change, which moves acceptance but never the committed text. Rescoring

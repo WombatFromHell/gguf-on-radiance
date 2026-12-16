@@ -6,11 +6,11 @@
  * requests 4, four 8, eight 16. The decode band of every GGUF row here ends at 16 (BAND in q4g_plugin.cpp); past
  * it the prompt kernels (tiled, WMMA) serve, which sum in another order. So 16 is the ceiling for every cap here.
  *
- *   Q4G_I8_MAXM (build)  the most token rows the int8 expert kernels are built for (default 2). Above 2 the build
+ *   Q4G_I8_MAXM (build)  the most token rows the int8 expert kernels are built for (default 4: two requests at MTP depth 1). Above 2 the build
  *                        also carries the passes of 4 rows (Q4G_I8_QUAD).
  *   Q4G_I8_ROWS (run)    the most token rows a step may have and still take the int8 expert kernels (default
- *                        Q4G_I8_MAXM, so the served build, cap 2, and the i8m4 build, cap 4, behave as before; lower
- *                        it to compare a wider build with the served one). A step with more rows takes the exact
+ *                        Q4G_I8_MAXM, 4 unless the build says otherwise; set 2 for the bits of the earlier cap of 2; lower
+ *                        it to compare a wider build with a narrower one). A step with more rows takes the exact
  *                        kernels, whose bits differ from the int8 ones. The expert op does not know decode from
  *                        prompt, so a prompt chunk of up to this many tokens takes the int8 kernels too.
  *   Q4G_HC_MAXM (build)  the most rows the plugin's hc_read / hc_write_read rows are built for (default 8).
@@ -23,7 +23,7 @@
 #include <cstdlib>
 
 #ifndef Q4G_I8_MAXM
-#define Q4G_I8_MAXM 2
+#define Q4G_I8_MAXM 4
 #endif
 #ifndef Q4G_HC_MAXM
 #define Q4G_HC_MAXM 8
