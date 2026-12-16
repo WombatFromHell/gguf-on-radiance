@@ -103,12 +103,13 @@ and run its check again; note the length you used.
 
 ## 5. Benches: 1, 2, 4 and 8 requests (about 90 min)
 
-Each N on its own server with `max-num-seqs: N` and the int8 cap at 2 × N. First the same requests alone on that
+Each N on its own server with `max-num-seqs: N` and the int8 cap at 2 × N, in passes of 2 rows (the served kernels;
+passes of 4 cost occupancy, docs/CONCURRENCY.md, and are compared once at 8 requests below). First the same requests alone on that
 server (so a `max-num-seqs` effect shows apart from a batching effect), then all N at once.
 ```
 for n in 2 4 8; do
   rows=$((2 * n))
-  F="-e Q4G_I8_ROWS=$rows -e Q4G_I8_QUAD=1 -e Q4G_HC_ROWS=$([ $rows -gt 8 ] && echo 16 || echo 8)"
+  F="-e Q4G_I8_ROWS=$rows -e Q4G_HC_ROWS=$([ $rows -gt 8 ] && echo 16 || echo 8)"
   srv $H16 $O/cfg-s$n.yaml $O/serve-s$n.log $F
   python3 -I $WT/tests/conc_bench.py ref $O/ref-s$n.json
   python3 -I $WT/tests/conc_bench.py conc $n $O/conc-s$n.json $O/ref-rel.json --runs 2 | tee $O/conc-s$n.txt
@@ -117,8 +118,11 @@ done
 # Today's cap for comparison: two requests, int8 only up to 2 rows (4-row steps take the exact kernels)
 srv $H16 $O/cfg-s2.yaml $O/serve-s2-r2.log -e Q4G_I8_ROWS=2
 python3 -I $WT/tests/conc_bench.py conc 2 $O/conc-s2-r2.json $O/ref-rel.json --runs 2 | tee $O/conc-s2-r2.txt; stop
+# Passes of 4 rows (speed only, same bits): eight requests with Q4G_I8_QUAD=1
+srv $H16 $O/cfg-s8.yaml $O/serve-s8-q4.log -e Q4G_I8_ROWS=16 -e Q4G_I8_QUAD=1 -e Q4G_HC_ROWS=16
+python3 -I $WT/tests/conc_bench.py conc 8 $O/conc-s8-q4.json $O/ref-rel.json --runs 2 | tee $O/conc-s8-q4.txt; stop
 # Chaining wider steps (speed only): eight requests with chained launches up to 16 rows
-srv $H16 $O/cfg-s8.yaml $O/serve-s8-c16.log -e Q4G_I8_ROWS=16 -e Q4G_I8_QUAD=1 -e Q4G_HC_ROWS=16 -e Q4G_MOE_CHAIN_ROWS=16
+srv $H16 $O/cfg-s8.yaml $O/serve-s8-c16.log -e Q4G_I8_ROWS=16 -e Q4G_HC_ROWS=16 -e Q4G_MOE_CHAIN_ROWS=16
 python3 -I $WT/tests/conc_bench.py conc 8 $O/conc-s8-c16.json $O/ref-rel.json --runs 2 | tee $O/conc-s8-c16.txt; stop
 grep -h 'Q4G_I8_ROWS\|chained launches' $O/serve-s*.log | sort | uniq -c
 ```
@@ -136,7 +140,7 @@ Two and four requests started 3 seconds apart, so each later prompt prefills bes
 the expert split off and then on (`Q4G_MOE_MIXED_SPLIT=1`):
 ```
 for n in 2 4; do
-  rows=$((2 * n)); F="-e Q4G_I8_ROWS=$rows -e Q4G_I8_QUAD=1"
+  rows=$((2 * n)); F="-e Q4G_I8_ROWS=$rows"
   srv $H16 $O/cfg-s$n.yaml $O/serve-s$n-st.log $F
   python3 -I $WT/tests/conc_bench.py conc $n $O/conc-s$n-st.json $O/ref-rel.json --runs 2 --stagger 3 | tee $O/conc-s$n-st.txt; stop
   srv $H16 $O/cfg-s$n.yaml $O/serve-s$n-split.log $F -e Q4G_MOE_MIXED_SPLIT=1
@@ -160,6 +164,6 @@ The worktree can stay (`git worktree remove build/conc/src` frees it later).
 ## Results to send
 
 `rows-check.txt`, `hc-bench.txt`, step 2's lines, the `check-s*.log` lines from step 4 (and any `max-model-len` you
-changed), `conc-s2.txt`, `conc-s4.txt`, `conc-s8.txt`, `conc-s2-r2.txt`, `conc-s8-c16.txt`, the four `conc-s*-st.txt` and
+changed), `conc-s2.txt`, `conc-s4.txt`, `conc-s8.txt`, `conc-s2-r2.txt`, `conc-s8-q4.txt`, `conc-s8-c16.txt`, the four `conc-s*-st.txt` and
 `conc-s*-split.txt` files from step 5b, the `ref-s*` against
 `ref-rel` comparison, and any step that stopped with its log.

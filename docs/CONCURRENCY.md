@@ -13,7 +13,7 @@ rows, two are 4, four are 8, eight are 16.
 |---|---|---|---|---|
 | expert matmuls (gate_up, down) | plugin int8 kernel (`gg_i8_kernel`) | 2 (`Q4G_I8_MAXM`, compiled) | a step past it fell to the exact expert kernels: other bits, slower | built up to 16 (`-DQ4G_I8_MAXM=16`), cap chosen at run time (`Q4G_I8_ROWS`) |
 | | iq3_xxs row constraint | 2 | the same cap, declared to the engine | follows `Q4G_I8_ROWS` |
-| | int8 rows a pass | 2, or 4 with `Q4G_I8_QUAD=1` | VGPRs: the hold form keeps 24 a row, so 8 a pass would need 192 | passes of 4 cover 16 rows in 4 passes; an expert rarely has more than 2 rows of a 16-row step |
+| | int8 rows a pass | 2, or 4 with `Q4G_I8_QUAD=1` | VGPRs: the hold form keeps 24 a row, so 8 a pass would need 192 | a pass is over one expert's rows, so passes of 2 serve any step; an expert rarely has more than 2 rows of a 16-row step, and passes of 4 cost occupancy (below) |
 | | chained launch | 4 rows | launched-ahead blocks hold CUs | run time `Q4G_MOE_CHAIN_ROWS` (default 4), to measure |
 | hc_read, hc_write_read | plugin hc rows | 8 (`kQ4gHcMaxRows`) | past 8, Radiance's own rows serve, and they switch to their tiled forms at 9 (other order) | built up to 16 (`-DQ4G_HC_MAXM=16`), run time `Q4G_HC_ROWS`; rows 9-16 run as a second row group |
 | dense decode rows (gemv, folds) | plugin decode band | 16 (`BAND`) | past 16 the prompt kernels (tiled, WMMA) serve | unchanged: this is the ceiling |
@@ -71,7 +71,7 @@ the text (docs/attempts/README.md), and with more requests a deeper draft adds r
 
 ## A 2-request and an 8-request step, kernel by kernel
 
-Depth 1, the `i8m16` build with `Q4G_I8_ROWS` = 2 × requests, `Q4G_I8_QUAD=1` and (for 8 requests) `Q4G_HC_ROWS=16`.
+Depth 1, the `i8m16` build with `Q4G_I8_ROWS` = 2 × requests and (for 8 requests) `Q4G_HC_ROWS=16`.
 "Fast" means the kernel a single request uses today; "falls back" means another kernel, with other bits or speed.
 Traced from the code, not yet run.
 
@@ -79,7 +79,7 @@ Traced from the code, not yet run.
 |---|---|---|---|---|
 | expert gate_up and down, int8 (`q4g_kernels.hip:1703`) | 4 / 16 | `Q4G_I8_ROWS` | fast | fast |
 | the same with today's cap of 2 | | 2 | falls back to the exact kernels | falls back |
-| hold, tri and wide forms (`q4g_kernels.hip:1715-1721`, `Q4G_I8_HOLD=3`) | | none of their own | fast, in passes of 4 rows | fast |
+| hold, tri and wide forms (`q4g_kernels.hip:1715-1721`, `Q4G_I8_HOLD=3`) | | none of their own | fast, in passes of 2 rows an expert | fast |
 | iq3_xxs expert row (`q4g_plugin.cpp:69`) | | `Q4G_I8_ROWS` | fast | fast |
 | expert chaining (`q4g_kernels.hip:1674`) | | `Q4G_MOE_CHAIN_ROWS`, 4 | chained | launched plain (speed only, same bits) unless the cap is raised |
 | dense decode rows: gemv, folds (`q4g_plugin.cpp:47`) | 4 / 16 | 16 | fast | fast, at the edge |
@@ -130,6 +130,76 @@ changed draft unlikely. One thing does move with a raised cap: a prompt chunk of
 the int8 kernels too (the expert op does not know prompt from decode), so a short follow-up prompt's cache can
 differ from the served build's by the int8 error. That changes no kernel at decode, and step 2 of the runbook
 checks the single-request text with the cap at 2.
+
+## Registers, LDS and the card's caches (compiled 16 Dec, not yet run)
+
+From the gfx1201 code objects of the served build (`i8`) and the 16-row build (`i8m16`), read with
+`tools/concurrency/kernel_resources.sh` (metadata and disassembly; no GPU needed).
+
+**The card, as these figures use it.** 64 CUs, 640 GB/s of GDDR6 on a 256-bit bus, 64 MB Infinity Cache (AMD's
+R9700 page), 8 MB L2 (RDNA 4 deep dives). From the gfx1201 compiler's own occupancy report on test kernels: 1536
+wave32 VGPRs a SIMD (192 KB), allocated in steps of 24, at most 16 waves a SIMD; 128 KB of LDS a work-group processor
+(a 256-thread block of 16 KB allows 16 waves a SIMD, 22.5 KB 10, 32 KB 8).
+
+**The served kernels are unchanged in the 16-row build.** All 886 kernels of the served build are in the 16-row
+build with the same instructions (pc-relative offsets masked) and the same VGPR, SGPR and LDS counts; the hc kernels'
+code object is byte-identical. The row caps live in the host code that picks a kernel, not in the kernels. The 16-row
+build adds 72 kernels: the passes-of-4 (`Q4G_I8_QUAD`) forms, which only a cap above 2 compiles.
+
+**No decode kernel spills.** No kernel in the main or hc code object has a VGPR spill or scratch, in either build.
+The only spills are in nine of the matrix-core prompt kernels for iq3_s (`gg_wm_kernel`, `gg_wm_sgb_kernel`: 256
+VGPRs, 1-4 spilled), the same in both builds and not on the decode path.
+
+**The int8 expert kernels, as served** (`Q4G_I8_HOLD=3`, `WIDE`, `TRI`), passes of 2 rows, and the same with passes
+of 4:
+
+| kernel | VGPRs | LDS a block | waves a SIMD | passes of 4: VGPRs, LDS, waves |
+|---|---|---|---|---|
+| iq2_s gate_up | 119 | 15.6 KB | 12 | 176-180, 22.0 KB, 8 |
+| iq3_s gate_up | 135-139 | 9.5 KB | 10 | 191, 15.9 KB, 8 |
+| iq3_xxs gate_up | 114-118 | 8.4 KB | 12 | 167-177, 14.8 KB, 8-9 |
+| q2_0 and iq4_nl down (`TRI`) | 80-86 | 2.7 KB | 16 | 79-85, 4.3 KB, 16 |
+
+A pass is over the rows routed to one expert, not over the step: a 4-row step of two requests runs each expert's
+one or two rows in one pass of 2, with the same kernel, registers and occupancy as one request. Passes of 4 only
+help an expert routed by 3 or 4 rows, which is rare across different requests, and cost the gate_up kernels a fifth to a
+third of their waves; the runbook leaves them off and compares them once at 8 requests.
+
+**Weight bytes a step against the caches** [estimate: the routed experts are about 26 GB over 48 layers × 256
+experts, 2.1 MB an expert a layer, docs/UNPRUNED.md; distinct experts from random routing]. Dense linears are about
+1.6 GB a step whatever the rows.
+
+| rows | distinct experts a layer | expert MB a layer | expert GB a step | step's expert time at the measured rate |
+|---|---|---|---|---|
+| 2 (1 request, depth 1) | 19.6 | 41 | 2.0 | measured base |
+| 3 (1 request, depth 2) | 28.9 | 61 | 2.9 | +1.4 ms |
+| 4 (2 requests, or depth 3) | 37.7 | 79 | 3.8 | +2.8 ms |
+| 8 | 70 | 147 | 7.1 | +7.8 ms |
+| 16 | 120 | 252 | 12.1 | +15.5 ms |
+
+The measured rate is from 14 Dec's trace: the expert rows took +1.48 ms from depth 0 to 1 (1 to 2 rows), for about
+0.97 GB more, about 1.5 ms a GB. One layer's experts at 2 rows (41 MB) already fill most of the Infinity Cache, and a
+step's 3.6-5.4 GB (2 and 4 rows, dense linears included) is 55-85 times it, so nothing a step reads is still cached at the next step: every step streams
+its experts from VRAM, and a wider step costs its extra distinct experts. Inside a layer, an expert shared by two
+rows is read once. Experts in the host pool (about 2.4 GB of the 26) cost more per read, and a wider step reaches
+more of them.
+
+## Deeper drafts for one request
+
+This branch does not make depth 2 or 3 cheaper. With the cap at 4 (`Q4G_I8_ROWS=4`) a depth-2 or depth-3 verify step
+stays on the int8 kernels, as the 14 Dec `i8m4` build already allowed, and with the same kernels (above). The 14 Dec
+runs on that build measured 81.2 and 86.4 tok/s at depth 2 and 3 (87.6 and 89.8 with passes of 4) against 90.7 at
+depth 1, and kernel time a step of 17.6, 22.9 and 26.2 ms at depth 1, 2 and 3. The experts explain only part of the
+5.3 ms from depth 1 to 2: about 1.4 ms (the table). The rest is the dense rows (+1.55 ms a row from depth 0 to 1), a
+second serial round of the MTP head and draft head, and attention over 3 query rows a sequence.
+
+Nor does it bring depth 2-3's text back to depth 1's. The int8 rows keep their bits at any pass (`tests/quad_check.sh`
+on the card, and the code: each row has its own staging, dot and wave sum), so the change seen on 14 Dec (9 and 8 of
+18 outputs) comes from elsewhere. The one input in this plugin's code that changes with depth and not with the request
+count is the query length: attention is launched at `max_q_len` (`rad_block_attn_gated_q.h:1241-1252`), so Radiance
+picks its attention kernel for 3 or 4 query rows a sequence instead of 2, and the dense/sparse reach grows by one a
+draft. Two requests at depth 1 keep 2 query rows a sequence, which is why they are the safer way to widen a step.
+Which Radiance kernel differs at 3 query rows can't be read from here (its source isn't in the SDK).
 
 ## Where more rows stop paying (estimate)
 
