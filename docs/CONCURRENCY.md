@@ -36,8 +36,9 @@ multiply-add order and wave sum, so a row's bits do not depend on how many rows 
 (`tests/quad_check.sh` showed passes of 2 and 4 give the same bits; `tests/rows_check.sh` checks 1 to 16 rows
 against each token alone). The change came from the cap: a 4-row step took the exact kernels instead, which differ
 from int8 by about 0.56 % rms. With `Q4G_I8_ROWS` at 2 × requests, every request's expert rows stay on the int8
-kernel. The plugin's hc rows are the same per row up to 8; at 9-16 Radiance's tiled forms took over, and the
-16-row build keeps them in the plugin (`tests/hc_bench.sh` checks each row against itself alone).
+kernel. The plugin's hc rows give each row its own workgroups, which should keep a row's bits the same at any row count;
+at 9-16 Radiance's tiled forms took over, and the 16-row build keeps those rows in the plugin.
+`tests/hc_bench.sh` now checks each row against itself alone, which settles it on the card.
 
 **Still open (plugin, can be fixed):** the attention block picks the dense or the sparse kernel for the whole step
 from the step's furthest reach (`qsa_reach` = longest context + longest query, `rad_block_attn_gated_q.h` 246 and
@@ -67,6 +68,52 @@ when it runs alone, so each request drafts and accepts as it would alone (about 
 14 Dec). Without the change, a two-request step would verify on the exact kernels: slower, and the slightly different
 logits can move both the text and which drafts are accepted. Depth stays 1: depths 2 and 3 were slower and changed
 the text (docs/attempts/README.md), and with more requests a deeper draft adds rows to every step.
+
+## A 2-request and an 8-request step, kernel by kernel
+
+Depth 1, the `i8m16` build with `Q4G_I8_ROWS` = 2 × requests, `Q4G_I8_QUAD=1` and (for 8 requests) `Q4G_HC_ROWS=16`.
+"Fast" means the kernel a single request uses today; "falls back" means another kernel, with other bits or speed.
+Traced from the code, not yet run.
+
+| part of the step | rows (2 req / 8 req) | cap | 2 requests | 8 requests |
+|---|---|---|---|---|
+| expert gate_up and down, int8 (`q4g_kernels.hip:1703`) | 4 / 16 | `Q4G_I8_ROWS` | fast | fast |
+| the same with today's cap of 2 | | 2 | falls back to the exact kernels | falls back |
+| hold, tri and wide forms (`q4g_kernels.hip:1715-1721`, `Q4G_I8_HOLD=3`) | | none of their own | fast, in passes of 4 rows | fast |
+| iq3_xxs expert row (`q4g_plugin.cpp:69`) | | `Q4G_I8_ROWS` | fast | fast |
+| expert chaining (`q4g_kernels.hip:1674`) | | `Q4G_MOE_CHAIN_ROWS`, 4 | chained | launched plain (speed only, same bits) unless the cap is raised |
+| dense decode rows: gemv, folds (`q4g_plugin.cpp:47`) | 4 / 16 | 16 | fast | fast, at the edge |
+| qkv projections, one int8 launch (`rad_block_attn_gated_q.h:141, 971`) | 4 / 16 | 16 | fast | fast |
+| hc_read, hc_write_read (`q4g_plugin.cpp:256`, `q4g_hc.hip:1343`) | 4 / 16 | `Q4G_HC_ROWS`, 8 | fast | fast with `Q4G_HC_ROWS=16`; at 8 it falls to Radiance's tiled forms |
+| attention, dense or sparse (`rad_block_attn_gated_q.h:246, 1060`) | 4 / 16 | none | depends on the longest request in the step | the same |
+| gated delta net layers (`rad_block_gdn_q.h:688-705`) | per sequence | none | fast: one workgroup a sequence and head, each with its own state and accepted count | fast |
+| q6_K logits head (Radiance's `logits_gemm_ggml`) | 4 / 16 | 48 | fast | fast |
+| MTP head, history pass and draft round 1 (`rad_block_mtp_hc.h:36-42, 514-521`) | one row a sequence: 2 / 8 | | Radiance's kernels (its experts are trellis weights) | the same |
+| 2-bit draft head (Radiance's `logits_gemm`, `rad_draft_head.h`) | 2 / 8 | | Radiance's | Radiance's |
+| rescoring against the q6_K head (`q4g_plugin.cpp:184`, top 8: `rad_block_mtp_hc.h:94`) | 2 / 8 | any rows, 32 candidates | fast | fast |
+| k-wide draft routing rows (`qwen4exp_gguf.cpp:659`) | | | only with `Q4G_DRAFT_TOPK`, not served | |
+| accept and roll back | per sequence | | Radiance's scheduler; the delta net takes each sequence's accepted count | the same |
+
+**The main fallback left: a step that mixes one request's prompt with another's decode.** When a request arrives
+while others are generating, the engine can run its prompt chunk in the same step as their decode rows (the
+`RAD_PHASE_MIXED` steps that attention and the delta net split by sequence, `rad_block_gdn_q.h:812-820`). The
+expert block does not split them: it runs one pass over every row of the step (`rad_block_moe_q.h:3006-3009`).
+A prompt chunk is usually far more than 16 tokens, so for that step every decoding request's expert rows take the
+prompt kernels: slower, and other bits, so its text can change from the run alone. Splitting the expert pass at
+the decode rows is a plugin change (two launches in a mixed step); it is not on this branch. How often it happens
+depends on how often requests arrive mid-generation; the runbook's benches start all requests together, so their
+first steps show it.
+
+**Draft acceptance.** The change touches nothing a single request runs: at one request every decode step is 2 rows,
+under every cap, and with `Q4G_I8_ROWS` unset the served build is as before. Batched, a request's verify rows stay
+on its own kernels (the table), so the drafts it is checked against are checked the same way. The drafts themselves
+come from the MTP head and the 2-bit draft head, which run on Radiance's kernels at one row a sequence; if those
+sum differently with more rows, a draft can change, which moves acceptance but never the committed text. Rescoring
+against the q6_K head picks among each row's 8 best candidates on the plugin's per-row kernel, which makes a
+changed draft unlikely. One thing does move with a raised cap: a prompt chunk of up to `Q4G_I8_ROWS` tokens takes
+the int8 kernels too (the expert op does not know prompt from decode), so a short follow-up prompt's cache can
+differ from the served build's by the int8 error. That changes no kernel at decode, and step 2 of the runbook
+checks the single-request text with the cap at 2.
 
 ## Where more rows stop paying (estimate)
 

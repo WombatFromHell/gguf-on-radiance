@@ -54,8 +54,10 @@ mkdir -p $WT/build; ln -sfn $R/build/ccache $WT/build/ccache
 H16=$WT/build/cmake-i8m16/radiance_home; ls -d $H16
 ```
 It needs the SDK image `localhost/radiance-sdk:2.9.0` (`podman images | grep radiance-sdk`); if it is missing, build
-it as tools/build.sh does. If the build fails in `q4g_plugin.cpp` (the row constraints now read their caps at load),
-`q4g_kernels.hip`, `q4g_hc.hip` or `q4g_rows.h`, stop and send `build.log`: the cloud could not compile them.
+it as tools/build.sh does. Both the served build (`i8`) and `i8m16` compiled in the cloud on 16 Dec with the same SDK image, as did
+`tests/rows_check` and `tests/hc_bench` at 16 rows (one warning, `cumode` at `q4g_kernels.hip:965`, which main has
+too), and both builds load in `rad-info --plugins` with the caps read as set. If the build still fails here, stop
+and send `build.log`.
 
 ## 2. The 16-row build alone must equal the served one
 
