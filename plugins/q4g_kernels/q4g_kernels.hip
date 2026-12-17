@@ -777,6 +777,13 @@ int q4g_i8_hold = q4g_env_hold();
  * up to 4 rows in the step reads each weight row once. Only in a build whose token cap is above 2 (Q4G_I8_MAXM); NT
  * and the early/pipe forms keep passes of 2 (the same bits either way: tests/quad_check.sh, tests/rows_check.sh). */
 int q4g_i8_quad = q4g_env1("Q4G_I8_QUAD");
+/* G10: Q4G_I8_UNI=1, see kI8Uni. */
+static int q4g_env_uni() {
+    if (!q4g_env1("Q4G_I8_UNI")) return 0;
+    std::fprintf(stderr, "q4g: Q4G_I8_UNI=1: int8 expert kernels keep wave-uniform values in SGPRs\n");
+    return 1;
+}
+int q4g_i8_uni = q4g_env_uni();
 /* C1: Q4G_I8_CU=1 launches gg_i8_cu_kernel (CU mode) for the served int8 forms; see that kernel. */
 static int q4g_env_cu() {
     if (!q4g_env1("Q4G_I8_CU")) return 0;
@@ -945,6 +952,10 @@ constexpr int kI8Silu = 16;
 constexpr int kI8Quad = 256;
 /* B8 (Q4G_NT_MOE): the weight reads hinted non-temporal (Gg<T>::load's NT). */
 constexpr int kI8Nt = 32;
+/* G10 (Q4G_I8_UNI): the wave-uniform values (the wave's row, the expert, its row range) go through readfirstlane, so the
+ * row address and loop bounds live in SGPRs. The same arithmetic on the same values: the same bits. Not with EARLY, PIPE,
+ * NT or hold forms 1 and 2 (the forms served are OPT 0, WIDE, TRI, silu and hold 3). */
+constexpr int kI8Uni = 512;
 /* B19 (Q4G_I8_HOLD): bits 6-7 = the hold form, gate_up types only, not with kI8Early or kI8Pipe (their `held` rows).
  * After the staging barrier each lane loads, once a pass of token rows, the values the row loop re-reads from LDS for
  * every weight row of the item: form 1 the six activation scales sx[m * ng + V] (3 units x 2 rows), form 2 also the
@@ -1606,6 +1617,9 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
 /* One int8 expert launch: gg_i8_kernel, or with C1 (q4g_i8_cu) its CU-mode twin for the forms it is built for. */
 template <int T, class CH, int O>
 int gg_i8_emit(RadStream s, dim3 g8, unsigned lds8, const GgGemvArgs& A) {
+    constexpr int kHoldForm = (O >> kI8HoldShift) & 3;
+    if constexpr (!(O & (kI8Uni | kI8Early | kI8Pipe | kI8Nt)) && (kHoldForm == 0 || kHoldForm == 3))
+        if (q4g_i8_uni) return gg_i8_emit<T, CH, O | kI8Uni>(s, g8, lds8, A);
     if constexpr (O == 0 || O == kI8Wide || O == kI8Tri || O == kI8Silu || O == (kI8Silu | kI8Tri))
         if (q4g_i8_cu) return R4D_EMIT(s, (gg_i8_cu_kernel<T, CH, O>), g8, dim3(kGgThreads), lds8, A);
     return R4D_EMIT(s, (gg_i8_kernel<T, CH, O>), g8, dim3(kGgThreads), lds8, A);
