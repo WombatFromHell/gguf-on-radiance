@@ -32,6 +32,26 @@ int          r4d_dispatch_cap = 0;
 int          r4d_dispatch_n   = 0;
 
 namespace {
+/* The ballot of a logical 32-lane wave. The wave64 bench build (tests/moe_bench_w64.sh, -mwavefrontsize64 -DQ4G_W64_BENCH,
+ * the whole file in wave64, 256 threads = 4 hardware waves of two logical waves, lane = tid & 31) takes its half's bits. */
+__device__ __forceinline__ uint32_t gg_ballot32(int tid, bool p) {
+#ifdef Q4G_W64_BENCH
+    return (uint32_t)(__builtin_amdgcn_ballot_w64(p) >> (tid & 32));
+#else
+    (void)tid;
+    return (uint32_t)__builtin_amdgcn_ballot_w32(p);
+#endif
+}
+
+/* G10 (Q4G_I8_UNIP): a wave-uniform pointer held in scalar registers (Radiance's own `uniform()`, r4d_moe_iqr.hip): its loads
+ * take the base from SGPRs and the lane's offset beside it. The same address, so the same bits. Only for a pointer that IS uniform. */
+template <class T>
+__device__ __forceinline__ T* gg_uniform(T* p) {
+    const uint64_t u = (uint64_t)p;
+    const uint64_t lo = (uint32_t)__builtin_amdgcn_readfirstlane((uint32_t)u);
+    const uint64_t hi = (uint32_t)__builtin_amdgcn_readfirstlane((uint32_t)(u >> 32));
+    return (T*)(hi << 32 | lo);
+}
 
 #include "q4g_dev.h"
 
@@ -777,13 +797,29 @@ int q4g_i8_hold = q4g_env_hold();
  * up to 4 rows in the step reads each weight row once. Only in a build whose token cap is above 2 (Q4G_I8_MAXM); NT
  * and the early/pipe forms keep passes of 2 (the same bits either way: tests/quad_check.sh, tests/rows_check.sh). */
 int q4g_i8_quad = q4g_env1("Q4G_I8_QUAD");
-/* G10: Q4G_I8_UNI=1, see kI8Uni. */
+/* G10: see kI8Uni. ON by default (pat, 2026-12-17: bit-identical text over 6 boots, ms/step 18.60 vs 18.70, never more
+ * VGPRs); Q4G_I8_UNI=0 turns it off. Off in a wave64 bench build (Q4G_W64_BENCH): readfirstlane is per hardware wave. */
 static int q4g_env_uni() {
-    if (!q4g_env1("Q4G_I8_UNI")) return 0;
-    std::fprintf(stderr, "q4g: Q4G_I8_UNI=1: int8 expert kernels keep wave-uniform values in SGPRs\n");
+#ifdef Q4G_W64_BENCH
+    return 0;
+#else
+    const char* e = std::getenv("Q4G_I8_UNI");
+    if (e && std::atoi(e) == 0 && e[0] == '0') return 0;
     return 1;
+#endif
 }
 int q4g_i8_uni = q4g_env_uni();
+/* G10: Q4G_I8_UNIP=1 (off by default, needs UNI): the expert's weight base pointer in SGPRs too, see kI8UniP.
+ * Q4G_I8_WAVES=n (n = 10, 12 or 14, off by default): the gate_up forms pinned to n waves per SIMD (amdgpu_waves_per_eu), see kI8WavesShift. */
+static int q4g_env_n(const char* name, const char* what, int lo, int hi) {
+    const char* e = std::getenv(name);
+    const int v = e ? std::atoi(e) : 0;
+    if (v < lo || v > hi) return 0;
+    std::fprintf(stderr, "q4g: %s=%d: %s\n", name, v, what);
+    return v;
+}
+int q4g_i8_unip = q4g_env_n("Q4G_I8_UNIP", "int8 expert kernels hold the expert's weight pointer in SGPRs", 1, 1);
+int q4g_i8_waves = q4g_env_n("Q4G_I8_WAVES", "gate_up int8 kernels pinned to this many waves per SIMD (10, 12 or 14 only)", 10, 14);
 /* C1: Q4G_I8_CU=1 launches gg_i8_cu_kernel (CU mode) for the served int8 forms; see that kernel. */
 static int q4g_env_cu() {
     if (!q4g_env1("Q4G_I8_CU")) return 0;
@@ -956,6 +992,8 @@ constexpr int kI8Nt = 32;
  * row address and loop bounds live in SGPRs. The same arithmetic on the same values: the same bits. Not with EARLY, PIPE,
  * NT or hold forms 1 and 2 (the forms served are OPT 0, WIDE, TRI, silu and hold 3). */
 constexpr int kI8Uni = 512;
+constexpr int kI8UniP = 2048;          /* G10: the expert's weight base pointer through gg_uniform (UNI forms only) */
+constexpr int kI8WavesShift = 12;      /* G10: bits 12-15: waves per SIMD the kernel is pinned to (gg_i8_wv_kernel); 0 = none */
 /* B19 (Q4G_I8_HOLD): bits 6-7 = the hold form, gate_up types only, not with kI8Early or kI8Pipe (their `held` rows).
  * After the staging barrier each lane loads, once a pass of token rows, the values the row loop re-reads from LDS for
  * every weight row of the item: form 1 the six activation scales sx[m * ng + V] (3 units x 2 rows), form 2 also the
@@ -972,6 +1010,11 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
  * -mcumode, for this function only): a block's waves run on one compute unit's two SIMDs and share its L0 and LDS
  * instead of a work-group processor's four. Same source, same instructions apart from the mode's own scheduling and
  * cache use, so the same bits. Launched only for the served forms: OPT 0, WIDE (4), TRI (8) and the silu fold (16, 24). */
+template <int TY, class CH = R4dUnchained, int OPT = 0>
+__global__ __launch_bounds__(kGgThreads) __attribute__((amdgpu_waves_per_eu((OPT >> kI8WavesShift) & 15, (OPT >> kI8WavesShift) & 15)))
+void gg_i8_wv_kernel(GgGemvArgs A) {
+#include "q4g_i8_body.inc"
+}
 template <int TY, class CH = R4dUnchained, int OPT = 0>
 __global__ __launch_bounds__(kGgThreads) __attribute__((target("cumode"))) void gg_i8_cu_kernel(GgGemvArgs A) {
 #include "q4g_i8_body.inc"
@@ -1617,9 +1660,20 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
 /* One int8 expert launch: gg_i8_kernel, or with C1 (q4g_i8_cu) its CU-mode twin for the forms it is built for. */
 template <int T, class CH, int O>
 int gg_i8_emit(RadStream s, dim3 g8, unsigned lds8, const GgGemvArgs& A) {
-    constexpr int kHoldForm = (O >> kI8HoldShift) & 3;
+    constexpr int kHoldForm = (O >> kI8HoldShift) & 3, kWv = (O >> kI8WavesShift) & 15;
+    constexpr bool kUpT = T == GG_IQ2_S || T == GG_IQ2_S2 || T == GG_IQ3_S || T == GG_IQ3_XXS;
     if constexpr (!(O & (kI8Uni | kI8Early | kI8Pipe | kI8Nt)) && (kHoldForm == 0 || kHoldForm == 3))
         if (q4g_i8_uni) return gg_i8_emit<T, CH, O | kI8Uni>(s, g8, lds8, A);
+    if constexpr ((O & kI8Uni) && !(O & kI8UniP) && kWv == 0)
+        if (q4g_i8_unip) return gg_i8_emit<T, CH, O | kI8UniP>(s, g8, lds8, A);
+    if constexpr ((O & kI8Uni) && kWv == 0 && kUpT)
+    {
+        if (q4g_i8_waves == 10) return gg_i8_emit<T, CH, O | (10 << kI8WavesShift)>(s, g8, lds8, A);
+        if (q4g_i8_waves == 12) return gg_i8_emit<T, CH, O | (12 << kI8WavesShift)>(s, g8, lds8, A);
+        if (q4g_i8_waves == 14) return gg_i8_emit<T, CH, O | (14 << kI8WavesShift)>(s, g8, lds8, A);
+    }
+    if constexpr (kWv != 0)
+        return R4D_EMIT(s, (gg_i8_wv_kernel<T, CH, O>), g8, dim3(kGgThreads), lds8, A);
     if constexpr (O == 0 || O == kI8Wide || O == kI8Tri || O == kI8Silu || O == (kI8Silu | kI8Tri))
         if (q4g_i8_cu) return R4D_EMIT(s, (gg_i8_cu_kernel<T, CH, O>), g8, dim3(kGgThreads), lds8, A);
     return R4D_EMIT(s, (gg_i8_kernel<T, CH, O>), g8, dim3(kGgThreads), lds8, A);

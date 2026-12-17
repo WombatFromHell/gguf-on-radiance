@@ -18,7 +18,7 @@
     if (CH::on) r4d_chain_wait();
     extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
     __shared__ int s_nlive;
-    constexpr bool kUni = (OPT & kI8Uni) != 0;
+    constexpr bool kUni = (OPT & kI8Uni) != 0, kUniP = kUni && (OPT & kI8UniP) != 0;
     const int tid = (int)threadIdx.x, lane = tid & 31;
     /* G10: a wave32's tid >> 5 is the same in every lane; say so, and the row address stays scalar. */
     const int wave = kUni ? __builtin_amdgcn_readfirstlane(tid >> 5) : tid >> 5;
@@ -39,7 +39,7 @@
                 int s0 = 0, t0 = 0;
                 if (e < A.n_expert) gg_range(A.off, e, A.n_expert, A.M, &s0, &t0);
                 const bool nz = e < A.n_expert && t0 > s0;
-                const uint32_t bal = __builtin_amdgcn_ballot_w32(nz);
+                const uint32_t bal = gg_ballot32(tid, nz);
                 if (nz) live[cnt + __builtin_popcount(bal & ((1u << lane) - 1u))] = e;
                 cnt += __builtin_popcount(bal);
             }
@@ -54,11 +54,11 @@
             int s0 = 0, t0 = 0;
             if (e < A.n_expert) gg_range(A.off, e, A.n_expert, A.M, &s0, &t0);
             const bool nz = e < A.n_expert && t0 > s0;
-            const uint32_t bal = __builtin_amdgcn_ballot_w32(nz);
+            const uint32_t bal = gg_ballot32(tid, nz);
             const int pre = __builtin_popcount(bal & ((1u << lane) - 1u));
             if (wave == 0 && nz) live[cnt + pre] = e;
             if (ek < 0) {
-                const uint32_t hit = __builtin_amdgcn_ballot_w32(nz && cnt + pre == k0);
+                const uint32_t hit = gg_ballot32(tid, nz && cnt + pre == k0);
                 if (hit) ek = e0 + __builtin_ctz(hit);
             }
             cnt += __builtin_popcount(bal);
@@ -88,6 +88,7 @@
         gg_range(A.off, e, A.n_expert, A.M, &rs, &re);
         if constexpr (kUni) { rs = __builtin_amdgcn_readfirstlane(rs); re = __builtin_amdgcn_readfirstlane(re); }
         const uint8_t* wb = A.wtab ? A.wtab[e] : A.w + (long long)e * A.w_es;
+        if constexpr (kUniP) wb = gg_uniform(wb);
         const int rg0 = ri * A.rgpi, rg1 = min(rg0 + A.rgpi, nrg);
         for (int p0 = rs; p0 < re; p0 += RM) {
             const int mc = min(RM, re - p0);

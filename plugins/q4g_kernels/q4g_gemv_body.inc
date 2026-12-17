@@ -59,7 +59,7 @@
                 int s = 0, t = 0;
                 if (e < A.n_expert) gg_range(A.off, e, A.n_expert, A.M, &s, &t);
                 const bool nz = e < A.n_expert && t > s;
-                const uint32_t bal = __builtin_amdgcn_ballot_w32(nz);
+                const uint32_t bal = gg_ballot32((int)threadIdx.x, nz);
                 if (nz) live[cnt + __builtin_popcount(bal & ((1u << lane) - 1u))] = e;
                 cnt += __builtin_popcount(bal);
             }
