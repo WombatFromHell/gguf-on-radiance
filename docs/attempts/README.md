@@ -97,6 +97,20 @@ tool-call and long prompts; text compared with R's, 18 outputs a config. The run
 Kernel time a step at depth 0, 1, 2 and 3 (round 1, `trace_diff.py`): 13.6, 17.6, 22.9 and 26.2 ms. The step from
 depth 0 to 1 was mostly the dense rows (+1.55 ms) and the int8 expert rows (+1.48 ms) taking a second row.
 
+## The 17 Dec round (G10; branch g10-stack, built on the release 2.10.1 plugins)
+
+Served three boots a form, interleaved, on the default Coder config (MTP depth 1, int8 KV, two slots); every one of the
+15 boots gave the same text as the 2.10.1 `Q4G_HC=2` reference (8 of 8 requests). Control: `Q4G_I8_UNI=1`, now the default,
+at 18.61 ms a step (18.57, 18.61, 18.61); UNI off was 18.66 (the first boot, 21.38, was a warm-up outlier). Gaps under
+0.1 ms are inside the boot-to-boot spread. Results are in `build/g10/run2/` (`ref-r*-*.json`, `wavebench.txt`).
+
+| Idea | Switch (env) | Result against UNI at 18.61 ms a step | Why dropped | Code |
+|---|---|---|---|---|
+| G10.unip, expert weight base pointer held in scalar registers (Radiance's `uniform()`) | `Q4G_I8_UNI=1 Q4G_I8_UNIP=1` | 18.56 ms (18.57, 18.56, 18.56), 0.3 % faster, inside the spread; VGPRs 1-2 lower, SGPRs about 2 higher, no spills | Too small to measure; stays off. Safe to turn on, but not a win to claim | `5e1826b` |
+| G10.waves10, gate_up int8 kernels pinned to 10 waves a SIMD | `Q4G_I8_UNI=1 Q4G_I8_WAVES=10` | 18.56 ms (18.56, 18.56, 18.49), level; the big form (162 to 144 VGPRs) spills 13 slots, small forms unchanged | No gain, and it spills on the big form | `5e1826b` |
+| G10.waves12, the same pinned to 12 waves | `Q4G_I8_UNI=1 Q4G_I8_WAVES=12` | 18.62 ms (18.62, 18.63, 18.57), level; big form 120 VGPRs with 57-61 spill slots | No gain, and heavy spills; 14 (96 VGPRs, 105-111 spills) was compiled but not served | `5e1826b` |
+| G10.w64, expert kernels built for wave64 (whole file, `-mwavefrontsize64 -DQ4G_W64_BENCH`) | bench only: `tests/moe_bench_w64.sh`, `tests/moe_bench_w64_ab.sh` | Kernel bench, 5 types by 5 shapes, 3 rounds: outputs byte-identical to wave32, geomean 0.9975 of wave32, single shapes 0.88-1.10; not served | Flat overall, mixed per shape, and it needs a wave64 build of the whole plugin: a per-function wave64 kernel fails because the always-inline helpers require wavefrontsize32 (`build/g10/run/w64-attempt.patch`) | `5e1826b` |
+
 ## Earlier write-offs
 
 | Idea | Result | Why dropped | Code |
