@@ -20,6 +20,7 @@
 
 extern "C" int q4g_gemm_nt_ggml(const RadArgs* a, RadStream s);
 extern int q4g_gv_pf;      /* B6's bit set, as Q4G_GV_EARLY / Q4G_GV_NEXT set it at load */
+extern int q4g_gv_rpw1;    /* RPW1 (Q4G_GV_RPW): one weight row a wave at every token count */
 
 #define HIP(x) do { const hipError_t e_ = (x); if (e_ != hipSuccess) { \
     std::fprintf(stderr, "%s: %s\n", #x, hipGetErrorString(e_)); std::exit(2); } } while (0)
@@ -32,13 +33,19 @@ int main(int argc, char** argv) {
     if (!std::strcmp(ty, "q4_K")) { bb = 144; nscale = 2; }
     else if (!std::strcmp(ty, "iq4_xs")) bb = 136;
     else if (!std::strcmp(ty, "iq4_nl")) { qk = 32; bb = 18; }
-    else { std::fprintf(stderr, "type? (q4_K iq4_xs iq4_nl)\n"); return 1; }
+    else if (!std::strcmp(ty, "q5_K")) { bb = 176; nscale = 2; }      /* K56 */
+    else if (!std::strcmp(ty, "q6_K")) { bb = 210; nscale = 1; }      /* K56: its f16 d is at byte 208 (doff) */
+    else { std::fprintf(stderr, "type? (q4_K iq4_xs iq4_nl q5_K q6_K)\n"); return 1; }
+    const int doff = !std::strcmp(ty, "q6_K") ? 208 : 0;
     if (N <= 0 || K <= 0 || K % qk || M < 1 || M > 48) { std::fprintf(stderr, "shape? (K a multiple of %d, M 1..48)\n", qk); return 1; }
     /* "env": the one setting Q4G_GV_EARLY / NEXT / TYPES gave at load, with one plain "checksum HASH" line, so a run
      * with the switches off and one with them on can be compared from outside (g9_sitting's dense: lines). */
     const bool envmode = argc == 6 && !std::strcmp(argv[5], "env");
+    /* "rpw": the axis is RPW1 (0 = the kernel's rule, 1 = one weight row a wave) instead of PF, PF left as loaded. */
+    const bool rpwmode = argc == 6 && !std::strcmp(argv[5], "rpw");
     std::vector<int> pfs;
     if (envmode) pfs = { q4g_gv_pf };
+    else if (rpwmode) pfs = { 0, 1 };
     else {
         for (int i = 5; i < argc; ++i) pfs.push_back(std::atoi(argv[i]));
         if (pfs.empty()) pfs = { 0, 1, 2, 3 };
@@ -52,7 +59,7 @@ int main(int argc, char** argv) {
     for (int c = 0; c < C; ++c) {
         for (size_t i = 0; i < w.size(); i += 8) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; std::memcpy(&w[i], &s, std::min<size_t>(8, w.size() - i)); }
         for (size_t b = 0; b + bb <= w.size(); b += (size_t)bb)
-            for (int j = 0; j < nscale; ++j) { const uint16_t d = 0x2400 + (uint16_t)((b / bb + 7 * j + c) % 0x800); std::memcpy(&w[b + 2 * j], &d, 2); }
+            for (int j = 0; j < nscale; ++j) { const uint16_t d = 0x2400 + (uint16_t)((b / bb + 7 * j + c) % 0x800); std::memcpy(&w[b + doff + 2 * j], &d, 2); }
         HIP(hipMemcpy(dw + (size_t)c * wsz, w.data(), w.size(), hipMemcpyHostToDevice));
     }
     const int XS = 4;
@@ -76,7 +83,7 @@ int main(int argc, char** argv) {
     std::vector<uint64_t> sums;
     std::vector<uint16_t> yc((size_t)M * N);
     for (int pf : pfs) {
-        q4g_gv_pf = pf;
+        if (rpwmode) q4g_gv_rpw1 = pf; else q4g_gv_pf = pf;
         uint64_t h = 1469598103934665603ull;
         for (int wc = 0; wc < 2; ++wc)
             for (int xi = 0; xi < XS; ++xi) {
@@ -97,11 +104,11 @@ int main(int argc, char** argv) {
     std::vector<std::vector<float>> us(P);
     hipEvent_t a, b; HIP(hipEventCreate(&a)); HIP(hipEventCreate(&b));
     int seq = 0;
-    for (int p = 0; p < P; ++p) { q4g_gv_pf = pfs[p]; for (int i = 0; i < 50; ++i) launch(seq++ % C, i % XS); }
+    for (int p = 0; p < P; ++p) { if (rpwmode) q4g_gv_rpw1 = pfs[p]; else q4g_gv_pf = pfs[p]; for (int i = 0; i < 50; ++i) launch(seq++ % C, i % XS); }
     HIP(hipDeviceSynchronize());
     for (int rp = 0; rp < reps; ++rp)
         for (int p = 0; p < P; ++p) {
-            q4g_gv_pf = pfs[p];
+            if (rpwmode) q4g_gv_rpw1 = pfs[p]; else q4g_gv_pf = pfs[p];
             HIP(hipEventRecord(a, 0));
             for (int i = 0; i < batch; ++i) launch(seq++ % C, i % XS);
             HIP(hipEventRecord(b, 0)); HIP(hipEventSynchronize(b));
@@ -110,7 +117,7 @@ int main(int argc, char** argv) {
     for (int p = 0; p < P; ++p) {
         std::sort(us[p].begin(), us[p].end());
         const float med = us[p][reps / 2];
-        std::printf("%-6s N=%-5d K=%-5d M=%-2d PF=%d  median %6.2f us  min %6.2f  max %6.2f  (%.1f MB, %.0f GB/s)  %+.1f %%\n", ty, N, K, M,
+        std::printf("%-6s N=%-5d K=%-5d M=%-2d %s=%d  median %6.2f us  min %6.2f  max %6.2f  (%.1f MB, %.0f GB/s)  %+.1f %%\n", ty, N, K, M, rpwmode ? "RPW1" : "PF",
                     pfs[p], med, us[p][0], us[p][reps - 1], wsz / 1e6, wsz / (med * 1e3), 100.0 * (med / us[0][reps / 2] - 1.0));
     }
     return same ? 0 : 3;

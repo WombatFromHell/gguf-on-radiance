@@ -26,6 +26,7 @@ for v in ${*:-exact i8}; do
     i8m4)  build cmake-i8m4 "-DQ4G_I8 -DQ4G_I8_MAXM=4" ;;
     i8m16) build cmake-i8m16 "-DQ4G_I8 -DQ4G_I8_MAXM=16 -DQ4G_HC_MAXM=16" ;;
     i8x)   build cmake-i8x "-DQ4G_I8 -DQ4G_I8_XXS_ALLM" ;;
+    fma)   build cmake-fma "-DQ4G_I8 -DQ4G_I8_MAXM=4 -DQ4G_FMA" ;;   # sizing only: fused multiply-add, not the same bits
     *) echo "unknown variant $v"; exit 1 ;;
   esac
 done
