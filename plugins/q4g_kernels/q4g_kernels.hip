@@ -281,6 +281,89 @@ template <> struct Gg<GG_IQ3_XXS> {
 };
 #endif
 
+/* K56 (Q4G_GV_K56, off by default; docs/attempts, 18 Dec): stock's q5_K and q6_K dense decode rows served here, so their launch (rows a
+ * wave, chaining) can be set. The two types exactly as libr4d/r4d_ds41_ggml.hip decodes them (Radiance 2.10.1,
+ * Apache-2.0, LICENSE.radiance): the same loads into the same raw dwords and the same per-value formula, so a row's
+ * sum is the same bits. Only the NT template parameter is added, as on this file's other types.
+ *
+ * Q5_K: d, dmin, scales[12], qh[32], qs[128]. Chunk j of 64: d1 = d * sc, m1 = dmin * m from
+ * scale_min_k4(2j + hi); y = d1 * (nibble + 16 * qh bit (2j + hi)) - m1. A unit is one l-range of
+ * 8 (l0 = 8 (u & 3)) over the chunk pair jp = u >> 2: groups (j = 2jp + G/2, hi = G & 1). */
+template <> struct Gg<GG_Q5_K> {
+    static constexpr int QK = 256, BB = 176, UPB = 8, NR = 10, TB = 0;
+    template <bool NT = false>
+    __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
+        const int jp = u >> 2, l0 = 8 * (u & 3);
+        r[0] = gg_d32<NT>(b);
+        r[1] = gg_d32<NT>(b + 4);
+        r[2] = gg_d32<NT>(b + 8);
+        r[3] = gg_d32<NT>(b + 12);
+        r[4] = gg_d32<NT>(b + 16 + l0);
+        r[5] = gg_d32<NT>(b + 20 + l0);
+        r[6] = gg_d32<NT>(b + 48 + 64 * jp + l0);
+        r[7] = gg_d32<NT>(b + 52 + 64 * jp + l0);
+        r[8] = gg_d32<NT>(b + 80 + 64 * jp + l0);
+        r[9] = gg_d32<NT>(b + 84 + 64 * jp + l0);
+    }
+    __device__ static __forceinline__ int goff(int u, int g) {
+        return 128 * (u >> 2) + 64 * (g >> 1) + 32 * (g & 1) + 8 * (u & 3);
+    }
+    template <int G>
+    __device__ static __forceinline__ void dec(const uint32_t* r, int u, const void*, float* w) {
+        constexpr int JL = G >> 1, HI = G & 1;
+        const int jp = u >> 2;
+        const float d = gg_h2f(r[0] & 0xffffu), dmin = gg_h2f(r[0] >> 16);
+        const uint32_t qa = gg_byte(r[1], G), qb = gg_byte(r[2], G), qc = gg_byte(r[3], G);
+        const uint32_t sc = jp ? ((qc & 0xFu) | ((qa >> 6) << 4)) : (qa & 63u);
+        const uint32_t mn = jp ? ((qc >> 4) | ((qb >> 6) << 4)) : (qb & 63u);
+        const float d1 = d * (float)sc, m1 = dmin * (float)mn;
+        const int hs = 4 * jp + G;            /* the qh bit: 2j + hi */
+#pragma unroll
+        for (int t = 0; t < 8; ++t) {
+            const uint32_t qlb = gg_byte(r[6 + 2 * JL + t / 4], t % 4);
+            const uint32_t q = HI ? (qlb >> 4) : (qlb & 0xFu);
+            const uint32_t hb = (gg_byte(r[4 + t / 4], t % 4) >> hs) & 1u;
+            w[t] = d1 * (float)(int)(q + (hb << 4)) - m1;
+        }
+    }
+};
+
+/* Q6_K (K56, as above): ql[128], qh[64], scales[16] (int8), d. Half h of 128: y[l + 32q] =
+ * d * sc[is + 2q] * (q6 - 32), q6 = ql nibble | 2 qh bits << 4. A unit is one l-range of 8
+ * (l0 = 8 (u & 3)) of half h = u >> 2 over the four quarters q (the groups). */
+template <> struct Gg<GG_Q6_K> {
+    static constexpr int QK = 256, BB = 210, UPB = 8, NR = 9, TB = 0;
+    template <bool NT = false>
+    __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
+        const int h = u >> 2, l0 = 8 * (u & 3);
+        r[0] = gg_d32a2<NT>(b + 64 * h + l0);
+        r[1] = gg_d32a2<NT>(b + 64 * h + l0 + 4);
+        r[2] = gg_d32a2<NT>(b + 64 * h + 32 + l0);
+        r[3] = gg_d32a2<NT>(b + 64 * h + 36 + l0);
+        r[4] = gg_d32a2<NT>(b + 128 + 32 * h + l0);
+        r[5] = gg_d32a2<NT>(b + 132 + 32 * h + l0);
+        r[6] = gg_d32a2<NT>(b + 192 + 8 * h);
+        r[7] = gg_d32a2<NT>(b + 196 + 8 * h);
+        r[8] = gg_u16<NT>(b + 208);
+    }
+    __device__ static __forceinline__ int goff(int u, int g) {
+        return 128 * (u >> 2) + 32 * g + 8 * (u & 3);
+    }
+    template <int G>
+    __device__ static __forceinline__ void dec(const uint32_t* r, int u, const void*, float* w) {
+        const int is = (u & 3) >> 1;
+        const int sc = gg_sbyte(G < 2 ? r[6] : r[7], 2 * (G & 1) + is);
+        const float ds = gg_h2f(r[8]) * (float)sc;
+#pragma unroll
+        for (int t = 0; t < 8; ++t) {
+            const uint32_t qlb = gg_byte(r[(G & 1) * 2 + t / 4], t % 4);
+            const uint32_t nib = G >= 2 ? (qlb >> 4) : (qlb & 0xFu);
+            const uint32_t hb = (gg_byte(r[4 + t / 4], t % 4) >> (2 * G)) & 3u;
+            w[t] = ds * (float)((int)(nib | (hb << 4)) - 32);
+        }
+    }
+};
+
 /* The float logical form: 32 values a unit, read as they are. */
 template <> struct Gg<GG_F32> {
     static constexpr int QK = 32, BB = 128, UPB = 1, NR = 32, TB = 0;
@@ -1234,6 +1317,8 @@ constexpr GgType kGgTypes[] = {
 #ifdef Q4G_I8
     { "iq3_xxs", GG_IQ3_XXS, 256, 98, 1024 },
 #endif
+    /* K56: only a row Q4G_GV_K56 adds names these types (q4g_plugin.cpp), and only on gg_gemm's decode band. */
+    { "q5_K", GG_Q5_K, 256, 176, 0 },    { "q6_K", GG_Q6_K, 256, 210, 0 },
 };
 const GgType* gg_type(const char* s) {
     if (!s) return nullptr;
@@ -1305,6 +1390,9 @@ int gg_launch_gemv_t(RadStream s, int rpw, bool moe, bool f32out, const GgGemvAr
             return R4D_EMIT(s, (gg_gemv_kernel<T, (T == GG_F32 ? 1 : 2), false, float, CH>), dim3(grid), dim3(kGgThreads), lds, A);
         return R4D_EMIT(s, (gg_gemv_kernel<T, 1, false, float, CH>), dim3(grid), dim3(kGgThreads), lds, A);
     }
+    /* RPW (Q4G_GV_RPW_M3=4): four weight rows a wave on the plain dense rows; gg_gemm asks for it only there. */
+    if (rpw == 4 && T != GG_F32)
+        return R4D_EMIT(s, (gg_gemv_kernel<T, (T == GG_F32 ? 1 : 4), false, uint16_t, CH>), dim3(grid), dim3(kGgThreads), lds, A);
     if (rpw == 2 && T != GG_F32)
         return R4D_EMIT(s, (gg_gemv_kernel<T, (T == GG_F32 ? 1 : 2), false, uint16_t, CH>), dim3(grid), dim3(kGgThreads), lds, A);
     return R4D_EMIT(s, (gg_gemv_kernel<T, 1, false, uint16_t, CH>), dim3(grid), dim3(kGgThreads), lds, A);
@@ -1336,6 +1424,8 @@ int gg_launch_gemv(RadStream s, int ty, int rpw, bool moe, bool f32out, const Gg
     case GG_IQ3_S: return GG_CALL_GEMV(GG_IQ3_S);
     case GG_Q2_0: return GG_CALL_GEMV(GG_Q2_0);
     case GG_IQ4_NL: return GG_CALL_GEMV(GG_IQ4_NL);
+    case GG_Q5_K: return GG_CALL_GEMV(GG_Q5_K);
+    case GG_Q6_K: return GG_CALL_GEMV(GG_Q6_K);
 #ifdef Q4G_I8
     case GG_IQ3_XXS: return GG_CALL_GEMV(GG_IQ3_XXS);
 #endif
@@ -1489,6 +1579,34 @@ static int q4g_gv_rows_env() {
     return r;
 }
 int q4g_gv_rows = q4g_gv_rows_env();
+/* RPW1 (Q4G_GV_RPW=1, docs/attempts 18 Dec; off by default, read once at load): the dense decode rows keep one weight row a
+ * wave at 3 or more token rows, where the kernel otherwise takes two on wide weights (N >= 2048). The 17 Dec traces put
+ * the dense rows 22-48 % slower a call at 3 token rows than at 2 for the same weight bytes, the switch to two rows a
+ * wave included. Each weight row keeps lane = unit, its units in the same order through the same gg_unit and the same
+ * wave sum, so its outputs are the same bits (the RPW template parameter only groups rows a wave). Exported so
+ * tests/gemv_bench can set it. */
+static int q4g_gv_rpw_env() {
+    const char* e = std::getenv("Q4G_GV_RPW");
+    if (!e || std::atoi(e) != 1) return 0;
+    std::fprintf(stderr, "q4g: Q4G_GV_RPW=1: dense decode rows keep one weight row a wave at every token count\n");
+    return 1;
+}
+int q4g_gv_rpw1 = q4g_gv_rpw_env();
+/* RPW (Q4G_GV_RPW_M2 = 1 or 2, Q4G_GV_RPW_M3 = 1, 2 or 4; read once at load): weight rows a wave on the plain dense
+ * decode rows of wide weights (N >= 2048) at 2 token rows and at 3 or more. Defaults 1 and 2, the kernel's rule
+ * (Q4G_GV_RPW=1 above sets M3 to 1). The 18 Dec bench (tests/gemv_so_bench.cpp) showed the cost a call growing with
+ * the token rows, and two rows a wave beating one at 3+ by 3-35 %: each staged activation read from LDS serves
+ * RPW weight rows. Same bits, as for RPW1. The folded rows (kXf*) and the f32 rows keep the rule. */
+static int q4g_gv_rpw_m(const char* name, int dflt, int a, int b, int c) {
+    const char* e = std::getenv(name);
+    if (!e) return dflt;
+    const int v = std::atoi(e);
+    if (v != a && v != b && v != c) return dflt;
+    std::fprintf(stderr, "q4g: %s=%d: dense decode rows of wide weights take %d weight rows a wave\n", name, v, v);
+    return v;
+}
+int q4g_gv_rpw_m2 = q4g_gv_rpw_m("Q4G_GV_RPW_M2", 1, 1, 2, 2);
+int q4g_gv_rpw_m3 = q4g_gv_rpw1 ? 1 : q4g_gv_rpw_m("Q4G_GV_RPW_M3", 2, 1, 2, 4);
 /* B18 (Q4G_GV_W4=1, plan 0m item 11; off by default, read once at load): the plain dense decode rows (M = 1, 2) of q4_K,
  * iq4_xs and iq4_nl with N <= 1024 (the shared expert's N = 640 gate and up: 80 eight-wave blocks on 64 compute units)
  * launch four-wave blocks instead, 160 of them, so the load spreads more evenly. Each row keeps its wave, its lanes,
@@ -1571,7 +1689,12 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool 
         A.M = (int)M; A.N = (int)N; A.K = (int)K;
         A.XM = (int)(M < kGgXM ? M : kGgXM);
         const long long xbuf = gg_xbuf(A.XM, K, &A.XLM, &A.XR, &A.KC);
-        int rpw = (M >= 3 && ty != GG_F32 && (N + 15) / 16 >= 128) ? 2 : 1;
+        int rpw = (M >= 3 && ty != GG_F32 && (N + 15) / 16 >= 128 && !q4g_gv_rpw1) ? 2 : 1;
+        /* RPW: the plain rows only (the folds and the f32 rows launch RPW 1 or 2 kernels). */
+        if (ty != GG_F32 && (N + 15) / 16 >= 128 && xf == kXfNone && !logits && !q4g_nt_dense) {
+            if (M == 2) rpw = q4g_gv_rpw_m2;
+            else if (M >= 3) rpw = q4g_gv_rpw_m3;
+        }
         /* B14: Q4G_GV_ROWS rows a wave for the plain iq4_nl rows of 32 units or fewer (see q4g_gv_rows). */
         if (rpw == 1 && q4g_gv_rows > 1 && ty == GG_IQ4_NL && xf == kXfNone && !logits && !q4g_nt_dense && K <= 1024)
             rpw = q4g_gv_rows;

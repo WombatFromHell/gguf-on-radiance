@@ -1,7 +1,7 @@
 # Drafter rounds on llama
 
 **Done.** Three rounds ran on llama on 14 Dec; the third confirmed rescoring, which is in the final config
-(`Q4G_DRAFT_RERANK=1` in `serve/coder-default.env`). The results are in [docs/RELEASE.md](../../docs/RELEASE.md)
+(`Q4G_DRAFT_RERANK=1` in `serve/coder-default.env`). The results are in [docs/attempts/history/RELEASE-2026-12-15.md](../../docs/attempts/history/RELEASE-2026-12-15.md)
 and [docs/attempts/README.md](../../docs/attempts/README.md). The steps below are kept as they were run, newest
 first. They fetch the drafter branch `claude/project-thread-s5pac5`; once it is merged, run them from main. Since
 the default env now turns rescoring on, `accept_sweep.sh`'s config R includes it: use R0 for plain drafting.

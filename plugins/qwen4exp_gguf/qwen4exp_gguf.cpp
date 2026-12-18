@@ -1855,8 +1855,15 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
             /* --draft-coupling (RadBuildCtx::draft_coupling). Q is the law of the 2-bit candidate
              * head's reranked top-8; a plain bf16 head leaves one candidate and nothing to couple
              * over. The engine checks the drafter shape (a linear serial chain). */
-            if (ctx->draft_coupling && m.gguf) {
-                rad_note(b, "--draft-coupling is off: the head is not reranked over a GGUF lm_head");
+            /* --draft-coupling over a GGUF head (v0.1.1): the 2-bit head's candidates are reranked against it when
+             * Q4G_DRAFT_RERANK is set (rerank_ggml below, decided once the head's block type is known), which
+             * gives the coupled proposal the same reranked top-8 the stock path couples over. Without the
+             * rerank there is nothing to couple over, as before. If the head turns out not to be q6_K / q8_0
+             * the rerank stays off and MtpHcBlock::declare refuses the coupled rounds (no op_drerank). */
+            const char* rr_env = std::getenv("Q4G_DRAFT_RERANK");
+            const bool rr_on = rr_env && *rr_env && std::strcmp(rr_env, "0");
+            if (ctx->draft_coupling && m.gguf && !rr_on) {
+                rad_note(b, "--draft-coupling is off: the head is not reranked over a GGUF lm_head (Q4G_DRAFT_RERANK unset)");
             } else if (ctx->draft_coupling) {
                 if (!m.b_mtp_didx || g.max_spec < 1 || g.max_spec > RAD_MTP_COUPLE_MAX_ROUNDS) {
                     rad_note(b, "--draft-coupling on requires the 2-bit candidate head's reranked "

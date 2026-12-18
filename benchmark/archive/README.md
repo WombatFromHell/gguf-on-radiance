@@ -43,3 +43,7 @@ default). Run: `betterbench run --quick --no-concurrency`, notes include `vision
 29 of 40 decode runs hit `max_tokens` (26 in the first run). The decode difference is inside the run-to-run spread seen earlier (75.7 and 74.9 for
 the same setup); the 2K prefill difference is more likely the card being settled than the placement. Two changes at once (route and placement), so this
 is not a clean A/B of the placement.
+> `2026-12-15-release-rerank/` is the 15 Dec final config's run (drafter rescoring, one slot, build `6f32943`, Radiance
+> 2.9.0), moved here from `benchmark/release/` when the v0.1.1 run replaced it; it has its own `summary.md` and `run.txt`.
+> `2026-12-16-two-slot/` is the 16 Dec two-slot run with its concurrency sweep (build `6897baa`, Radiance 2.9.0), moved
+> here from `benchmark/two-slot/` at the same time.

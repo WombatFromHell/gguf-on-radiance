@@ -1,0 +1,19 @@
+W device: card 0 (0000:00:07.0) has a PCI BAR smaller than its VRAM (Resizable BAR off, or the slot's window too small), so kernel arguments stay in pinned host memory and every dispatch reads them across the link, which costs launch rate. Above 4G Decoding and Resizable BAR in the firmware setup re
+I chained launches: on -- the model's plugin measured a gain with them; their packets take no acquire from the packet processor
+I speculation: 'mtp' drafts 1 token(s) a step in 1 serial pass(es); prompt lookup fills in for any sequence it declines
+I placement: token embedding (322.07 MiB a rank) ram (default): pinned in host memory and read over the link in place, so its VRAM goes to the KV cache and the experts
+I placement: n-gram table (26.82 GiB) disk: as asked
+I placement: encoder towers (856.68 MiB a rank) ram: pinned in host memory, read over the link once an image, their VRAM the KV cache's
+I placement: 'token_embd.weight' (322.07 MiB) in the pinned host pool, read in place (--embedding-placement ram, the default)
+I placement: the encoder towers, 36 units (856.68 MiB), in the pinned host pool, read in place (--vision-tower-placement ram)
+W kv tiers: --prefix-cache-mib 1024 holds 75360 tokens of context (55.66 KiB per 4-token block), less than one --max-model-len 262144 conversation: a longer one keeps its first 75360 tokens in host memory and is prefilled again past them once VRAM gives it up. 3563 MiB would hold one.
+I MTP coupled LIVE: 1 linear round(s), x~Q from the draft shortlist, maximal coupling at the verify; fixed-seed tokens are NOT preserved
+I draft floor: 2 paged group(s), 2 prefix-cached, 0 in the window snapshot -> a hit leaves no hole
+W scheduler: --busy-prefill-chunk 1024 is under the 1025-token step the prefill stager overlaps at: a held-back chunk alone reads every routed layer's pooled experts synchronously, which slows a long prefill far more than the smaller step saves
+I   chained launches                   on
+I                                        the host pool holds the 1.15 GiB the placement flags put there (the token embedding, the encoder towers, the drafter's experts) beside the weights placed in it
+I        fix: more VRAM for the experts: a shorter --max-model-len or fewer --max-num-seqs, --embedding-placement ram, --kv-cache-dtype i8, or more cards (--tp)
+W startup report: small-bar: card 0000:00:07.0 (rank 0): the host and the other cards see 256.00 MiB of its 31.86 GiB of VRAM. Fix: enable Resizable BAR ("Re-Size BAR Support" and "Above 4G Decoding") in the firmware setup
+I recorded pass: draft pass -1 at 49 token(s) -- 39 records, 4 of the 39 dispatches unordered behind the one before; 0 host op(s), 8 table refresh point(s) and 1 routing report(s) between the played stretches
+I recorded pass: draft pass 0 at 2 token(s) -- 1002 records, 87 of the 1000 dispatches unordered behind the one before; 1 host op(s), 96 table refresh point(s) and 48 routing report(s) between the played stretches
+I MTP coupled verify completed: step 1, 1 bound row(s) over request(s) [1], kernel spechub_mtp_couple_verify, domain device

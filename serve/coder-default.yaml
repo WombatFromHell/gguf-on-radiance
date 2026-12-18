@@ -1,5 +1,5 @@
 # The default served config: two requests at once, each up to 262,144 tokens (256K), the vision tower in
-# host RAM, MTP depth 1. Serve it with tools/serve_default.sh, which adds the plugin build and the
+# host RAM, MTP depth 1 with draft coupling. Serve it with tools/serve_default.sh, which adds the plugin build and the
 # environment in serve/coder-default.env. Sized for one R9700 (32 GiB) and a 39 GiB host.
 server:
   host: 0.0.0.0      # inside the container; tools/serve.sh publishes it on 127.0.0.1 only
@@ -19,6 +19,7 @@ models:
         max-tokens: 524288           # 512K: both requests at full context
     kv-cache-dtype: i8
     num-speculative-tokens: 1        # MTP depth 1
+    draft-coupling: on               # the draft is coupled to the target's own sample (same output law): more drafts accepted on sampled requests; needs Q4G_DRAFT_RERANK=1
     vision-tower-placement: ram      # the 857 MiB vision tower in pinned host RAM, not VRAM
     placement: expert_tiered
     host-pool-mib: 8192              # pinned host pool for the experts that don't fit in VRAM

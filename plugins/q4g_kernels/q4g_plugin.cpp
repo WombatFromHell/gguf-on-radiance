@@ -1,5 +1,6 @@
 /* q4g_kernels -- the device rows: GEMMs and the embedding gather over q4_K, iq4_xs, iq2_s, iq3_s
  * and Q2_0 blocks, logit_rerank over a q6_K / q8_0 head, and q4g_ssm_regroup. gfx1201. */
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -289,9 +290,29 @@ static int nh() {
     static const int v = q4g_hc_level() >= 1 ? kNH : 0;
     return v;
 }
-extern "C" int rad_kernel_count(void) { return kN + 1 + kNF + nh(); }
+/* K56 (Q4G_GV_K56=1, docs/attempts 18 Dec; off by default, read once at load): stock's q5_K and q6_K dense decode
+ * (gemm_nt_ggml_qk256_gemv, priority 58) taken here at the same band, M 1..16, one above it, so the plugin's launch
+ * rules (Q4G_GV_RPW) and chained forms apply to them. Same blocks and layout tag (ggml_q5_K, ggml_q6_K) as stock, and
+ * the same per-row arithmetic (Gg<GG_Q5_K>, Gg<GG_Q6_K> in q4g_kernels.hip). The lm_head (logits_gemm_ggml) and the
+ * prompt rows stay stock's. With it unset the plugin's tables are exactly what they were. */
+const RadConstraint cGemvK56[] = GEMM_C("q5_K q6_K", 256, BAND);
+const RadKernelInfo kK56[] = {
+    ROW("q4g_gemm_k56_gemv", "gemm_nt_ggml", "gemm", 59, cGemvK56, q4g_gemm_nt_ggml, q4g::shape_gemm),
+};
+constexpr int kNK = N_OF(kK56);
+static int nk() {
+    static const int v = [] {
+        const char* e = std::getenv("Q4G_GV_K56");
+        const bool on = e && std::atoi(e) == 1;
+        if (on) std::fprintf(stderr, "q4g_kernels: Q4G_GV_K56=1: q5_K and q6_K dense decode rows served by the plugin\n");
+        return on ? kNK : 0;
+    }();
+    return v;
+}
+extern "C" int rad_kernel_count(void) { return kN + 1 + kNF + nh() + nk(); }
 extern "C" const RadKernelInfo* rad_kernel_at(int i) {
-    if (i < 0 || i >= kN + 1 + kNF + nh()) return nullptr;
+    if (i < 0 || i >= kN + 1 + kNF + nh() + nk()) return nullptr;
+    if (i >= kN + 1 + kNF + nh()) return &kK56[i - kN - 1 - kNF - nh()];
     return i < kN ? &kStandard[i] : i == kN ? &kRegroup : i <= kN + kNF ? &kFold[i - kN - 1] : &kHc[i - kN - 1 - kNF];
 }
 static const RadKernelSchemaSubset& subset() {

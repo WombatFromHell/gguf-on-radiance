@@ -16,6 +16,7 @@ kernels. Several need references you supply: a Radiance v2.9.0 checkout (`RADIAN
 | `i8m4` | `build/cmake-i8m4` | `-DQ4G_I8 -DQ4G_I8_MAXM=4` |
 | `i8m16` | `build/cmake-i8m16` | `-DQ4G_I8 -DQ4G_I8_MAXM=16 -DQ4G_HC_MAXM=16` (several requests at once) |
 | `i8x` | `build/cmake-i8x` | `-DQ4G_I8 -DQ4G_I8_XXS_ALLM` |
+| `fma` | `build/cmake-fma` | `-DQ4G_I8 -DQ4G_I8_MAXM=4 -DQ4G_FMA`: the kernels with fused multiply-add (`-ffp-contract=fast`), to size what exact rounding costs. Not the same bits; not for serving |
 
 ## Correctness
 
@@ -38,7 +39,8 @@ kernels. Several need references you supply: a Radiance v2.9.0 checkout (`RADIAN
 | `tests/rows_check.sh [-D...] -- TYPE N K [TOP_K] [M...]` (`tests/rows_check.cpp`) | the card, the SDK image | whether a token's expert output depends on how many tokens share the step: a routing like the model's, every row of an M-token launch against the same token alone, bit for bit, at M = 1-16, with the experts touched and the time; exit 1 on a difference. `tools/concurrency/rows_checks.sh OUT [MAXM]` runs it on every int8 type with the release forms, at 1-4 rows by default (the two-slot build) |
 | `tests/conc_bench.py ref OUT` / `conc N OUT REF [--stagger S]` | a running server | N requests at once (or S seconds apart, so prompts prefill beside decode in mixed steps): each one's tok/s and text against the same request alone, the total tok/s, drafts accepted, mixed steps ([tools/concurrency/RUNBOOK.md](../tools/concurrency/RUNBOOK.md)) |
 | `tools/concurrency/kernel_resources.sh OUT BUILD...` | the SDK image, no GPU | each build's gfx1201 kernels: VGPRs, SGPRs, LDS, spills and the waves a SIMD they allow, and whether two builds hold the same instructions |
-| `tests/gemv_bench.sh` | the card | the dense decode rows, with checksums |
+| `tests/gemv_bench.sh` | the card | the dense decode rows (q4_K, iq4_xs, iq4_nl, q5_K, q6_K), with checksums; recompiles the kernel file |
+| `tests/gemv_so_bench.cpp` | the card, the SDK image | a built plugin's dense decode row, loaded from its `.so` as the engine does, so no kernel file is recompiled; `SOB_ROW=NAME` times another row, such as Radiance's `gemm_nt_ggml_qk256_gemv` in `libr4d.so`. Prints a checksum and the median µs; `tools/rows/bench/sob.sh` runs it |
 | `tests/hc_bench.sh N HC LOWRANK ITERS` (`tests/hc_bench.cpp`) | the card, the SDK image | the plugin's hc forms (HC0, HC1, HC2) against libr4d's own `hc_read` and `hc_write_read`, every output byte at 1-8 rows (1-16 on a `-DQ4G_HC_MAXM=16` build with `Q4G_HC_ROWS=16`), every row against itself alone, and a time a launch; it must end `all identical`. The served shape is `2560 4 320 200` |
 | `tests/wmma_peak.cpp` | the card | sustained matrix-core rate (bf16, f16, fp8, int8) |
 | `tests/mtp_bench.py`, `tests/mtp_sweep.sh`, `tests/mtp_sweep.py`, `tests/mtp_sweep_report.py` | the card | greedy decode speed and draft acceptance on code, prose, tool-call and long prompts; the MTP depth sweep (the long prompt is `build/sweep/long-context.txt`, a ~32K-token file you supply) |
@@ -54,6 +56,7 @@ Part of the release, for anyone repeating the speedup work recorded in [attempts
 | `tools/g9/` | a full A/B sitting on the test host: the reference, every switch alone and all together, kernel benches (`kbench`), register and occupancy counts (`regs`), cache and trace tests, the quantise-cost bench (`quant_cost.sh`) | `tools/g9/RUN.md`, `tools/g9/CACHE.md`, `tools/g9/NEXT.md` (section 0 and 0b: the 14 Dec round) |
 | `tools/g7/` | re-encodes the MTP head's routed experts in a copy of the pack (the smaller-drafter test, B11) | `tools/g7/README.md` |
 | `tools/drafter/` | the drafter round: `accept/accept_sweep.sh` serves configs in turn against plain depth 1 and reports tok/s, tokens a step, acceptance and whether each text matches (`accept_report.py`); `trace_diff.py` splits kernel traces by depth; `routing_overlap.py` reads expert overlap from a routing log | `tools/drafter/RUNBOOK.md`, `tools/drafter/DRAFT-COST-PLAN.md` |
+| `tools/rows/` | the 18 Dec round: dense-row benches at 1-8 token rows, served A/Bs, the sampled-request workload (`serve/w5.py`) that measured draft coupling, and kernel-trace scripts | `tools/rows/README.md` |
 
 All need the card except `regs`, `tools/g7`'s conversion and `tools/drafter`'s report scripts, which run on the CPU. `tools/g9/dryrun.sh` and
 `tools/g7/test/g7_test.py` check the scripts without a GPU.
