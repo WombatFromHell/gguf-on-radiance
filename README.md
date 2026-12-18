@@ -38,6 +38,7 @@ Built and measured on one machine. Every number here is for this quant on that m
 | gate_up kernels | activations and their scales held in registers (B19.h3) | `Q4G_I8_HOLD=3` |
 | hc mixes | the plugin's rows, with the prologue loaded up front (HC1) | `Q4G_HC=2` |
 | draft candidates | rescored against the q6_K output layer (G7) | `Q4G_DRAFT_RERANK=1` |
+| int8 expert kernels | wave-uniform values in scalar registers (G10) | on in the build; `Q4G_I8_UNI=0` turns it off |
 
 [docs/SERVE.md](docs/SERVE.md) explains each setting and the memory it takes.
 
@@ -86,6 +87,7 @@ tools/bench_default.sh release        # BetterBench, no concurrency phase, into 
 | serving, settings and switches | [docs/SERVE.md](docs/SERVE.md) |
 | the benchmark run and its folder | [benchmark/README.md](benchmark/README.md) |
 | the checks and test tools | [docs/TESTS.md](docs/TESTS.md) |
+| every release, one entry each | [CHANGELOG.md](CHANGELOG.md) |
 | this release: what is new, what was checked, the known limits | [docs/releases/v0.1.1.md](docs/releases/v0.1.1.md) |
 | everything tried and dropped, with the numbers, and the earlier write-ups | [docs/attempts/README.md](docs/attempts/README.md) |
 

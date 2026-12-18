@@ -66,6 +66,7 @@ This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchm
 
 | switch | effect |
 |---|---|
+| `Q4G_I8_UNI=0` | the int8 expert kernels stop taking their wave-uniform values through scalar registers (on by default, G10) |
 | `Q4G_I8_TYPES=a,b` | the expert types that take the int8 kernel (default all five) |
 | `Q4G_NO_WMMA=1` | the matrix-core prompt rows off |
 | `Q4G_NO_CHAIN=1` | the plugin answers "no chaining" for every row |
