@@ -127,34 +127,29 @@
 <body>
 <div class="wrap">
   <header>
-    <div class="eyebrow">BetterBench 0.6.1 · 18 Dec 2026 · 15:03 · llama</div>
+    <div class="eyebrow">BetterBench 0.6.1 · 15 Dec 2026 · 05:41 · llama</div>
     <h1>qwen3.8-flash-next-coder</h1>
-    <div class="runbar"><span class="chip"><span class="swatch" style="background:var(--s1)"></span>qwen3.8-flash-next-coder</span><span class="chip"><code>http://127.0.0.1:1234/v1</code></span><span class="chip">corpus v1.0</span><span class="chip">20 passes/cat</span><span class="chip">temp 0.7</span><span class="chip">cold prefix cache (nonce)</span><span class="chip">[&#x27;device,Card Series,Card Model,Card Vendor,Card SKU,Subsystem ID,Device Rev,Node ID,GUID,GFX Version&#x27;, &#x27;card0,AMD Radeon AI PRO R9700,0x7551,Advanced Micro Devices Inc. [AMD/ATI],APM107573,0x5413,0xc0,1,51833,gfx1201&#x27;]</span><span class="chip">262,144 tok context</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>engine: radiance</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>engine_version: 2.10.1</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>quant: iq1_m</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>kv: i8</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>spec: mtp1-coupled</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>tp: 1</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>seqs: 2</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>ctx: 262144</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>vision: ram</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>chain: forced</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>phase: full</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>switches: Q4G_I8=1 Q4G_I8_ROWS=4 Q4G_I8_TRI=1 Q4G_I8_WIDE=1 Q4G_I8_HOLD=3 Q4G_HC=2 Q4G_DRAFT_RERANK=1 RADIANCE_AQL_HOST_CHAIN=1</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>patch: q4g-plugins-i8m4</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>plugins_commit: 5651e33</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>served_by: llama-swap</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>draft_coupling: on</span></div>
+    <div class="runbar"><span class="chip"><span class="swatch" style="background:var(--s1)"></span>qwen3.8-flash-next-coder</span><span class="chip"><code>http://127.0.0.1:1234/v1</code></span><span class="chip">corpus v1.0</span><span class="chip">20 passes/cat</span><span class="chip">temp 0.7</span><span class="chip">cold prefix cache (nonce)</span><span class="chip">phases: decode, prefill</span><span class="chip">[&#x27;device,Card Series,Card Model,Card Vendor,Card SKU,Subsystem ID,Device Rev,Node ID,GUID,GFX Version&#x27;, &#x27;card0,AMD Radeon AI PRO R9700,0x7551,Advanced Micro Devices Inc. [AMD/ATI],APM107573,0x5413,0xc0,1,51833,gfx1201&#x27;]</span><span class="chip">262,144 tok context</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>engine: radiance</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>engine_version: 2.9.0</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>quant: iq1_m</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>kv: i8</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>spec: mtp1</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>tp: 1</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>seqs: 1</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>ctx: 262144</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>vision: ram</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>chain: forced</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>phase: full-no-concurrency</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>switches: Q4G_I8,RADIANCE_AQL_HOST_CHAIN,Q4G_I8_TRI,Q4G_I8_WIDE,Q4G_I8_HOLD=3,Q4G_HC=2,Q4G_DRAFT_RERANK</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>patch: qwen4exp_gguf,q4g_kernels,ggufimport,wmma,i8,iq3xxs-i8,chain</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>plugins_commit: 6f32943</span><span class="chip"><span class="swatch" style="background:var(--s2)"></span>build_commit: 6f32943</span></div>
   </header>
   <section class="tiles">
       <div class="tile">
         <span class="label">Combined decode</span>
-        <span class="val">96.0 <small>t/s</small></span>
+        <span class="val">91.3 <small>t/s</small></span>
         <span class="sub">weighted across categories</span>
       </div>
       <div class="tile">
         <span class="label">Combined update p99</span>
-        <span class="val">30.1 <small>ms</small></span>
+        <span class="val">28.0 <small>ms</small></span>
         <span class="sub">the stutter between stream updates</span>
       </div>
       <div class="tile">
         <span class="label">Combined TTFT p50</span>
-        <span class="val">124 <small>ms</small></span>
+        <span class="val">125 <small>ms</small></span>
         <span class="sub">single-stream, batch = 1</span>
       </div>
       <div class="tile">
-        <span class="label">Aggregate @ 2 concurrent</span>
-        <span class="val">127.1 <small>t/s</small></span>
-        <span class="sub">48/48 ok</span>
-      </div>
-      <div class="tile">
         <span class="label">Prefill @ 64,000 tok</span>
-        <span class="val">3,215 <small>t/s</small></span>
+        <span class="val">3,216 <small>t/s</small></span>
         <span class="sub">median prompt processing</span>
       </div>
   </section>
@@ -179,24 +174,6 @@
   </figure>
   <figure>
     <figcaption>
-      <span class="t">Aggregate throughput under concurrency</span>
-      <span class="d">Total tokens/sec across all in-flight requests as load rises — where this flattens is the throughput knee.</span>
-    </figcaption>
-    
-    <div class="chartbox" id="cb-conc"></div>
-    
-  </figure>
-  <figure>
-    <figcaption>
-      <span class="t">Time-to-first-token under concurrency</span>
-      <span class="d">Queueing shows up here first: p50 is the typical wait, p99 the tail.</span>
-    </figcaption>
-    <div class="legend"><span><span class="swatch" style="background:var(--s1)"></span>TTFT p50</span><span><span class="swatch" style="background:var(--s2)"></span>TTFT p99</span></div>
-    <div class="chartbox" id="cb-ttft"></div>
-    <p class="note">With a modest request count per level, p99 rests on very few observations — treat a spike as a prompt to re-run, not a conclusion.</p>
-  </figure>
-  <figure>
-    <figcaption>
       <span class="t">Prompt processing throughput by depth</span>
       <span class="d">Median prefill t/s (prompt tokens ÷ TTFT) at increasing input depth, cold prefix cache. The band spans the 1% low to the 99% high.</span>
     </figcaption>
@@ -211,56 +188,48 @@
         <caption>Single-stream, batch = 1 · several tokens per stream update</caption>
         <thead><tr><th>category</th><th>passes</th><th>TTFT p50</th><th>TTFT p99</th><th>update p50 (ms)</th><th>update p99 (ms)</th><th>tok/update</th><th>decode med</th><th>±IQR</th><th>CV</th></tr></thead>
         <tbody>
-<tr><td>chat</td><td>20</td><td>127.8</td><td>136.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.4</td><td>37.4</td><td>1.86</td><td>94.2</td><td>11.1</td><td>7.0%</td></tr>
-<tr><td>code</td><td>20</td><td>126.2</td><td>141.8<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.2</td><td>37.2</td><td>1.91</td><td>99.0</td><td>3.2</td><td>3.1%</td></tr>
-<tr><td>file edit</td><td>20</td><td>138.9</td><td>158.6<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.0</td><td>26.3</td><td>1.96</td><td>103.3</td><td>2.3</td><td>1.2%</td></tr>
-<tr><td>json</td><td>20</td><td>122.7</td><td>154.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.2</td><td>37.9</td><td>1.97</td><td>99.9</td><td>7.5</td><td>4.1%</td></tr>
-<tr><td>math</td><td>20</td><td>109.8</td><td>149.4<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.0</td><td>23.2</td><td>1.94</td><td>101.3</td><td>1.8</td><td>2.1%</td></tr>
-<tr><td>prose</td><td>20</td><td>114.8</td><td>120.0<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>20.3</td><td>23.8</td><td>1.70</td><td>84.7</td><td>3.8</td><td>3.8%</td></tr>
-<tr><td>reasoning</td><td>20</td><td>113.8</td><td>149.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.8</td><td>23.9</td><td>1.79</td><td>91.9</td><td>13.0</td><td>7.9%</td></tr>
-<tr><td>summarization</td><td>20</td><td>135.9</td><td>157.8<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.0</td><td>22.9</td><td>1.90</td><td>99.5</td><td>5.5</td><td>3.6%</td></tr>
-        </tbody>
-      </table>
-      <table>
-        <caption>Concurrency sweep</caption>
-        <thead><tr><th>level</th><th>ok/req</th><th>aggregate t/s</th><th>TTFT p50</th><th>TTFT p99</th><th>per-req decode med</th></tr></thead>
-        <tbody>
-<tr><td>1</td><td>48/48</td><td>93.3</td><td>122.7</td><td>181.9<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>99.9</td></tr>
-<tr><td>2</td><td>48/48</td><td>127.1</td><td>143.1</td><td>217.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>67.7</td></tr>
+<tr><td>chat</td><td>20</td><td>129.6</td><td>142.7<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.6</td><td>25.2</td><td>1.69</td><td>83.9</td><td>5.3</td><td>5.6%</td></tr>
+<tr><td>code</td><td>20</td><td>126.3</td><td>138.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.4</td><td>25.3</td><td>1.74</td><td>91.9</td><td>12.9</td><td>7.2%</td></tr>
+<tr><td>file edit</td><td>20</td><td>140.2</td><td>167.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.1</td><td>24.7</td><td>1.82</td><td>95.1</td><td>7.1</td><td>4.4%</td></tr>
+<tr><td>json</td><td>20</td><td>124.5</td><td>140.6<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.0</td><td>38.2</td><td>2.00</td><td>99.7</td><td>2.4</td><td>2.7%</td></tr>
+<tr><td>math</td><td>20</td><td>115.6</td><td>129.7<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.1</td><td>28.8</td><td>1.84</td><td>96.5</td><td>7.2</td><td>4.1%</td></tr>
+<tr><td>prose</td><td>20</td><td>117.0</td><td>386.4<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.6</td><td>23.9</td><td>1.67</td><td>83.3</td><td>10.7</td><td>12.7%</td></tr>
+<tr><td>reasoning</td><td>20</td><td>115.9</td><td>130.9<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.6</td><td>25.2</td><td>1.67</td><td>86.2</td><td>13.4</td><td>8.7%</td></tr>
+<tr><td>summarization</td><td>20</td><td>133.9</td><td>159.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>19.0</td><td>35.9</td><td>1.86</td><td>95.4</td><td>3.8</td><td>3.0%</td></tr>
         </tbody>
       </table>
       <table>
         <caption>Reasoning / answer split · TTFA is time to the first answer token</caption>
         <thead><tr><th>category</th><th>runs w/ split</th><th>reasoning share (est)</th><th>TTFA p50 (ms)</th><th>never reached answer</th></tr></thead>
         <tbody>
-<tr><td>chat</td><td>20/20</td><td>55%</td><td>848.9</td><td>9/20</td></tr>
-<tr><td>code</td><td>20/20</td><td>60%</td><td>1,340.0</td><td>5/20</td></tr>
-<tr><td>file edit</td><td>20/20</td><td>63%</td><td>1,252.4</td><td>0/20</td></tr>
-<tr><td>json</td><td>20/20</td><td>56%</td><td>1,079.0</td><td>4/20</td></tr>
-<tr><td>math</td><td>20/20</td><td>69%</td><td>1,968.4</td><td>8/20</td></tr>
-<tr><td>prose</td><td>20/20</td><td>53%</td><td>3,208.1</td><td>5/20</td></tr>
-<tr><td>reasoning</td><td>20/20</td><td>69%</td><td>2,793.6</td><td>8/20</td></tr>
-<tr><td>summarization</td><td>20/20</td><td>55%</td><td>1,360.0</td><td>0/20</td></tr>
+<tr><td>chat</td><td>20/20</td><td>82%</td><td>1,375.4</td><td>14/20</td></tr>
+<tr><td>code</td><td>20/20</td><td>88%</td><td>4,155.9</td><td>6/20</td></tr>
+<tr><td>file edit</td><td>20/20</td><td>98%</td><td>1,569.1</td><td>13/20</td></tr>
+<tr><td>json</td><td>20/20</td><td>60%</td><td>1,284.2</td><td>5/20</td></tr>
+<tr><td>math</td><td>20/20</td><td>78%</td><td>1,875.6</td><td>7/20</td></tr>
+<tr><td>prose</td><td>20/20</td><td>98%</td><td>2,047.9</td><td>15/20</td></tr>
+<tr><td>reasoning</td><td>20/20</td><td>99%</td><td>—</td><td>17/20</td></tr>
+<tr><td>summarization</td><td>20/20</td><td>58%</td><td>695.3</td><td>4/20</td></tr>
         </tbody>
       </table>
       <table>
         <caption>Prefill sweep · cold prefix cache</caption>
         <thead><tr><th>target depth</th><th>prompt tok med</th><th>TTFT p50</th><th>PP 1% low</th><th>PP median</th><th>PP 99% high</th></tr></thead>
         <tbody>
-<tr><td>2,000</td><td>1,557</td><td>583.8</td><td>2,348.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>2,674.9</td><td>2,831.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
-<tr><td>8,000</td><td>5,962</td><td>2,007.7</td><td>2,922.7<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>2,969.2</td><td>2,992.6<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
-<tr><td>16,000</td><td>11,825</td><td>3,940.1</td><td>2,129.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>3,002.5</td><td>3,055.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
-<tr><td>32,000</td><td>23,556</td><td>7,525.4</td><td>3,114.3<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>3,124.4</td><td>3,195.7<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
-<tr><td>64,000</td><td>47,078</td><td>14,629.1</td><td>3,188.6<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>3,215.0</td><td>3,247.4<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
+<tr><td>2,000</td><td>1,563</td><td>497.1</td><td>3,091.6<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>3,136.7</td><td>3,181.2<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
+<tr><td>8,000</td><td>5,978</td><td>1,873.9</td><td>3,160.5<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>3,181.7</td><td>3,209.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
+<tr><td>16,000</td><td>11,824</td><td>3,734.9</td><td>3,110.3<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>3,181.0</td><td>3,199.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
+<tr><td>32,000</td><td>23,656</td><td>7,458.2</td><td>3,122.1<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>3,166.7</td><td>3,213.3<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
+<tr><td>64,000</td><td>47,010</td><td>14,609.9</td><td>3,195.9<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td><td>3,216.4</td><td>3,236.6<span class="thin" title="under-sampled percentile — see the note below the tables">†</span></td></tr>
         </tbody>
       </table>
     </div>
   </details>
-  <footer>Generated by BetterBench 0.6.1 from a corpus v1.0 run. Corpus hash <code>e332dceff176d033</code>. Combined-score weights — code 0.3, reasoning 0.2, prose 0.15, json 0.15, file_edit 0.1, summarization 0.1. Results are only comparable within a corpus version. Stopped at <code>max_tokens</code>: 97/160 runs (61%) — on a thinking model a truncated run measures the thinking phase, not a complete answer. 15 percentiles are marked † — they rest on fewer samples than <code>n · tail ≥ 5</code> requires (a p99 needs 500 observations), so read them as roughly the worst observed rather than as percentiles. The full list is under <code>sample_gate</code> in the results JSON. See METHODOLOGY.md §sample-size.</footer>
+  <footer>Generated by BetterBench 0.6.1 from a corpus v1.0 run. Corpus hash <code>e332dceff176d033</code>. Combined-score weights — code 0.3, reasoning 0.2, prose 0.15, json 0.15, file_edit 0.1, summarization 0.1. Results are only comparable within a corpus version. Stopped at <code>max_tokens</code>: 118/160 runs (74%) — on a thinking model a truncated run measures the thinking phase, not a complete answer. 13 percentiles are marked † — they rest on fewer samples than <code>n · tail ≥ 5</code> requires (a p99 needs 500 observations), so read them as roughly the worst observed rather than as percentiles. The full list is under <code>sample_gate</code> in the results JSON. See METHODOLOGY.md §sample-size.</footer>
 </div>
 <script>
 "use strict";
-const D = {"cats": ["chat", "code", "file edit", "json", "math", "prose", "reasoning", "summarization"], "runs": [20, 20, 20, 20, 20, 20, 20, 20], "decode": [94.24517335548214, 99.00354391788517, 103.28453230855649, 99.86219743188506, 101.27650503748869, 84.68344845618739, 91.89899132939323, 99.5329363850126], "decodeIqr": [11.09243676548283, 3.2489711414574742, 2.2877428666216986, 7.470835012906207, 1.7840765490848156, 3.826231273575317, 12.984479665516943, 5.519340046213188], "cv": [6.967677638651386, 3.1360673279353444, 1.2081482961221783, 4.060448804097897, 2.1072122518942242, 3.830301085924232, 7.864788625901246, 3.644663370565292], "itlLow": [null, null, null, null, null, null, null, null], "itlMed": [null, null, null, null, null, null, null, null], "itlHigh": [null, null, null, null, null, null, null, null], "batched": true, "updP50": [19.372331968043, 19.16629000334069, 18.950803962070495, 19.157372997142375, 18.99687701370567, 20.289305510232225, 19.810254976619035, 19.03311302885413], "updP99": [37.35471401712858, 37.175236045150086, 26.34100610739536, 37.881705288309604, 23.177051951643087, 23.778514723526317, 23.92631486523897, 22.9151715245098], "tokPerUpd": [1.8615209988649262, 1.9126432789162904, 1.963688290493676, 1.9736082474226804, 1.9401986620717615, 1.7027869453612028, 1.7872482104211753, 1.9036089538602101], "ttft50": [127.76768297771923, 126.19821249973029, 138.88501800829545, 122.7262475003954, 109.78718599653803, 114.76376600330696, 113.8324789935723, 135.8750744839199], "combined": 96.04445519381197, "conc": {"levels": [1, 2], "agg": [93.2680493242387, 127.07264084586967], "t50": [122.7478260116186, 143.08382698800415], "t99": [181.86933737073565, 217.5368613016327], "per": [99.87561178907637, 67.67953681113184], "ok": [48, 48], "req": [48, 48]}, "pre": {"depths": [2000, 8000, 16000, 32000, 64000], "tok": [1557.0, 5961.5, 11825.0, 23555.5, 47078.0], "low": [2348.055014212896, 2922.724232864189, 2129.1459479399946, 3114.295791529235, 3188.6151253934204], "med": [2674.941294024011, 2969.2271996108793, 3002.486711414069, 3124.3515933462404, 3214.9790700980575], "high": [2831.0570240159827, 2992.5944211366973, 3055.47237238686, 3195.6653009051734, 3247.425342621175], "t50": [583.813599019777, 2007.7100440103095, 3940.1215530233458, 7525.361970998347, 14629.053173499415]}};
+const D = {"cats": ["chat", "code", "file edit", "json", "math", "prose", "reasoning", "summarization"], "runs": [20, 20, 20, 20, 20, 20, 20, 20], "decode": [83.94417503830535, 91.93900788650947, 95.1025884018548, 99.70620037146725, 96.45049538259636, 83.306857517402, 86.2308824107966, 95.38816025122975], "decodeIqr": [5.251892383747247, 12.923661477510635, 7.128928185827135, 2.3600943604980245, 7.2443459835265, 10.736059622216118, 13.410346091323802, 3.7603352458035033], "cv": [5.602786755233603, 7.225968859559753, 4.3678020874644785, 2.7075894620664833, 4.096804075013185, 12.705440078444763, 8.66987697075105, 2.9897856504526876], "itlLow": [null, null, null, null, null, null, null, null], "itlMed": [null, null, null, null, null, null, null, null], "itlHigh": [null, null, null, null, null, null, null, null], "batched": true, "updP50": [19.59224849997554, 19.393741007661447, 19.088578002993017, 18.99315648188349, 19.121063000056893, 19.57172801485285, 19.613592012319714, 19.031960007851012], "updP99": [25.18924759497168, 25.283523178659316, 24.677040521055456, 38.16947721497854, 28.79692094924424, 23.934238755609854, 25.153033959213584, 35.94889494794188], "tokPerUpd": [1.6930488644184445, 1.740022085502445, 1.8170969841614233, 2.004654771140419, 1.8384793516016982, 1.669477234401349, 1.6744550729183, 1.8558139534883722], "ttft50": [129.5605954801431, 126.30853899463546, 140.21935348864645, 124.54102149058599, 115.5790810007602, 117.02587349282112, 115.8783794962801, 133.8956315012183], "combined": 91.32891239675101, "conc": {"levels": [], "agg": [], "t50": [], "t99": [], "per": [], "ok": [], "req": []}, "pre": {"depths": [2000, 8000, 16000, 32000, 64000], "tok": [1563.0, 5978.5, 11824.5, 23656.0, 47009.5], "low": [3091.604947472032, 3160.5143034841653, 3110.348257439129, 3122.0743349789223, 3195.9125385735992], "med": [3136.674508030098, 3181.6539106519576, 3180.9585769955597, 3166.699866684271, 3216.3758097867603], "high": [3181.1757331436493, 3209.057093813541, 3199.1434113226505, 3213.327881073227, 3236.5648129149504], "t50": [497.11029800528195, 1873.876173995086, 3734.9016125226626, 7458.159899993916, 14609.920603004866]}};
 const NS = "http://www.w3.org/2000/svg";
 const el = (n, a) => { const e = document.createElementNS(NS, n);
   for (const k in a) e.setAttribute(k, a[k]); return e; };

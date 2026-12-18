@@ -86,90 +86,61 @@ tools/bench_default.sh release        # BetterBench, no concurrency phase, into 
 | serving, settings and switches | [docs/SERVE.md](docs/SERVE.md) |
 | the benchmark run and its folder | [benchmark/README.md](benchmark/README.md) |
 | the checks and test tools | [docs/TESTS.md](docs/TESTS.md) |
-| what this release changed, and how its numbers are made | [docs/RELEASE.md](docs/RELEASE.md) |
-| the steps used to fill the 14 Dec release's numbers | [docs/FILL-G12.md](docs/FILL-G12.md) |
-| the drafter rounds that led to rescoring | [tools/drafter/RUNBOOK.md](tools/drafter/RUNBOOK.md) |
+| this release: what is new, what was checked, the known limits | [docs/releases/v0.1.1.md](docs/releases/v0.1.1.md) |
+| everything tried and dropped, with the numbers, and the earlier write-ups | [docs/attempts/README.md](docs/attempts/README.md) |
 
 ## Results
 
-The figures in this section were measured on Radiance 2.9.0. [The release notes](docs/releases/v0.1.0.md) give the
-2.10.1 check.
+Measured on one R9700 with Radiance 2.10.1 and the default config. Earlier releases' figures, on Radiance 2.9.0, are
+in `benchmark/archive/` and [docs/attempts/history/](docs/attempts/history/).
 
-BetterBench, no concurrency phase, the final config (`benchmark/release/`, 15 Dec 2026, build `6f32943` with the
-default switches and rescoring, served through llama-swap, temp 0.7, 20 passes a category):
+BetterBench, 20 passes a category, with its concurrency sweep at 1 and 2 requests (`benchmark/release/`, 18 Dec
+2026, build `5651e33`, served through llama-swap with `reasoning-effort: low`, temp 0.7):
 
 | | value |
 |---|---|
-| weighted decode, tok/s | 91.3 |
-| time to first token, p50 | 125 ms |
-| update gap, p99 | 28.0 ms |
-| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 3,137 / 3,182 / 3,181 / 3,167 / 3,216 |
+| weighted single-stream decode, tok/s | 96.0 |
+| time to first token, p50 | 124 ms |
+| update gap, p99 | 30.1 ms |
+| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 2,675 / 2,969 / 3,003 / 3,124 / 3,215 |
 
-118 of the 160 decode runs stopped at the token limit, most of them still in the thinking phase, so the
-decode figure mostly measures thinking. The prefill targets are nominal: BetterBench's prompts come out shorter (on
-13 Dec the medians were 1.6K, 6.0K, 11.9K, 23.6K and 47.1K tokens). These figures come from BetterBench's prompts and
-sampling and are not comparable with the greedy figures below.
-
-The 14 Dec release (no rescoring) measured 82.4 tok/s weighted decode, 137 ms TTFT p50 and 2,662 to 3,100 tok/s
-prefill, in a quick run of 5 passes a category sent straight to the server (`benchmark/archive/2026-12-14-release-b19h3-hc1/`).
-Not all of the 10.8 % decode difference is rescoring: weighted tokens an update rose 5.2 %, in line with rescoring's
-measured gain of about 6 % (below), while the updates also came about 2.5 % faster and prefill rose, which rescoring
-does not touch. So part of the difference is run to run, and the per-category differences (chat +40 %, code +25 %)
-are not gains to quote. A greedy check on the same live server accepted 336 of 364 drafts with rescoring and 315 of
-384 without.
-
-### Two requests at once
-
-BetterBench with its concurrency sweep on two slots (`max-num-seqs: 2`, `Q4G_I8_ROWS=4`), 16 Dec 2026, served
-through llama-swap, 48 requests a level (`benchmark/two-slot/`):
-
-| requests at once | aggregate tok/s | decode per request, tok/s (median) | TTFT p50 |
+| requests at once | total tok/s | decode per request, tok/s (median) | TTFT p50 |
 |---|---|---|---|
-| 1 | 87.9 | 94.6 | 129 ms |
-| 2 | 119.3 | 63.1 | 147 ms |
+| 1 | 93.3 | 99.9 | 123 ms |
+| 2 | 127.1 | 67.7 | 143 ms |
 
-Two requests give 1.36 times the total of one, and each runs a third slower. A request's text can differ from what it
-gives alone. This run used `host-pool-mib: 4096` and no `flex` keys, where two full-length requests could not run
-together. The default config now sets the KV pool to 128K to 512K tokens with `host-pool-mib: 8192`: two 251K-token
-requests run together, and short requests sent right after them are slower. More in
-[docs/CONCURRENCY.md](docs/CONCURRENCY.md#the-elastic-kv-pool-two-full-length-requests).
+97 of the 160 decode runs stopped at the token limit, many of them still in the thinking phase, so the decode
+figure mostly measures thinking. The prefill targets are nominal: BetterBench's prompts come out shorter (medians
+1.6K, 6.0K, 11.8K, 23.6K and 47.1K tokens). Two requests give 1.36 times the total of one, and each runs a third
+slower; a request's text can differ from what it gives alone. Two full-length (251K-token) requests run together,
+and short requests sent right after them are slower
+([docs/CONCURRENCY.md](docs/CONCURRENCY.md#the-elastic-kv-pool-two-full-length-requests)).
 
-Greedy decode at MTP depth 1 with forced chaining and the 14 Dec switches, before rescoring, 14 Dec 2026
-(`tools/g9/g9_sitting.sh yolo`, 3 rounds, vision tower in VRAM). These are from the run on build `6dd89f4`, whose
-kernels and switches are the 14 Dec release's (`fb9269e`); the three rounds were not repeated on that commit.
+Draft coupling, the same build and config with it off and on, sampled requests at the server defaults (temperature
+1.0, top_p 0.95, top_k 20; code, prose, tool-call and SQL prompts, fixed seeds; 2 rounds):
 
-| prompt | tok/s | ms a step |
+| | coupling off | coupling on |
 |---|---|---|
-| code | 96.9 | 18.7 |
-| prose | 87.8 | 18.7 |
-| tool calls | 94.1 | 18.9 |
-| a 44K-token prompt | 83.0 | 19.8 |
-| geomean | 92.85 | |
+| drafts accepted | 66 % | 76-79 % |
+| one request, tok/s | 91.6 | 97.3 |
+| two requests at once, total tok/s | 123-127 | 130-136 |
 
-The output was byte-identical to the depth-1 reference with every switch off (geomean 86.03 on 13 Dec). The same
-run is +6.8 % on B1 and B2-W alone (86.91 tok/s). Prefill with B19.h3 and HC1 on was level with both off (about
-3,080-3,250 tok/s from 2K to 64K). On the 14 Dec release build, one untimed round of the same prompts was also
-byte-identical to the reference.
+The time a step is the same either way; the gain is the extra drafts accepted. Greedy requests are not coupled and
+give the same text with it off and on.
 
-Drafter rescoring (`Q4G_DRAFT_RERANK=1`) on top of those switches, greedy, MTP depth 1, measured with
-`tools/drafter/accept/accept_sweep.sh` against the same build with rescoring off (build `6f32943`, 14 Dec 2026, the
-code, prose, tool-call and long prompts of that script). Its figures compare with each other, not with the table
-above: its prompts and long file differ from the sitting's, and its plain runs read lower.
+Greedy decode, one request at a time, MTP depth 1 (`tests/conc_bench.py ref`, each prompt sent twice, the mean of the
+second and third of 3 boots; 17 Dec 2026 on main `4a33ac4`, whose default kernels v0.1.1 keeps):
 
-| | rescoring off | rescoring on |
-|---|---|---|
-| tokens a step | 1.749 | 1.856 (+6.1 %) |
-| draft acceptance | 74.7 % | 85.4 % |
-| geomean tok/s, 5 rounds alternating | 86.78 | 94.92 (faster in 4 of 5 rounds) |
-| geomean tok/s, an earlier 3-round run | 90.49 | 94.41 |
+| prompt | tok/s | ms a step | tokens a step |
+|---|---|---|---|
+| code | 98.6 | 18.6 | 1.84 |
+| prose | 94.8 | 18.6 | 1.77 |
+| tool calls | 101.7 | 18.7 | 1.91 |
+| SQL | 94.0 | 18.6 | 1.76 |
+| a long-context prompt | 94.8 | 19.5 | 1.86 |
 
-In the 3-round run the time a step stayed within 0.2 ms of the plain runs', so the steadier measure of the gain is
-the 6.1 % more tokens a step; the geomean gap moved with the plain runs' spread (+4.3 % and +9.4 %). All 30 outputs
-of the 5 rounds, and all 18 of the earlier run, were byte-identical with rescoring off. In the 5-round run the card's
-used VRAM was the same both ways (12 KB apart). The greedy sitting above was not re-run with rescoring on.
-
-The 13 Dec release (B1 and B2-W) measured 79.6 tok/s weighted decode in BetterBench and 86.97 tok/s greedy; its run
-is in `benchmark/archive/2026-12-13-release-b1-b2w/`.
+Drafter rescoring (`Q4G_DRAFT_RERANK=1`), measured greedy on Radiance 2.9.0 against the same build with it off,
+raised acceptance from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856, with identical text.
 
 ## Tested on
 
@@ -194,12 +165,14 @@ The unpruned Flash-Next's IQ3_S build uses exactly the Coder's block types, with
 of 256, so it may be an easy next model. It needs about 30 GiB of pinned host RAM beside one 32 GB card
 (an estimate). [docs/UNPRUNED.md](docs/UNPRUNED.md) has the figures.
 
-Rescoring raised the MTP head's acceptance to about 85 %. The drafter round's other ideas gave no gain or changed
-the text ([docs/attempts/README.md](docs/attempts/README.md)). What is left: drafting still costs about 4 ms a step
-(13.6 against 17.6 ms of kernel time at depth 0 and 1, 14 Dec), and
-[tools/drafter/DRAFT-COST-PLAN.md](tools/drafter/DRAFT-COST-PLAN.md) lists the untried ways to cut it. The largest
-kernel items are Radiance's own q6_K and q5_K dense rows and the logits head, as plugin copies.
-[docs/RELEASE.md](docs/RELEASE.md) lists them.
+Decode runs at about 18.5 ms a step, which moves the step's bytes at about half of the card's 640 GB/s. The dense
+decode rows are bound by their arithmetic, not by memory: with llama.cpp's rounding kept exact, each extra token row
+costs a separate multiply and add per weight value, and the row-layout changes and the plugin copy of Radiance's
+q5_K and q6_K rows tried so far were level or slower. Drafting costs about 4 ms a step (13.6 against 17.6 ms of
+kernel time at depth 0 and 1, measured on Radiance 2.9.0), and
+[tools/drafter/DRAFT-COST-PLAN.md](tools/drafter/DRAFT-COST-PLAN.md) lists the untried ways to cut it. Deeper
+drafts (depth 2 and 3, coupled or adaptive) do not beat coupled depth 1 at one or two requests.
+[docs/attempts/README.md](docs/attempts/README.md) has the figures for all of these.
 
 ## Repository layout
 

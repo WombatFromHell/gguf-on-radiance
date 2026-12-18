@@ -281,7 +281,7 @@ template <> struct Gg<GG_IQ3_XXS> {
 };
 #endif
 
-/* K56 (Q4G_GV_K56, rows-scale branch): stock's q5_K and q6_K dense decode rows served here, so their launch (rows a
+/* K56 (Q4G_GV_K56, off by default; docs/attempts, 18 Dec): stock's q5_K and q6_K dense decode rows served here, so their launch (rows a
  * wave, chaining) can be set. The two types exactly as libr4d/r4d_ds41_ggml.hip decodes them (Radiance 2.10.1,
  * Apache-2.0, LICENSE.radiance): the same loads into the same raw dwords and the same per-value formula, so a row's
  * sum is the same bits. Only the NT template parameter is added, as on this file's other types.
@@ -1579,7 +1579,7 @@ static int q4g_gv_rows_env() {
     return r;
 }
 int q4g_gv_rows = q4g_gv_rows_env();
-/* RPW1 (Q4G_GV_RPW=1, rows-scale branch; off by default, read once at load): the dense decode rows keep one weight row a
+/* RPW1 (Q4G_GV_RPW=1, docs/attempts 18 Dec; off by default, read once at load): the dense decode rows keep one weight row a
  * wave at 3 or more token rows, where the kernel otherwise takes two on wide weights (N >= 2048). The 17 Dec traces put
  * the dense rows 22-48 % slower a call at 3 token rows than at 2 for the same weight bytes, the switch to two rows a
  * wave included. Each weight row keeps lane = unit, its units in the same order through the same gg_unit and the same

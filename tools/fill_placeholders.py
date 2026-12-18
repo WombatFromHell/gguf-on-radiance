@@ -2,7 +2,7 @@
 """fill_placeholders.py VALUES [--check]
 
 Writes the numbers of the release runs into the documents. VALUES is a text file of KEY=value lines (blank lines
-and lines starting with # are skipped), one for each placeholder listed in docs/FILL-G12.md, for example
+and lines starting with # are skipped), one for each placeholder listed in docs/attempts/history/FILL-G12-2026-12-14.md, for example
 
     G12_CODE_TOKS=95.1
 

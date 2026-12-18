@@ -290,7 +290,7 @@ static int nh() {
     static const int v = q4g_hc_level() >= 1 ? kNH : 0;
     return v;
 }
-/* K56 (Q4G_GV_K56=1, rows-scale branch; off by default, read once at load): stock's q5_K and q6_K dense decode
+/* K56 (Q4G_GV_K56=1, docs/attempts 18 Dec; off by default, read once at load): stock's q5_K and q6_K dense decode
  * (gemm_nt_ggml_qk256_gemv, priority 58) taken here at the same band, M 1..16, one above it, so the plugin's launch
  * rules (Q4G_GV_RPW) and chained forms apply to them. Same blocks and layout tag (ggml_q5_K, ggml_q6_K) as stock, and
  * the same per-row arithmetic (Gg<GG_Q5_K>, Gg<GG_Q6_K> in q4g_kernels.hip). The lm_head (logits_gemm_ggml) and the

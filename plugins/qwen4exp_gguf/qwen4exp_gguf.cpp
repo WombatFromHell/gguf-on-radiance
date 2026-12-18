@@ -1855,7 +1855,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
             /* --draft-coupling (RadBuildCtx::draft_coupling). Q is the law of the 2-bit candidate
              * head's reranked top-8; a plain bf16 head leaves one candidate and nothing to couple
              * over. The engine checks the drafter shape (a linear serial chain). */
-            /* rows-scale (18 Dec): over a GGUF head the 2-bit head's candidates are reranked against it when
+            /* --draft-coupling over a GGUF head (v0.1.1): the 2-bit head's candidates are reranked against it when
              * Q4G_DRAFT_RERANK is set (rerank_ggml below, decided once the head's block type is known), which
              * gives the coupled proposal the same reranked top-8 the stock path couples over. Without the
              * rerank there is nothing to couple over, as before. If the head turns out not to be q6_K / q8_0

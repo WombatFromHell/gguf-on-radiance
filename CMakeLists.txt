@@ -49,7 +49,7 @@ rad_add_plugin(q4g_kernels kernels
               plugins/q4g_kernels/q4g_hc.hip
   INCLUDES ${Q4G_LIBQUANT} ${CMAKE_CURRENT_SOURCE_DIR}/plugins/q4g_kernels
   GPU_TARGETS gfx1201)
-# rows-scale (18 Dec): -DQ4G_FMA in the flags builds the kernels with fused multiply-add (-ffp-contract=fast) to size what
+# -DQ4G_FMA in the flags builds the kernels with fused multiply-add (-ffp-contract=fast) to size what
 # the exact (unfused, llama.cpp-rounded) arithmetic costs. NOT the same bits; a sizing build only.
 if(CMAKE_HIP_FLAGS MATCHES "Q4G_FMA")
   target_compile_options(q4g_kernels PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-ffp-contract=fast>)

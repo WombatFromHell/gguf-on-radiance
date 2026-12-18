@@ -1,5 +1,5 @@
 # The default served config: two requests at once, each up to 262,144 tokens (256K), the vision tower in
-# host RAM, MTP depth 1. Serve it with tools/serve_default.sh, which adds the plugin build and the
+# host RAM, MTP depth 1 with draft coupling. Serve it with tools/serve_default.sh, which adds the plugin build and the
 # environment in serve/coder-default.env. Sized for one R9700 (32 GiB) and a 39 GiB host.
 server:
   host: 0.0.0.0      # inside the container; tools/serve.sh publishes it on 127.0.0.1 only

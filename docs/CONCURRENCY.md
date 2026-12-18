@@ -229,7 +229,7 @@ One R9700, `max-num-seqs: 2`, `max-model-len` 262,144, the 4-row int8 build, mix
 **Row check.** With the cap at 4, rows are identical at 1 to 4 rows for iq2_s, iq3_s, iq3_xxs, iq4_nl and q2_0. With
 the cap at 2, steps of 3 and 4 rows differ and take about 1.8 to 3.6 times as long.
 
-**BetterBench** (`benchmark/two-slot/`, 20 passes a category, served through llama-swap):
+**BetterBench** (`benchmark/archive/2026-12-16-two-slot/`, 20 passes a category, served through llama-swap):
 
 | requests at once | aggregate tok/s | decode per request, tok/s (median) | TTFT p50 |
 |---|---|---|---|

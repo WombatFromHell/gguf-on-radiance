@@ -31,10 +31,11 @@ passed to the container with `podman --env-file`.
 | KV pool, elastic, shared by both | `flex: kv: min-tokens, max-tokens` | 131072, 524288 |
 | context of each request | `max-model-len` | 262144 |
 | MTP depth | `num-speculative-tokens` | 1 |
+| draft coupling | `draft-coupling` | `on`: on sampled requests the draft is coupled to the request's own sample, so more drafts are accepted and the output keeps the same distribution; greedy requests are unaffected. Needs `Q4G_DRAFT_RERANK=1`: without it the plugin declares no coupled draft and the server stops at startup (`the architecture declared no coupled MTP planes`) |
 | vision tower placement | `vision-tower-placement` | `ram` |
 | KV cache | `kv-cache-dtype` | `i8` |
 | weight placement | `placement` | `expert_tiered`: experts that don't fit in VRAM live in the host pool |
-| host pool | `host-pool-mib` | 8192 (4096 before the KV pool was raised) |
+| host pool | `host-pool-mib` | 8192 |
 | n-gram table | `ngram-placement` | `disk`: read through the page cache |
 | prefix cache | `prefix-cache-mib` | 1024 |
 | prefill beside decode | `busy-prefill-chunk`, `prefill-interleave`, `prefill-room-gate`, `preempt-wait-ms` | 1024, `auto:0.25`, `on`, 30000 |
@@ -55,7 +56,7 @@ passed to the container with `podman --env-file`.
 
 - **VRAM (32 GB):** the experts that fit, the KV cache for 262,144 tokens, the rest of the weights, 96 MiB
   free. With the vision tower in host RAM its 857 MiB go to experts instead.
-- **Host (31 GB container):** the 4 GiB pinned pool, the 857 MiB vision tower (pinned), the token embedding,
+- **Host (31 GB container):** the 8 GiB pinned pool, the 857 MiB vision tower (pinned), the token embedding,
   and the page cache that holds as much of the 26.8 GB n-gram table as fits. A larger pool leaves less page
   cache: at 20 GiB, prompts ran 10-20 % slower.
 
@@ -79,7 +80,9 @@ This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchm
 
 The switches of ideas that were tried and dropped stay in the code, off by default, and are listed in
 [attempts/README.md](attempts/README.md). Among them are the drafter round's `Q4G_DRAFT_TOPK` (the draft pass on
-fewer experts) and `Q4G_I8_QUAD` (int8 expert passes of 4 token rows, for MTP depth 2-3, in the i8m4 build only).
+fewer experts) and `Q4G_I8_QUAD` (int8 expert passes of 4 token rows, for MTP depth 2-3, in the i8m4 build only),
+and the 18 Dec round's `Q4G_GV_K56` (the plugin serves the q5_K and q6_K dense decode rows) and `Q4G_GV_RPW`,
+`Q4G_GV_RPW_M2`, `Q4G_GV_RPW_M3` (weight rows a wave on wide dense rows).
 
 ## Other configs
 
