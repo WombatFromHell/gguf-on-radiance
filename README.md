@@ -29,6 +29,7 @@ Built and measured on one machine. Every number here is for this quant on that m
 | context | 262,144 tokens (256K) | `max-model-len: 262144` |
 | vision tower | host RAM (857 MiB, pinned) | `vision-tower-placement: ram` |
 | speculative decoding | MTP head, depth 1 | `num-speculative-tokens: 1` |
+| draft coupling | on: the draft is coupled to the request's own sample | `draft-coupling: on` (needs `Q4G_DRAFT_RERANK=1`) |
 | KV cache | int8 | `kv-cache-dtype: i8` |
 | expert decode | int8 kernels | `Q4G_I8=1` in `serve/coder-default.env`, with the `-DQ4G_I8` build |
 | launches | chained, forced on | `RADIANCE_AQL_HOST_CHAIN=1` |

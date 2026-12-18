@@ -19,6 +19,7 @@ models:
         max-tokens: 524288           # 512K: both requests at full context
     kv-cache-dtype: i8
     num-speculative-tokens: 1        # MTP depth 1
+    draft-coupling: on               # the draft is coupled to the target's own sample (same output law): more drafts accepted on sampled requests; needs Q4G_DRAFT_RERANK=1
     vision-tower-placement: ram      # the 857 MiB vision tower in pinned host RAM, not VRAM
     placement: expert_tiered
     host-pool-mib: 8192              # pinned host pool for the experts that don't fit in VRAM
