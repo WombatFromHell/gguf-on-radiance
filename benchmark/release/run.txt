@@ -1,7 +1,9 @@
 run: release (v0.1.1: the default config with draft coupling, two slots, concurrency sweep at 1 and 2 requests)
 date: 2026-12-18T15:03+10:00
 radiance: 2.10.1 (docker.io/stilldeadcode/radiance:2.10.1)
-build commit: 5651e33 (the i8m4 build, -DQ4G_I8 -DQ4G_I8_MAXM=4); v0.1.1's later commits change docs and test tools only
+build commit: fd5831c (the i8m4 build, -DQ4G_I8 -DQ4G_I8_MAXM=4); v0.1.1's later commits change docs and test tools only
+  (results.json and summary.md record plugins_commit=5651e33: the same commit before its message was rewritten to drop
+  a session link, 18 Dec; the tree is identical)
 config: serve/coder-default.yaml with the model at /model.rad and reasoning-effort low (coder-default.yaml here)
 switches: Q4G_I8=1 Q4G_I8_ROWS=4 RADIANCE_AQL_HOST_CHAIN=1 Q4G_I8_TRI=1 Q4G_I8_WIDE=1 Q4G_I8_HOLD=3 Q4G_HC=2
   Q4G_DRAFT_RERANK=1 (Q4G_I8_ROWS=4 is the i8m4 build's own cap, set explicitly by the host)

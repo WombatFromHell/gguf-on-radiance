@@ -97,7 +97,7 @@ Measured on one R9700 with Radiance 2.10.1 and the default config. Earlier relea
 in `benchmark/archive/` and [docs/attempts/history/](docs/attempts/history/).
 
 BetterBench, 20 passes a category, with its concurrency sweep at 1 and 2 requests (`benchmark/release/`, 18 Dec
-2026, build `5651e33`, served through llama-swap with `reasoning-effort: low`, temp 0.7):
+2026, build `fd5831c`, served through llama-swap with `reasoning-effort: low`, temp 0.7):
 
 | | value |
 |---|---|
@@ -131,7 +131,7 @@ The time a step is the same either way; the gain is the extra drafts accepted. G
 give the same text with it off and on.
 
 Greedy decode, one request at a time, MTP depth 1 (`tests/conc_bench.py ref`, each prompt sent twice, the mean of the
-second and third of 3 boots; 17 Dec 2026 on main `4a33ac4`, whose default kernels v0.1.1 keeps):
+second and third of 3 boots; 17 Dec 2026 on main `78696ef`, whose default kernels v0.1.1 keeps):
 
 | prompt | tok/s | ms a step | tokens a step |
 |---|---|---|---|
