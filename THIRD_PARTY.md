@@ -68,7 +68,7 @@ against Radiance's plugin ABI and use its names, and the decoders follow llama.c
 
 ## Model files
 
-This repository ships no weights. You download the GGUF and the MTP head's donor file yourself and convert
+This repository ships no weights. You download the GGUF and the MTP head yourself and convert
 locally with `tools/pack.sh`; that is the intended use. The licences of those files still
 apply to you: read both cards, and do not publish a converted `.rad` without checking them.
 

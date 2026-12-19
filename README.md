@@ -48,7 +48,7 @@ Built and measured on one machine. Every number here is for this quant on that m
 ## Install the prebuilt plugins
 
 You need an R9700, the ROCm kernel driver, podman, and about 40 GB of host RAM: the server runs in a 31 GB container
-with about 19.4 GiB of it pinned. Making the model pack takes about 280 GB of disk at its peak, and serving it about
+with about 19.4 GiB of it pinned. Making the model pack takes about 160 GB of disk at its peak, and serving it about
 65 GB ([docs/BUILD.md](docs/BUILD.md#host)).
 
 gfx1201 only, for stock Radiance 2.10.1. Download the tarball and its `.sha256` from

@@ -1,14 +1,15 @@
 #!/bin/bash
 # tools/pack.sh: build the model pack, the Radiance container the server reads, from the GGUF.
-# CPU only, in the stock runtime image: about 40 minutes, 24 GB of RAM for the container, about 56 GB written.
+# CPU only, in the stock runtime image: about 40 minutes, 24 GB of RAM for the container, about 61 GB written.
 #
 #   tools/pack.sh MODELDIR DONOR.rad [OUT.rad]
 #   tools/pack.sh MODELDIR --no-mtp  [OUT.rad]
 #
 # MODELDIR holds the two IQ1_M shards and mmproj-Qwen3.8-Flash-Next-BF16.gguf (docs/PACK.md says where from).
-# DONOR.rad is a Radiance container that already holds the Flash-Next MTP draft head (StillDeadcode's IQR-V4
-# quant, or a pack this script made before). Only the head comes from it: its quantised weights are reused by
-# rad-convert --reuse, its plain bf16 weights are copied into the skeleton (norm gains +1, tools/drafter.py).
+# DONOR.rad is a Radiance container that already holds the Flash-Next MTP draft head: tools/fetch_mtp_head.py
+# downloads one (1.6 GB), or a pack this script made before. Only the head comes from it: its quantised weights are reused by
+# rad-convert --reuse, its plain bf16 weights are copied into the skeleton (norm gains +1, tools/drafter.py;
+# a pack of ours already stores them so, and they are then copied as they are).
 # --no-mtp packs without the head; the default config (MTP depth 1) then can't draft.
 # OUT.rad defaults to build/model/qwen3.8-flash-next-coder-iq1_m.rad, the path every serve script reads.
 #
@@ -42,6 +43,8 @@ if [ -n "$donor" ]; then
   [ "$n" -gt 0 ] || die "the donor lists no draft head (blk.48 / mtp.); see $work/donor.list"
   echo "donor head weights: $n"
   mtp=(--mtp-list "$work/donor.list" --mtp-donor "$donor")
+  # A pack made from a GGUF holds the gains with the +1 already in; adding it again leaves a head that drafts nothing.
+  if grep -q "^ *source quant  *gguf" "$work/donor.list"; then mtp+=(--mtp-as-is); echo "donor norm gains: copied as they are"; fi
   dmount=(-v "$(dirname "$donor"):/d:ro"); reuse=(--reuse "/d/$(basename "$donor")")
 fi
 

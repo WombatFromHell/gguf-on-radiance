@@ -26,9 +26,16 @@ mv MODELDIR/IQ1_M/*.gguf MODELDIR/
 
 The GGUF has no MTP head. The default config drafts with the head from StillDeadcode's Flash-Next IQR-V4
 container (<https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4>, Qwen Community License 1.0).
-Download its `.rad` file, `qwen3.8-next-flash-iqr-v4.rad` (122 GB: it is the whole unpruned model, and only its head is
-used); that file is DONOR.rad below. A pack this script made earlier also works as a donor. The donor can be deleted
-afterwards.
+That file is 122 GB
+and only its head is used, so this fetches the head alone (1.6 GB):
+
+```
+python3 tools/fetch_mtp_head.py DONOR.rad
+```
+
+The result is a sparse file: `ls -l` shows 122 GB, `du` 1.6 GB. Its byte ranges are pinned to one revision and checked by
+sha256. Keep it on a filesystem with sparse files (ext4, xfs, btrfs). The whole `.rad` file, or a pack this script made
+earlier, also works as the donor. It can be deleted afterwards.
 
 ## 3. Pack
 
