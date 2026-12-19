@@ -278,5 +278,15 @@ stopped at 291,500 tokens. The test server ran this within `tools/serve.sh`'s 31
 
 **Slower right after long sessions.** Straight after those long requests, short requests gave 67 to 70 tok/s alone
 (94 to 102 before the change), and two at once 84 to 98 tok/s in total (132 before). After a fresh load they were back
-to 93 to 102 alone and 132 for two. The likely cause is that the finished conversations stay cached on the card and
-keep experts off it; this has not been measured. BetterBench has not been run with this config.
+to 93 to 102 alone and 132 for two. The cause was the finished conversations' KV staying on the card and keeping
+experts off it.
+
+**Fixed in v0.1.2 (19 Dec).** `prefix-cache-mib` went from 1024 to 7168, so two full sessions fit in host RAM and their
+VRAM goes back to the experts. After two 246K-token prompts:
+
+| | 1024 (v0.1.1) | 7168 (v0.1.2) |
+|---|---|---|
+| short requests afterwards, ms a step (about 18.5 fresh) | 23.2, 20.9, 20.9 | 18.37, 18.31, 18.37 |
+| the same two prompts sent again | 7.8 s and 95.6 s | 5.5 s each |
+
+`max-tokens` 262144 against 524288 and a 60 s idle gap changed nothing.

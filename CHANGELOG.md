@@ -3,6 +3,19 @@
 One entry per release. Each release's notes (what is in it, what was checked, the known limits) are in
 `docs/releases/`; what was tried and dropped along the way is in [docs/attempts/README.md](docs/attempts/README.md).
 
+## v0.1.2 (20 Dec 2026)
+
+For Radiance 2.10.1 (plugin ABI 51), gfx1201. [Release notes](docs/releases/v0.1.2.md). Config and documentation only:
+the plugin code is v0.1.1's, and a short request decodes at the same speed.
+
+- The four prefill scheduling keys are out of the default config: with them a stream decoded at about half the rate
+  while another request's long prompt was read (16.8 against 31.9 chunks/s).
+- The host-RAM prefix cache holds two full sessions (`prefix-cache-mib: 7168`, `prefix-cache-ttl: 0`,
+  `checkpoint-slots: 30`): short requests keep their speed after long sessions, and a repeated 246K prompt takes
+  5.5 s. It pins about 7 GiB more host memory.
+- `reasoning-effort: medium` by default; it was unset, which the model reads as `xhigh`.
+- [docs/attempts/README.md](docs/attempts/README.md): the 19-20 Dec round of speed ideas, none kept.
+
 ## v0.1.1 (18 Dec 2026)
 
 For Radiance 2.10.1 (plugin ABI 51), gfx1201. [Release notes](docs/releases/v0.1.1.md).

@@ -19,16 +19,15 @@ models:
         max-tokens: 524288           # 512K: both requests at full context
     kv-cache-dtype: i8
     num-speculative-tokens: 1        # MTP depth 1
+    reasoning-effort: medium         # for requests that name none; the template takes low, medium, xhigh (high = xhigh; unset = xhigh)
     draft-coupling: on               # the draft is coupled to the target's own sample (same output law): more drafts accepted on sampled requests; needs Q4G_DRAFT_RERANK=1
     vision-tower-placement: ram      # the 857 MiB vision tower in pinned host RAM, not VRAM
     placement: expert_tiered
     host-pool-mib: 8192              # pinned host pool for the experts that don't fit in VRAM
     ngram-placement: disk            # the 26.8 GiB n-gram table is read through the page cache
-    prefix-cache-mib: 1024
-    busy-prefill-chunk: 1024
-    prefill-interleave: auto:0.25
-    prefill-room-gate: on
-    preempt-wait-ms: 30000
+    prefix-cache-mib: 7168           # finished conversations' KV in pinned host RAM: 527,524 tokens, two full sessions
+    prefix-cache-ttl: 0              # a cached conversation is kept until its memory is wanted
+    checkpoint-slots: 30             # linear-state snapshots, 111 MiB each, 3.25 GiB of pinned host RAM
 defaults:            # request fields override
   temp: 1.0
   top-p: 0.95

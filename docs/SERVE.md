@@ -37,8 +37,10 @@ passed to the container with `podman --env-file`.
 | weight placement | `placement` | `expert_tiered`: experts that don't fit in VRAM live in the host pool |
 | host pool | `host-pool-mib` | 8192 |
 | n-gram table | `ngram-placement` | `disk`: read through the page cache |
-| prefix cache | `prefix-cache-mib` | 1024 |
-| prefill beside decode | `busy-prefill-chunk`, `prefill-interleave`, `prefill-room-gate`, `preempt-wait-ms` | 1024, `auto:0.25`, `on`, 30000 |
+| prefix cache in host RAM | `prefix-cache-mib`, `prefix-cache-ttl` | 7168, 0: a finished conversation's KV moves to pinned host memory (527,524 tokens, two full sessions) and is kept until the memory is wanted |
+| linear-state snapshots | `checkpoint-slots` | 30, at 111 MiB each |
+| default reasoning effort | `reasoning-effort` | `medium`. The model's template takes `low`, `medium` and `xhigh`; `high` is read as `xhigh`, and unset means `xhigh`. A request's own `reasoning_effort` wins |
+| prefill beside decode | `busy-prefill-chunk`, `prefill-interleave`, `prefill-room-gate`, `preempt-wait-ms` | not set: Radiance's defaults. v0.1.1's values halved the decode rate beside a long prompt |
 | sampling defaults | `defaults:` | temp 1.0, top-p 0.95, top-k 20; request fields override |
 | VRAM left free | `gpu-headroom-mib` | 96 |
 
@@ -56,8 +58,8 @@ passed to the container with `podman --env-file`.
 
 - **VRAM (32 GB):** the experts that fit, the KV cache for 262,144 tokens, the rest of the weights, 96 MiB
   free. With the vision tower in host RAM its 857 MiB go to experts instead.
-- **Host (31 GB container):** the 8 GiB pinned pool, the 857 MiB vision tower (pinned), the token embedding,
-  and the page cache that holds as much of the 26.8 GB n-gram table as fits. A larger pool leaves less page
+- **Host (31 GB container):** about 19.4 GiB pinned (the 8 GiB expert pool, the 7 GiB prefix cache, 3.25 GiB of
+  snapshots, the 857 MiB vision tower and the 322 MiB token embedding), and the page cache that holds as much of the 26.8 GB n-gram table as fits. A larger pool leaves less page
   cache: at 20 GiB, prompts ran 10-20 % slower.
 
 This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchmark/archive/`).

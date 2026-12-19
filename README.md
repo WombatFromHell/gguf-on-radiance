@@ -27,6 +27,8 @@ Built and measured on one machine. Every number here is for this quant on that m
 | KV pool | 128K to 512K tokens, elastic | `flex: {kv: {min-tokens: 131072, max-tokens: 524288}}` |
 | host pool | 8192 MiB | `host-pool-mib: 8192` |
 | context | 262,144 tokens (256K) | `max-model-len: 262144` |
+| prefix cache | 7 GiB of host RAM, kept until the memory is wanted; 30 snapshots | `prefix-cache-mib: 7168`, `prefix-cache-ttl: 0`, `checkpoint-slots: 30` |
+| reasoning effort | medium, for requests that name none | `reasoning-effort: medium` |
 | vision tower | host RAM (857 MiB, pinned) | `vision-tower-placement: ram` |
 | speculative decoding | MTP head, depth 1 | `num-speculative-tokens: 1` |
 | draft coupling | on: the draft is coupled to the request's own sample | `draft-coupling: on` (needs `Q4G_DRAFT_RERANK=1`) |
@@ -88,12 +90,13 @@ tools/bench_default.sh release        # BetterBench, no concurrency phase, into 
 | the benchmark run and its folder | [benchmark/README.md](benchmark/README.md) |
 | the checks and test tools | [docs/TESTS.md](docs/TESTS.md) |
 | every release, one entry each | [CHANGELOG.md](CHANGELOG.md) |
-| this release: what is new, what was checked, the known limits | [docs/releases/v0.1.1.md](docs/releases/v0.1.1.md) |
+| this release: what is new, what was checked, the known limits | [docs/releases/v0.1.2.md](docs/releases/v0.1.2.md) |
 | everything tried and dropped, with the numbers, and the earlier write-ups | [docs/attempts/README.md](docs/attempts/README.md) |
 
 ## Results
 
-Measured on one R9700 with Radiance 2.10.1 and the default config. Earlier releases' figures, on Radiance 2.9.0, are
+Measured on one R9700 with Radiance 2.10.1 and v0.1.1's default config; v0.1.2 has the same plugin code, and its
+config changes were measured separately ([docs/releases/v0.1.2.md](docs/releases/v0.1.2.md)). Earlier releases' figures, on Radiance 2.9.0, are
 in `benchmark/archive/` and [docs/attempts/history/](docs/attempts/history/).
 
 BetterBench, 20 passes a category, with its concurrency sweep at 1 and 2 requests (`benchmark/release/`, 18 Dec
@@ -115,7 +118,7 @@ BetterBench, 20 passes a category, with its concurrency sweep at 1 and 2 request
 figure mostly measures thinking. The prefill targets are nominal: BetterBench's prompts come out shorter (medians
 1.6K, 6.0K, 11.8K, 23.6K and 47.1K tokens). Two requests give 1.36 times the total of one, and each runs a third
 slower; a request's text can differ from what it gives alone. Two full-length (251K-token) requests run together,
-and short requests sent right after them are slower
+and with v0.1.2's prefix cache short requests sent right after them keep their speed
 ([docs/CONCURRENCY.md](docs/CONCURRENCY.md#the-elastic-kv-pool-two-full-length-requests)).
 
 Draft coupling, the same build and config with it off and on, sampled requests at the server defaults (temperature
