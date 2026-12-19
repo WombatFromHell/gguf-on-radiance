@@ -1,12 +1,13 @@
-# gguf-on-radiance
+# gguf-on-radiance: Qwen3.8-Flash-Next Coder (GGUF) on one AMD R9700
 
-Out-of-tree plugins that let stock **Radiance 2.10.1** serve a llama.cpp **GGUF** model with its own block
-types, without requantising, on one AMD **Radeon AI PRO R9700** (gfx1201, 32 GB). Radiance itself is not
-patched.
+Plugins that let the **Radiance 2.10.1** inference server run ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO Coder** from
+its llama.cpp **GGUF** file, on a single 32 GB **Radeon AI PRO R9700** (gfx1201). One request decodes at about
+96 tok/s, with up to 256K tokens of context.
 
-The model is ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO Coder**, IQ1_M GGUF, used as released
-(<https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF>). Text, tool calls and images
-work. The architecture plugin is specific to this model's layout; another model needs its own.
+The weights are the released IQ1_M GGUF's, not requantised
+(<https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF>), and Radiance itself is not patched. Text,
+tool calls and images work. It is not a general GGUF loader: the architecture plugin is specific to this model's layout,
+and another model needs its own.
 
 Built and measured on one machine. Every number here is for this quant on that machine.
 

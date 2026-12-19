@@ -12,7 +12,7 @@ the plugin code is v0.1.1's, and a short request decodes at the same speed.
   while another request's long prompt was read (16.8 against 31.9 chunks/s).
 - The host-RAM prefix cache holds two full sessions (`prefix-cache-mib: 7168`, `prefix-cache-ttl: 0`,
   `checkpoint-slots: 30`): short requests keep their speed after long sessions, and a repeated 246K prompt takes
-  5.5 s. It pins about 7 GiB more host memory.
+  5.5 s. Pinned host memory is about 19.4 GiB in total, about 7 GiB more than v0.1.1 on the test host.
 - `reasoning-effort: medium` by default; it was unset, which the model reads as `xhigh`.
 - [docs/attempts/README.md](docs/attempts/README.md): the 19-20 Dec round of speed ideas, none kept.
 
