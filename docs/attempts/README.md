@@ -21,10 +21,10 @@ greedy text unchanged.
 
 v0.1.2 adds no speed: it drops four scheduler settings and enlarges the host-RAM prefix cache (19 Dec, below).
 
-Where things live: the switch commits (hashes below) are in main's history, most of them from the merged `g9-stack` and
-`g10-stack` branches, each behind a runtime switch that is off by default. The `attn-rows` branch is published beside
-main. Code that reached neither is copied into `patches/` here. `build/...` paths and the write-ups in the "shared folder"
-are on the author's machines and not published. "Patrick" is the repository's owner, whose calls these were.
+Where things live: the switch commits (hashes below) are in main's history, most of them from the merged `g9-stack`
+and `g10-stack` branches, each behind a runtime switch that is off by default. Code that was never merged is copied
+into `patches/` here; no other branch is needed. `build/...` paths and the write-ups in the "shared folder" are on the
+author's machines and not published. "Patrick" is the repository's owner, whose calls these were.
 
 ## The 13 Dec sitting (build 6d6a9b2, each switch served alone against H0)
 
@@ -116,12 +116,12 @@ at 18.61 ms a step (18.57, 18.61, 18.61); UNI off was 18.66 (the first boot, 21.
 | G10.waves12, the same pinned to 12 waves | `Q4G_I8_UNI=1 Q4G_I8_WAVES=12` | 18.62 ms (18.62, 18.63, 18.57), level; big form 120 VGPRs with 57-61 spill slots | No gain, and heavy spills; 14 (96 VGPRs, 105-111 spills) was compiled but not served | `82866d8` |
 | G10.w64, expert kernels built for wave64 (whole file, `-mwavefrontsize64 -DQ4G_W64_BENCH`) | bench only: `tests/moe_bench_w64.sh`, `tests/moe_bench_w64_ab.sh` | Kernel bench, 5 types by 5 shapes, 3 rounds: outputs byte-identical to wave32, geomean 0.9975 of wave32, single shapes 0.88-1.10; not served | Flat overall, mixed per shape, and it needs a wave64 build of the whole plugin: a per-function wave64 kernel fails because the always-inline helpers require wavefrontsize32 (`build/g10/run/w64-attempt.patch`) | `82866d8` |
 
-## The 17-18 Dec attention, gap and chaining round (branch attn-rows, on the 2.10.1 plugins)
+## The 17-18 Dec attention, gap and chaining round (on the 2.10.1 plugins)
 
 Served on the default Coder config of the day (MTP depth 1, int8 KV, two slots, `Q4G_HC=2`), greedy, three
 interleaved boots a form; text compared byte for byte on 10 requests (four short prompts twice, a long prompt twice)
 and on 7 prompts of 744 to 3,351 tokens. Control: 18.77 ms a step at depth 1 (median of 3 boots), 133.1 tok/s total
-with 2 requests. Scripts: `tools/attn/` on the `attn-rows` branch (`ddc1ca5`).
+with 2 requests. Scripts: `tools/attn/`.
 
 What the kernel trace measured (`rocprofv3 --kernel-trace`, depth 1, about 2 % tracing cost): 18.5 ms a step with
 about 1.0 ms idle between kernels, of which about 790 µs is 3.5 µs gaps beside Radiance's own unchained q6_K and q5_K
@@ -131,7 +131,7 @@ about 95 % and the dense rows at 51-64 %.
 
 | Idea | Switch (env) | Result | Why dropped | Code |
 |---|---|---|---|---|
-| Verify rows below the sparse-attention bound issued as one-row queries, so each row's sums depend only on its own position (meant to make depth 2 give depth 1's text) | `Q4G_ATTN_ROWS=1` | Depth 1: 18.79 ms a step, level; the 10 requests unchanged, but 3 of the 7 length prompts (744-1,799 tokens) changed. Depth 2 with it matched depth 1 on 5 of 10 and 1 of 7 | It does not make depth 2 match depth 1 (the text still differs below 1,024 tokens and past 2,051), and at depth 1 it changes short-context text | `42048a9` (branch `attn-rows`) |
+| Verify rows below the sparse-attention bound issued as one-row queries, so each row's sums depend only on its own position (meant to make depth 2 give depth 1's text) | `Q4G_ATTN_ROWS=1` | Depth 1: 18.79 ms a step, level; the 10 requests unchanged, but 3 of the 7 length prompts (744-1,799 tokens) changed. Depth 2 with it matched depth 1 on 5 of 10 and 1 of 7 | It does not make depth 2 match depth 1 (the text still differs below 1,024 tokens and past 2,051), and at depth 1 it changes short-context text | `patches/attn-rows-switch.patch` |
 | Radiance's own q6_K and q5_K dense decode rows chained | `RADIANCE_DS41_CHAIN=1` (a Radiance switch) | Text identical (10 of 10, 7 of 7); 18.50 against 18.52 ms a step, 2 requests 132.0 against 133.3 tok/s (medians of 3 boots). The trace showed the gaps gone, but the chained calls ran 6-9 % slower | No gain | settings only; `tools/attn/run6` |
 
 ## The 18 Dec round (row scaling and drafting; v0.1.1's build fd5831c)
@@ -254,7 +254,7 @@ time after every earlier-started kernel has ended):
 | B12, adaptive MTP depth | Not run. Radiance 2.9.0 has it as settings; `draft-depth: adaptive` does nothing adaptive at temperature 0, and `draft-window: adaptive` could only choose depth 0 or 1 | Depth 2-3 and depth 0 both change the text against the depth-1 reference; likely gain 0 on code and tool, 0-3 % on prose [guess] | settings only; shared folder `coder-builds/g8-adaptive/README.md` |
 | MTP depth 2 and 3 | 66.0 and 65.2 tok/s unchained against 82.5 at depth 1; 81.7 and 80.8 with the int8 cap at 4 | Slower, and the output differs from depth 1 | settings only |
 | int8 token cap 4 | Built, not served: depth 2 and 3 only tie depth 1 | No gain; out under the no-accuracy-loss rule | |
-| Fused MoE step B (one quantise a token, SwiGLU in the gate_up epilogue) | Bit-identical, about 1 % slower unchained; tested again 12 Dec | Not kept (run R5 dropped) | `patches/moe-fuse-0001-step-B.patch` (`Q4G_MOE_FUSE=b`) |
+| Fused MoE step B (one quantise a token, SwiGLU in the gate_up epilogue) | Bit-identical, about 1 % slower unchained; tested again 12 Dec | Not kept (run R5 dropped) | `patches/moe-fuse-0001-step-B.patch` (`Q4G_MOE_FUSE=b`), then `patches/moe-fuse-0003-step-B-fixes.patch`, without which it doesn't load in a server (step B alone, without step A) |
 | Fused MoE step A (shared expert folded into the routed launches) | Runs the shared expert in int8 | Failed the accuracy gate | `patches/moe-fuse-0002-step-A.patch` (needs step B) |
 | Occupancy hint for the fused kernels | Spilled the step B kernels to scratch in the cloud compile | Not worth a run | `-DQ4G_I8F_WAVES=1` in step B's patch |
 | Software-pipelined row loads on the exact kernel (Q4G_PIPE) | Slower | Register pressure | earlier work, not kept |

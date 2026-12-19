@@ -1,0 +1,60 @@
+# 2026-12-16 (pat: "lock it in as the new default"): TWO slots for qwen3.8-flash-next-coder, on the 4-row int8 build
+# (q4g-radiance-2.9.0-6897baa-i8m4, Q4G_I8_ROWS=4 in the config.yaml entry). Copy of radiance-2.9-coder-iq1m-mtp1.yaml
+# with max-num-seqs 1 -> 2; model length, host pool and split unchanged. Measured: 2 short requests 121-133 tok/s in
+# total against ~97 for one; batched text differs from single-request text. KV is 291,500 tok at most (1.1 full
+# sessions): two 250K-token requests do NOT run together, the second waits for the first.
+# ROLLBACK: the entry's CONFIG/PLUGINS back to the -mtp1.yaml and q4g-radiance-2.9.0-33b2bbb (git revert). The
+# header below is the one-slot file's history.
+#
+# 2026-12-15 later (pat: "put flash next back to 1 stream, it isn't tuned for more than 1" -> full revert):
+# the 8-stream change (e4410f6) undone -- max-num-seqs 8 -> 1, flex kv floor 524288 removed, host-pool-mib
+# 10240 -> 4096 -- the tuned 1-stream setup (91.3 tok/s). Why: the q4g int8 expert kernels take at most 2
+# token rows (Q4G_I8_MAXM=2), so 2 streams x MTP1 = 4 rows fall to the exact kernels; measured 12-15
+# concurrency 1 vs 2 = 92.1 -> 43.8 t/s a stream, 85.1 -> 82.3 aggregate. Re-apply: git show e4410f6.
+#
+# 2026-12-15 (pat: "Make the move"): qwen3.8-flash-next-coder, radiance 2.9.0 + q4g plugins (llama-swap-radiance-2.9.sh).
+# = gguf-on-radiance serve/coder-default.yaml at main 33b2bbb, model path /model.rad, plus the sampling defaults the old
+# launcher appended (thinking-mode values on the Qwen/Qwen3.8-Flash-Next card; request fields override). One request at
+# a time, 256K context, MTP depth 1, vision tower in host RAM. The plugin switches are in the config.yaml entry's env:.
+# The launcher rewrites `port:`. Previous contents (2026-12-12 copy): legacy/ and git history.
+server:
+  host: 0.0.0.0      # inside the container
+  port: 5810
+  download-dir: /cache
+memory:
+  gpu-headroom-mib: 96
+models:
+  qwen3.8-flash-next-coder:
+    model: /model/qwen3.8-flash-next-coder-iq1_m.rad
+    tp: 1
+    max-model-len: 262144            # 256K tokens
+    max-num-seqs: 2                  # 2026-12-16: two requests at once (MTP1 = 4 token rows)
+    # 2026-12-16 (pat): KV pool floor 128K, ceiling 512K tokens = two full 256K slots. The pool is elastic: what no
+    # request holds is lent to the experts. Rollback: drop flex, host-pool-mib 4096, PREFIX_MIB 6144 in config.yaml.
+    flex:
+      kv:
+        min-tokens: 131072
+        max-tokens: 524288
+    kv-cache-dtype: i8
+    num-speculative-tokens: 2        # MTP depth 1
+    vision-tower-placement: ram      # the 857 MiB vision tower in pinned host RAM, not VRAM
+    placement: expert_tiered
+    host-pool-mib: 8192              # 2026-12-16: 4096 -> 8192, holds the experts that leave the card as the KV cache grows
+    ngram-placement: disk            # the 26.8 GiB n-gram table is read through the page cache
+    prefix-cache-mib: 1024
+    # 2026-12-15 (pat: "interleave better on radiance 2.9.0"): the 27B's prefill/decode slicing keys
+    # (radiance-2.5-prod-i6r.yaml, upstream #779), so a cold prefill and decoding sessions share the
+    # card instead of one stalling the other. Defaults before: busy-prefill-chunk auto, prefill-interleave
+    # auto:1, room-gate off, preempt-wait 5000. --check exit 0 on 2.9.0. NOT yet measured on the Coder:
+    # A/B with a long cold prefill beside a decoding stream (TTFT + decode t/s). ROLLBACK: delete these 4 lines.
+    busy-prefill-chunk: 1024
+    prefill-interleave: auto:0.25
+    prefill-room-gate: on
+    preempt-wait-ms: 30000
+defaults:            # request fields override
+  temp: 1.0
+  top-p: 0.95
+  top-k: 20
+  min-p: 0.0
+  presence-penalty: 0.0
+  repetition-penalty: 1.0

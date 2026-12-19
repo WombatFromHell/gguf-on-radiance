@@ -1,0 +1,36 @@
+diff --git a/plugins/q4g_kernels/q4g_i8f.h b/plugins/q4g_kernels/q4g_i8f.h
+index 829508d..4501ba1 100644
+--- a/plugins/q4g_kernels/q4g_i8f.h
++++ b/plugins/q4g_kernels/q4g_i8f.h
+@@ -429,7 +429,7 @@ int gg_moe_i8(const RadArgs* a, RadStream s) {
+     if (tokens > Q4G_I8_MAXM) return R4D_NO(RAD_E_SHAPE);
+     if (W->dtype != RAD_U8 || W->rank != 3 || W->shape[0] < ne || W->shape[1] != N) return R4D_NO(RAD_E_SHAPE);
+     const long long rb = K / gt->qk * gt->bb;
+-    if (W->shape[2] != rb) return R4D_NO(RAD_E_SHAPE);
++    if (W->shape[2] != rb && W->shape[2] != K) return R4D_NO(RAD_E_SHAPE);   /* stored bytes, or the logical row, as moe_gemm_ggml accepts */
+     const bool table = W->stride[0] == 0;
+     if (!table && ((uintptr_t)W->data & 1u)) return R4D_NO(RAD_E_STRIDE);
+     GgI8fArgs A{};
+diff --git a/plugins/q4g_kernels/q4g_schema.h b/plugins/q4g_kernels/q4g_schema.h
+index c3b652b..a41a1b1 100644
+--- a/plugins/q4g_kernels/q4g_schema.h
++++ b/plugins/q4g_kernels/q4g_schema.h
+@@ -38,14 +38,13 @@ static const RadParamSpec kQ4gMoeI8P[] = {
+ static const RadOperandSpec kQ4gMoeI8O[] = {
+     { "xq", RAD_OPD_IN, 0 },      { "w", RAD_OPD_WTAB, 0 },     { "sorted", RAD_OPD_IN, 0 },  { "off", RAD_OPD_IN, 0 },
+     { "y", RAD_OPD_OUT, 1 },      { "xa", RAD_OPD_IN, 0 },      { "yq", RAD_OPD_OUT, 1 },     { "ya", RAD_OPD_OUT, 1 },
+-    { "sw1", RAD_OPD_WEIGHT, 1 }, { "sw2", RAD_OPD_WEIGHT, 1 }, { "sxq", RAD_OPD_IN, 1 },     { "sxa", RAD_OPD_IN, 1 },
+-    { "sy", RAD_OPD_OUT, 1 },     { "syq", RAD_OPD_OUT, 1 },    { "sya", RAD_OPD_OUT, 1 },
+ };
++/* No shared-expert operands (sw1 ...) here. The engine sizes a weight table as the declared weights minus every WEIGHT
++ * operand of the schema, optional ones included (rad_builder.cpp), so two optional ones took the table's last two experts. */
+ static const RadOpSchema kQ4gMoeI8Schema = {
+-    "q4g_moe_i8", kQ4gMoeI8P, 14, kQ4gMoeI8O, 15,
++    "q4g_moe_i8", kQ4gMoeI8P, 14, kQ4gMoeI8O, 8,
+     "moe_gemm_ggml's int8 decode band over q4g_quant_i8 codes (xq, xa). act none: y[T, N]. act silu (gate_up, N = 2 "
+     "n_ff, gate rows first): eff = silu(gate) * up as stock silu_mul, to y[T, n_ff] if present and as codes yq / ya "
+-    "for the down launch (perm_out: q2_0 plane order). With sw1: the shared expert as extra work items over all s_M "
+-    "token rows of sxq / sxa (silu: gate sw1, up sw2, s_N columns, eff to sy / syq / sya; none: sw1 [s_N, K] to sy)",
++    "for the down launch (perm_out: q2_0 plane order)",
+ };
+ #endif

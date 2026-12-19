@@ -59,6 +59,7 @@ as records, not as instructions.
 | `tools/g9/` | a full A/B sitting on the test host: the reference, every switch alone and all together, kernel benches (`kbench`), register and occupancy counts (`regs`), cache and trace tests, the quantise-cost bench (`quant_cost.sh`) | `tools/g9/RUN.md`, `tools/g9/CACHE.md`, `tools/g9/NEXT.md` (section 0 and 0b: the 14 Dec round) |
 | `tools/g7/` | re-encodes the MTP head's routed experts in a copy of the pack (the smaller-drafter test, B11) | `tools/g7/README.md` |
 | `tools/drafter/` | the drafter round: `accept/accept_sweep.sh` serves configs in turn against plain depth 1 and reports tok/s, tokens a step, acceptance and whether each text matches (`accept_report.py`); `trace_diff.py` splits kernel traces by depth; `routing_overlap.py` reads expert overlap from a routing log | `tools/drafter/RUNBOOK.md`, `tools/drafter/DRAFT-COST-PLAN.md` |
+| `tools/attn/` | the 17-18 Dec round: served A/Bs of one-row verify attention and of Radiance's chained dense rows, and the kernel trace and gap reports | `tools/attn/README.md` |
 | `tools/rows/` | the 18 Dec round: dense-row benches at 1-8 token rows, served A/Bs, the sampled-request workload (`serve/w5.py`) that measured draft coupling, and kernel-trace scripts | `tools/rows/README.md` |
 
 All need the card except `regs`, `tools/g7`'s conversion and `tools/drafter`'s report scripts, which run on the CPU.

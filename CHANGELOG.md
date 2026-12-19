@@ -19,6 +19,7 @@ config, the pack tools and the documentation. The plugin code is v0.1.1's, and a
 - Documentation reviewed: corrected disk space, download and benchmark instructions, measured
   figures for long contexts and for three and four requests, and old run sheets marked as records.
 - [docs/attempts/README.md](docs/attempts/README.md): the 19-20 Dec round of speed ideas, none kept.
+- `tools/attn/` and the last unmerged experiments' code moved into the repository from their branches, which are retired.
 
 ## v0.1.1 (18 Dec 2026)
 
