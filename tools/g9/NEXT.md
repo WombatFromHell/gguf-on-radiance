@@ -1,5 +1,8 @@
 # G9 rounds: G11 (the last build round, plan 0o) first, then the earlier round's sections 1 and 2
 
+> Kept as it was run in December 2026. `llama` is the test host; its paths, and branches since merged or dropped, won't
+> exist elsewhere. Read it as a record. To build and serve, start from the [README](../../README.md).
+
 Section 0 is new (plan 0o). Sections 1 and 2 are RUN.md 2g and 2h, kept on the branch as they were. The 2f setup they
 refer to is in `tools/g9/CACHE.md`.
 

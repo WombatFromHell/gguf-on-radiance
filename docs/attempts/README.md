@@ -19,9 +19,12 @@ against 74.7 %, the same text (14 Dec, the drafter round below). v0.1.1 adds dra
 below): on sampled requests acceptance rose from 66 % to 76-79 % and one request from 91.6 to 97.3 tok/s, with
 greedy text unchanged.
 
-Where things live: switch commits are on the `g9-stack` branch (hashes below), each behind a runtime switch that is
-off by default. Patches that never reached a branch are copied into `patches/` here. The cloud write-ups named in
-the last column sit in the project's shared folder, not in this repo.
+v0.1.2 adds no speed: it drops four scheduler settings and enlarges the host-RAM prefix cache (19 Dec, below).
+
+Where things live: the switch commits (hashes below) are in main's history, most of them from the merged `g9-stack` and
+`g10-stack` branches, each behind a runtime switch that is off by default. The `attn-rows` branch is published beside
+main. Code that reached neither is copied into `patches/` here. `build/...` paths and the write-ups in the "shared folder"
+are on the author's machines and not published. "Patrick" is the repository's owner, whose calls these were.
 
 ## The 13 Dec sitting (build 6d6a9b2, each switch served alone against H0)
 
@@ -42,7 +45,7 @@ bench numbers aren't recorded here, and both stay off in the release.
 | B7.lock, n-gram table locked in page cache | `Q4G_NGRAM=lock` | 13 Dec: stopped with `mlock error: Cannot allocate memory` after 0.25 of 23.84 GiB. 14 Dec: +0.3 % | It pins about 24 GiB of host memory and needs a permanent memory-lock change on the host; dropped by Patrick on 14 Dec | `af1e12b` |
 | B8.moe, non-temporal expert weight reads | `Q4G_NT_MOE=1` | 85.66 (-0.4 %) | At depth 1 two token rows read the same weights; non-temporal reads throw that reuse out of L2 and the Infinity Cache | `0828531` |
 | B8.dense, non-temporal dense weight reads | `Q4G_NT_DENSE=1` | 85.75 (-0.3 %), 0.05-0.07 ms slower | As B8.moe | `0828531` |
-| B9, host pool and VRAM placement | serve options only (expert stats and profile, vision tower to RAM, smaller pool) | Not run | Dropped untested by Patrick; placement is Radiance's, so no plugin patch was written | shared folder `coder-builds/g5-placement/README.md` |
+| B9, host pool and VRAM placement | serve options only (expert stats and profile, vision tower to RAM, smaller pool) | Not run then | Dropped untested by Patrick; the expert profile was run on 19 Dec (below) | shared folder `coder-builds/g5-placement/README.md` |
 | B10, iq2_s experts stored as two-block super-blocks at load | `Q4G_IQ2S_SB2=1` | 85.88 (-0.2 %), level; int8 kernel 96 to 105 VGPRs (16 to 12 waves a SIMD) | Occupancy cost larger than the layout gain; stays off | `16bedf9` |
 | B13.b4, shared gate and up in one launch, with B4 | `Q4G_FOLD_SHGU=1 Q4G_FOLD_SHACT=1` | 85.66 (-0.4 %) | Slower; B13 alone and B4 alone were optional and not run | `5e85b67` (+ `a1c4aba`) |
 
@@ -56,7 +59,7 @@ registers lost.
 |---|---|---|---|---|
 | B6 on the iq4 types only (iq4_xs, iq4_nl), early loads | `Q4G_GV_EARLY=1 Q4G_GV_TYPES=iq4_xs,iq4_nl` | Served 85.97, level with H0 | No gain | `g9-stack` |
 | B6 on the iq4 types only, next-group loads, and both together | `Q4G_GV_NEXT=1` (with or without `Q4G_GV_EARLY=1`), `Q4G_GV_TYPES=iq4_xs,iq4_nl` | Kernel bench slower; not served | Slower | `g9-stack` |
-| B14.r3, dense iq4_nl rows three a wave | `Q4G_GV_ROWS=3` | Kernel bench slower; not served | Slower (B14.r2, two a wave, is still open) | `g9-stack` |
+| B14.r3, dense iq4_nl rows three a wave | `Q4G_GV_ROWS=3` | Kernel bench slower; not served | Slower (B14.r2, two a wave, gained nothing either: 14 Dec, below) | `g9-stack` |
 | B16, token rows quantised to int8 once a layer instead of once a launch | bench only (`Q4G_I8_SKIPQ` sized it) | 0.3 µs a step saved, inside the 0.6-1.9 µs run spread (`tools/g9/quant_cost.sh`) | Too small to measure, so no patch | `tools/g9/quant_cost.sh` |
 | B17, cheaper unpack instructions in the int8 kernels | not written | The trace showed the unpack isn't where the time goes | Nothing to gain | |
 
@@ -78,11 +81,11 @@ kernel; a form that lost there was not served.
 | HC0, the plugin's hc rows with Radiance's kernels copied as they are | `Q4G_HC=1` | Flat; `tests/hc_bench.sh` matched libr4d byte for byte | A check, not a speed form: it proved the rows | `3c1eae9` |
 | HC2, hc kernel A and the up-mix as one grid at 1-7 rows | `Q4G_HC=3` | +0.4 % (on B1 and B2-W) | Faster at 1-4 rows, slower at 7; HC1 is simpler and nearly as fast | `3c1eae9` |
 | HC2f8, the one grid up to 8 rows | `Q4G_HC=3 Q4G_HC_FMAX=8` | +0.4 %, slower at 8 rows | As HC2 | `3c1eae9` |
-| Prompt batches of 4096 tokens | serve setting | Out of memory at boot | 3072 untried; a serve setting | settings only |
+| Prompt batches of 4096 tokens | serve setting | Out of memory at boot | 3072 was tried on 19 Dec (below) and is slower | settings only |
 
 ## The 14 Dec drafter round (on the release 37133fd; builds 6f32943 and earlier on the drafter branch)
 
-Served on llama with the release default switches, MTP depth 1 unless the row says otherwise, measured with
+Served on the test host with the release default switches, MTP depth 1 unless the row says otherwise, measured with
 `tools/drafter/accept/accept_sweep.sh` against plain depth 1 (R) on the same build. Geomean of the code, prose,
 tool-call and long prompts; text compared with R's, 18 outputs a config. The run sheet is
 `tools/drafter/RUNBOOK.md`, the plan behind it `tools/drafter/DRAFT-COST-PLAN.md`.
@@ -165,13 +168,12 @@ text identical (10 of 10, 7 of 7).
 
 ## The 19-20 Dec lever sitting (Radiance 2.10.1, plugins `fd5831c`, `-DQ4G_I8 -DQ4G_I8_MAXM=4`)
 
-Reference for this sitting: the served config as tested (`build/levers/cfg-S.yaml`), depth 1, 700-token w4 decode
-18.3-18.6 ms a step (363 steps, 1.93 tokens a step, accepted 336/363), conc 2 about 135 tok/s. Text gates: the
+Reference for this sitting: v0.1.1's default config with the larger prefix cache and `reasoning-effort: low`, depth 1,
+a 700-token greedy decode at 18.3-18.6 ms a step (363 steps, 1.93 tokens a step, accepted 336/363), conc 2 about 135 tok/s. Text gates: the
 300-token greedy hash `20184dd7630e39e1` and the 600-token `d8754f73b343d67c`. Every A/B below is interleaved
 rounds with the arms rotated, from one build for the arms that compare (a plain rebuild of the same source ran
-0.15 ms a step slower than the served `.so` with no switch on, so never compare across builds). Every number is
-in `build/levers/ledger.jsonl` (not tracked: `build/` is ignored) under the lever names given. No kernel
-or plugin change here was kept.
+0.15 ms a step slower than the served `.so` with no switch on, so never compare across builds). The raw numbers are
+in a ledger on the test host, under the lever names given. No kernel or plugin change here was kept.
 
 Kept, both settings in v0.1.2's default config: the scheduler keys' removal (first row), and the larger host-RAM prefix
 cache (`prefix-cache-mib: 7168`, `prefix-cache-ttl: 0`, `checkpoint-slots: 30`;
@@ -179,29 +181,44 @@ cache (`prefix-cache-mib: 7168`, `prefix-cache-ttl: 0`, `checkpoint-slots: 30`;
 
 | Idea | Switch / how | Result | Why dropped | Code |
 |---|---|---|---|---|
-| Scheduler keys (busy-prefill-chunk 1024, prefill-interleave auto:0.25, prefill-room-gate, preempt-wait-ms 30000) in the Coder YAML | the four YAML keys | A 50K prefill landing 3 s into a 600-token decode: defaults 34-36 chunks/s, p99 gap 193-208 ms; keys 16.8 chunks/s, p99 476 ms | Worse than the defaults on this model. **Kept: removed from the default config in v0.1.2** (Patrick, 19 Dec) | ledger `g2-sched-live` |
+| Scheduler keys (busy-prefill-chunk 1024, prefill-interleave auto:0.25, prefill-room-gate, preempt-wait-ms 30000) in the Coder YAML | the four YAML keys | A 50K-token prompt landing 3 s into a 600-token decode, 4 rounds: 16.8 chunks/s with the keys, 31.9 without; p99 gap 476 against 227 ms; longest gap 548 against 732 ms | Worse than the defaults on this model. **Kept: removed from the default config in v0.1.2** (Patrick, 19 Dec) | ledger `g2-sched` |
 | Verify attention as one-row queries | `Q4G_ATTN_ROWS=1` | Two rounds looked 2 ms faster at 128K and 249K; 6 interleaved rounds: 128K 24.95 against 24.98 ms, 249K 30.78 against 30.77; text identical, 300-token hash identical in 12 boots | Noise: the first boot of each arm ran 0.7-1.2 ms slow | ledger `g3-rows` |
 | Host pool page-locked in the harness | `prlimit` memlock raised for the test shell (it capped at 4.9 GiB so the 9.15 GiB pool was half locked) | 5 rounds: 18.77 locked against 18.55 capped, 1K context 18.96 against 18.98, 128K 25.49 against 24.95; inside the spread | No effect, so earlier lever numbers are not distorted by the cap | ledger `g4-pin` |
-| Needle test through the host tier | `build/levers/needle.py` | Message hashes identical after eviction from VRAM and reload from the host tier (98K `c8a6a3c159c2`, 248K `82e72df63a09`; 96K of 98K tokens from cache) | A correctness gate that passed, not a lever | ledger `g2-sched-live` rows |
+| Needle test through the host tier | `build/levers/needle.py` | Message hashes identical after eviction from VRAM and reload from the host tier (98K `c8a6a3c159c2`, 248K `82e72df63a09`; 96K of 98K tokens from cache) | A correctness gate that passed, not a lever | not in the ledger |
 | The 600-token gate and "text drift" | `texthash600.py`; repeated and streamed requests | 600-token hash `d8754f73b343d67c` in all 10 pin boots; non-streamed and streamed repeats gave one hash each; the varying context-run hashes were prompts built from repo files that grew (fix: freeze the document). 90+60+16 repeat runs: no divergence. One unexplained case: two different 600-token streams back to back after another request, 1 of about 15 boots | Not reproduced; the 300-token gate is too short to see run-to-run differences, so run both gates in a fresh boot and treat a differing long stream as unproven, not failed | ledger `g4-drift`, `g6-drift` |
 | Lever 6, VOPD pairing in the plugin (post-link patcher) | patcher rewrites mul+add pairs into `v_dual` in the linked `.so` | Bit-exact; 6 rounds: 18.290 (served) against 18.315 (patched) ms a step, paired +0.015; conc 2 137.8 against 137.5; text gates identical | No gain: the dense rows are not limited by VALU issue slots, so the 0.5-1.5 ms estimate does not hold. The patched `.so` is not served | `patches/vopd-postlink-patcher.py`, `patches/vopd-census.py`; ledger `g5-vopd` |
 | R3, the plugin built with Radiance's repeatable VOPD compiler setting | `-DRAD_HIP_VOPD_REPEATABLE=ON` (no source change; worktree at `fd5831c`) | 1,095,549 `v_dual` against 0 in the served `.so`; bits unchanged; 4 rounds V minus S -0.01 -0.04 -0.07 -0.08 (median -0.055 ms, 0.3 %); conc 2 135.9 against 134.6; gates and acceptance identical | Inside the noise; not served. The SDK compiler may not pair repeatably, so a served build would also need that check | ledger `r3-vopd` |
-| stew675 RDNA4 launch tricks: one-block grid pad, pre-wait L2 touch, int8 grid cap 248 | `Q4G_GRID_PAD=8`, `Q4G_PF_SELF=1`, `Q4G_I8_GRID=248` | 4 rounds, 5 arms, w4 ms a step: control 18.26, pad 18.28, L2 touch 18.35 (+0.075), grid 18.28, all three 18.335 (+0.08); conc 2 135.4-136.6; text gate identical in all 20 boots, 336/363 | No gain. The stall is real in a microbench (+9 us at exactly 1280 and 1536 blocks) but chained serving hides it. Long-context A/B not run (no arm earned it) | `a2049a9` on `stew-prefetch`; ledger `g7-stew` |
+| stew675 RDNA4 launch tricks: one-block grid pad, pre-wait L2 touch, int8 grid cap 248 | `Q4G_GRID_PAD=8`, `Q4G_PF_SELF=1`, `Q4G_I8_GRID=248` | 4 rounds, 5 arms, w4 ms a step: control 18.26, pad 18.28, L2 touch 18.35 (+0.075), grid 18.28, all three 18.335 (+0.08); conc 2 135.4-136.6; text gate identical in all 20 boots, 336/363 | No gain. The stall is real in a microbench (+9 µs at exactly 1280 and 1536 blocks) but chained serving hides it. Long-context A/B not run (no arm earned it) | `patches/dec19-launch-and-lds-switches.patch`; ledger `g7-stew` |
 | stew675 GDN verify-step launch folds | none | Not written | Not applicable: Radiance runs GDN as one launch | |
 | Verify attention profile (traced, depth 1 against depth 0, frozen document at 1K / 32K / 128K / 246K) | `rocprofv3` kernel traces | ms a step d1 18.81 / 22.22 / 25.54 / 29.55, d0 15.09 / 16.5 / 17.61 / 19.39; the attention kernels cost the same at both depths (+0.14 ms on the critical path at 246K); the extra is in the `gg_i8` expert kernels, +6.2 ms a step at 246K and +1.9 ms at 1K | Not a lever: it located the cost. Verify attention is not it | ledger `g8-vattn` |
-| Expert kernel slowdown with context: does the KV scan evict expert weights from cache or TLB | `moe_bench` with `EXPERT_DECOY_MB` and `EXPERT_FIXED` (a scan of n MB before every launch) | iq2_s 1280x2560, 2 rows, 20 experts: after 0.25 / 1 / 4 / 6 GB scans the kernel moved +0.1..+4.9 / -2.3..+2.0 / -1.0 / +0.3 us on 67-72 us alone | Eviction refuted (at most 0.4 ms a step of the 6.2). The bench keeps every expert in VRAM, so it could not show the likely cause, experts read from host RAM: see "Why decode slows with context" below | `094f62e` on `expert-ctx-probe`; ledger `g11-expert-ctx` and its correction |
-| R1, kernel arguments in host memory (ReBAR off): skip the post-wait scalar flush on dense rows | `Q4G_WAITVEC=1` | Microbench: dependent tiny kernels 2.9 us with or without the flush, `HIP_FORCE_DEV_KERNARG` 0 or 1 alike; a refetch after the flush costs 0.85 us a kernel. 4 rounds against control (control drifted 18.26 to 18.43): W 18.365, S 18.39; W minus control +0.08 -0.02 -0.07 -0.06 | Noise (median -0.04); text and acceptance identical; no `chain_scalar_audit` in this tree, so not safe-audited either | `ae3f7e6` on `wait-vec`; ledger `r1-kernarg` |
+| Expert kernel slowdown with context: does the KV scan evict expert weights from cache or TLB | `moe_bench` with `EXPERT_DECOY_MB` and `EXPERT_FIXED` (a scan of n MB before every launch) | iq2_s 1280x2560, 2 rows, 20 experts: after 0.25 / 1 / 4 / 6 GB scans the kernel moved +0.1..+4.9 / -2.3..+2.0 / -1.0 / +0.3 µs on 67-72 µs alone | Eviction refuted (at most 0.4 ms a step of the 6.2). The bench keeps every expert in VRAM, so it could not show the likely cause, experts read from host RAM: see "Why decode slows with context" below | `patches/dec19-moe-bench-decoy.patch`; ledger `g11-expert-ctx` and its correction |
+| R1, kernel arguments in host memory (ReBAR off): skip the post-wait scalar flush on dense rows | `Q4G_WAITVEC=1` | Microbench: dependent tiny kernels 2.9 µs with or without the flush, `HIP_FORCE_DEV_KERNARG` 0 or 1 alike; a refetch after the flush costs 0.85 µs a kernel. 4 rounds against control (control drifted 18.26 to 18.43): W 18.365, S 18.39; W minus control +0.08 -0.02 -0.07 -0.06 | Noise (median -0.04); text and acceptance identical; no `chain_scalar_audit` in this tree, so not safe-audited either | `patches/dec19-launch-and-lds-switches.patch`; ledger `r1-kernarg` |
 | R2, `rad-tune` on the Coder's shapes | tuned file in a scratch home | 23 shapes, all on Radiance's own GEMMs (bf16 m16 and m64, lm-head w2a8, rowtopk), none of the plugin's kernels; 18.375 against 18.39 ms | Rejected: the tuned file changes the text (300-token `3b719cc1dbe8efe0`, 600-token `50f5372dcc8b54aa`, accepted 333/366) because it picks split-K widths, and gains nothing | ledger `r2-radtune` |
-| R4, lossless repack of the hc weights (exponent window) | standalone ceiling test only | Exponent entropy 2.7-3.3 bits of 8; the hc tensors 1.292 GB, ideal 0.876 GB. A 13.33-bit form (8-bit sign and mantissa plane plus a 5-bit exponent window, no escapes): hc_down shape 14.42 to 13.78 us (-4 %), hc_up shape 14.36 to 12.18 us (-15 %), about 0.27 ms a step (1.5 %) at best | Not built: a per-tensor window misses 0.85 % of values and 1.6 % of 64-value groups spread over 32 exponents, so it needs an escape path, a second 0.88 GB copy of the hc tensors out of KV capacity, and new read_aw and up_mix kernels. Reopen only if the engine can lay the hc weights out at load | `patches/hc-exponent-repack-ceiling.hip`; ledger `r4-hcrepack` |
-| R5, per-shape dense forms (rows a wave) | bench `gemv_so_bench` on the served `.so`; then `Q4G_GV_RPW_M2_IQ4XS=1` | Bench: only iq4_xs at 2 rows with 2 weight rows a wave wins (-1.69 / -3.57 / -4.36 us at N 6144 / 10240 / 12288, about 0.09 ms a step); everything else under 0.7 us; W4 never. Served, 4 rounds, same build: switch on minus off +0.17 +0.04 +0.09 +0.05 (median +0.07 ms); text and acceptance identical in 12 boots | Slower in the chain than in the bench. Not served | `ef1f70b` on `iq4xs-rpw2`; ledger `r5-pershape`, `r5-iq4xs-rpw2` |
-| R6, activation-stage LDS caps the waves | `Q4G_LDS_PAD` probe; `Q4G_XBF16=1` (bf16 staging, widened on read) | Occupancy by LDS is real: iq4_xs N=10240 at 2 rows 47.7 / 51.9 / 59.2 / 76.4 us at +0 / 8 / 16 / 32 KB. The bf16 form gives the same bits (36 checksums) but is slower where it matters (48.19 to 54.31 us at N=10240, 31.85 to 38.19 at N=6144) | Slower; not served | `99c809f`, `8048460`, `5b96560` on `wait-vec`; ledger `r6-lds` |
+| R4, lossless repack of the hc weights (exponent window) | standalone ceiling test only | Exponent entropy 2.7-3.3 bits of 8; the hc tensors 1.292 GB, ideal 0.876 GB. A 13.33-bit form (8-bit sign and mantissa plane plus a 5-bit exponent window, no escapes): hc_down shape 14.42 to 13.78 µs (-4 %), hc_up shape 14.36 to 12.18 µs (-15 %), about 0.27 ms a step (1.5 %) at best | Not built: a per-tensor window misses 0.85 % of values and 1.6 % of 64-value groups spread over 32 exponents, so it needs an escape path, a second 0.88 GB copy of the hc tensors out of KV capacity, and new read_aw and up_mix kernels. Reopen only if the engine can lay the hc weights out at load | `patches/hc-exponent-repack-ceiling.hip`; ledger `r4-hcrepack` |
+| R5, per-shape dense forms (rows a wave) | bench `gemv_so_bench` on the served `.so`; then `Q4G_GV_RPW_M2_IQ4XS=1` | Bench: only iq4_xs at 2 rows with 2 weight rows a wave wins (-1.69 / -3.57 / -4.36 µs at N 6144 / 10240 / 12288, about 0.09 ms a step); everything else under 0.7 µs; W4 never. Served, 4 rounds, same build: switch on minus off +0.17 +0.04 +0.09 +0.05 (median +0.07 ms); text and acceptance identical in 12 boots | Slower in the chain than in the bench. Not served | `patches/dec19-launch-and-lds-switches.patch`; ledger `r5-pershape`, `r5-iq4xs-rpw2` |
+| R6, activation-stage LDS caps the waves | `Q4G_LDS_PAD` probe; `Q4G_XBF16=1` (bf16 staging, widened on read) | Occupancy by LDS is real: iq4_xs N=10240 at 2 rows 47.7 / 51.9 / 59.2 / 76.4 µs at +0 / 8 / 16 / 32 KB. The bf16 form gives the same bits (36 checksums) but is slower where it matters (48.19 to 54.31 µs at N=10240, 31.85 to 38.19 at N=6144) | Slower; not served | `patches/dec19-launch-and-lds-switches.patch`; ledger `r6-lds` |
 
-What the sitting shows: nothing in the launch path, the compiler setting or the dense forms is worth serving at this
-point; the candidates that looked 0.1-0.3 ms better in a bench came out level or slower in the chain, or were not
-built. The draft-head vocabulary subset (about 0.25 ms estimated) was never prototyped.
+The same two days also settled these. Served figures are medians of interleaved boots, and text was byte-identical unless
+the row says otherwise:
 
-The branches named in the Code column (`stew-prefetch`, `wait-vec`, `iq4xs-rpw2`, `expert-ctx-probe`) are on the test host
-and not published.
+| Idea | Switch / how | Result | Why dropped |
+|---|---|---|---|
+| The busiest experts kept on the card | `expert-profile` from measured decode counts; the same plus `expert-pin-top 0.6` | 18.22 and 18.22 against 18.21 ms a step | No gain on short prompts, where nearly every expert is on the card already. Not tested at long context |
+| Radiance's weight prefetch on one card (it is gated to two) | one-line patch lifting the gate (`Q4G_PF1=1`), not kept | 18.48 against 18.21 ms | Slower |
+| Radiance's q6_K and q5_K rows chained, traced | `RADIANCE_DS41_CHAIN=1` | The gaps go, the rows get longer by as much; 18.76 ms both ways | The gap is waiting for the previous result, not launch cost |
+| Draft head over a shortlist of token ids | sized from 2,990 greedy tokens | Ids under 24,576 cover 88.6 % of tokens, under 98,304 99.93 %. The larger list would save about 0.17 ms (0.9 %) | Not built: it needs a new draft-head row and a fallback |
+| Two weight rows a wave on the q6_K head | `Q4G_GV_K56=1 Q4G_GV_RPW_M2=2` | The head alone 782 against 852 µs; served 18.91 (K56 alone 18.48) against 18.22 ms | Slower overall |
+| A screen before the full verify head | sized only | At most 0.65 ms, all of it bytes | No exact bound on the skipped rows, so the text could change |
+| Recurrent-state copies on rejected steps; faster MTP block | traced | 0.04 ms or less; the block's own kernels about 0.25 ms | Too small |
+| Decode rows' experts in a pass of their own in mixed steps | `Q4G_MOE_MIXED_SPLIT=1` | With a 30K-token prompt landing beside a decode: 18.52 against 18.29 s. The decoding request's text varies from run to run either way | No gain |
+| Prompt batches of 3072 tokens | `max-num-batched-tokens: 3072`, `checkpoint-interval: 3072` | 16K prompt 5.7 against 4.8 s, 32K 9.9 against 9.6, 64K 19.5 against 19.1; the text changes | Slower |
+| Row blocks of the prompt expert GEMM | 2 or 4 tiles a block instead of 3 | 2 tiles 3-4 % slower, 4 tiles 1-2 % slower. That kernel is 52 % of prefill time | 3 is best |
+| Three and four requests at once | i8m16 build, four slots | 158-160 tok/s in total at four, against 128-142 at two ([CONCURRENCY.md](../CONCURRENCY.md#three-and-four-requests-19-dec-2026)) | Small gain, half the context |
+| `Q4G_I8_UNIP=1` again | | 18.23 against 18.17 ms | No gain |
+| Retraining the MTP head on the Coder | sized only | Guess: 3-8 points of acceptance (2-5 %). 8M tokens of hidden states are about 40 GB | Not started: it needs a training setup |
+
+What the sitting shows: nothing in the launch path, the compiler setting or the dense forms is worth serving; the
+candidates that looked 0.1-0.3 ms better in a bench came out level or slower in the chain, or were not built.
 
 ### Why decode slows with context
 
@@ -210,12 +227,12 @@ to the weights and takes them back as a request's KV grows, and the displaced ex
 depth-1 and depth-0 traces of `g8-vattn`, re-read launch by launch (about 95 `gg_i8` launches a step; own time is the
 time after every earlier-started kernel has ended):
 
-| Context | Experts off the card (estimate) | Own time, median | Launches over 120 us, depth 1 | Same, depth 0 | Step, depth 1 |
+| Context | Experts off the card (estimate) | Own time, median | Launches over 120 µs, depth 1 | Same, depth 0 | Step, depth 1 |
 |---|---|---|---|---|---|
-| 1K | 0 % | 41 us | 0.3 a step, 0.06 ms | 0.2, 0.03 ms | 18.81 ms |
-| 32K | 0 % | 43 us | 4.0 a step, 0.97 ms | 2.1, 0.43 ms | 22.22 ms |
-| 128K | 4.8 % | 45 us | 12.7 a step, 4.11 ms | 5.2, 1.26 ms | 25.54 ms |
-| 246K | 11.0 % | 49 us | 21.8 a step, 7.75 ms | 9.3, 2.40 ms | 29.55 ms |
+| 1K | 0 % | 41 µs | 0.3 a step, 0.06 ms | 0.2, 0.03 ms | 18.81 ms |
+| 32K | 0 % | 43 µs | 4.0 a step, 0.97 ms | 2.1, 0.43 ms | 22.22 ms |
+| 128K | 4.8 % | 45 µs | 12.7 a step, 4.11 ms | 5.2, 1.26 ms | 25.54 ms |
+| 246K | 11.0 % | 49 µs | 21.8 a step, 7.75 ms | 9.3, 2.40 ms | 29.55 ms |
 
 - The typical launch barely changes; the slow tail carries about all of the growth in expert time (3.90 to 11.52 ms a
   step at depth 1). One 2.09 MB expert takes about 0.18 ms over the link (11.9 GB/s measured).
@@ -225,9 +242,8 @@ time after every earlier-started kernel has ended):
   off-card share is arithmetic from the boot log's slot counts, and it does not explain the tail at 32K.
 - Ceiling if the whole tail went away: about 35 % more tok/s at 246K and 19 % at 128K. Only part is reachable, since
   the KV needs the room.
-- Reopened: expert placement (`expert-profile`, `expert-pin-top 0.6`). It was rejected on 19 Dec at 18.22 against
-  18.21 ms, but only on short prompts, where about every expert fits on the card. It needs a run at 128K and 246K.
-- Dropped: the traced run with `RADIANCE_AQL_HOST_CHAIN=0`; its question no longer stands.
+- Left untested: expert placement (`expert-profile`, `expert-pin-top`) at 128K and 246K. The 19 Dec run used only short
+  prompts, where nearly every expert fits on the card.
 
 ## Earlier write-offs
 
@@ -248,9 +264,9 @@ time after every earlier-started kernel has ended):
 | LDS swizzle | Not built | Cannot raise resident rows at these shapes | |
 | Regroup fusion (first try) | Sized at 0.4-1.5 % of a step | Dropped as small; came back as B5, which lost (above) | `3943529` |
 | Chained matrix-core (wmma) prefill kernels | Not built | Prefill kernels never launch at chain heights | |
-| 20 GiB host pool | Prompts 10-20 % slower | Pool set back to 4 GiB | settings only |
+| 20 GiB host pool | Prompts 10-20 % slower | Pool set back to 4 GiB (8 GiB since 16 Dec, for two full-length requests) | settings only |
 | Host pool A/B for a longer context (run R4) | Not run | The context stays at 262,144 (Patrick, 13 Dec) | |
-| Prefill profile, chained (run R6) | Not run | Prefill comes later | |
+| Prefill profile, chained (run R6) | Not run then; done on 19 Dec (below) | | |
 | Resizable BAR | Not possible | The BAR stays at 256 MiB on this host | |
 | int8 activations on dense rows, int8 matrix cores for prefill, expert kernels that reorder sums | Not tried | Out under the no-accuracy-loss rule (output must stay byte-identical) | |
 
@@ -271,4 +287,5 @@ release's numbers (`FILL-G12-2026-12-14.md`).
 ## Adding an entry
 
 One row for each idea: what it was, its switch, the measured result against the reference of the day (say which),
-why it was dropped, and where the code lives. Copy a patch into `patches/` when it isn't on any branch.
+why it was dropped, and where the code lives. Copy the code into `patches/` when it isn't on a
+published branch (a patch, or the script or bench itself).

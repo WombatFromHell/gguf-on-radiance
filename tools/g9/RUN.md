@@ -1,5 +1,8 @@
 # G9: one test sitting on llama (run sheet)
 
+> Kept as it was run in December 2026. `llama` is the test host; its paths, and branches since merged or dropped, won't
+> exist elsewhere. Read it as a record. To build and serve, start from the [README](../../README.md).
+
 One script runs host-runs.md section S end to end and writes one table: `g9_sitting.sh`.
 Written 13 Dec 2026 (Brisbane) in the cloud. It has since run on llama (13 and 14 Dec sittings; results in `docs/attempts/README.md` and `docs/attempts/history/RELEASE-2026-12-15.md`). Before that it was checked with shellcheck
 and a full dry run on a fake repo with a fake podman (`dryrun.sh`, every stop rule and every row kind).

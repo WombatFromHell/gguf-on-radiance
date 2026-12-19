@@ -1,5 +1,8 @@
 # Drafter rounds on llama
 
+> Kept as it was run in December 2026. `llama` is the test host; its paths, and branches since merged or dropped, won't
+> exist elsewhere. Read it as a record. To build and serve, start from the [README](../../README.md).
+
 **Done.** Three rounds ran on llama on 14 Dec; the third confirmed rescoring, which is in the final config
 (`Q4G_DRAFT_RERANK=1` in `serve/coder-default.env`). The results are in [docs/attempts/history/RELEASE-2026-12-15.md](../../docs/attempts/history/RELEASE-2026-12-15.md)
 and [docs/attempts/README.md](../../docs/attempts/README.md). The steps below are kept as they were run, newest

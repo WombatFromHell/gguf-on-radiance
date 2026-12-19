@@ -1,4 +1,4 @@
-# Future work: the unpruned Flash-Next, IQ3_S build
+# Not tried: the unpruned Flash-Next, IQ3_S build
 
 ISTA-DASLab's unpruned repo, <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF>, ships four
 builds: Q2_0, IQ2_XS, IQ3_XXS and IQ3_S. Its **IQ3_S** build may be an easy model to get working with these
@@ -26,7 +26,7 @@ over 512 experts, through Radiance's own kernels.
 | shard 1 (all 1223 tensors) | 29.6 GB, measured | about 56 GB, estimate |
 | routed experts (gate, up, down) | about 26 GB, estimate | about 52 GB, estimate |
 | shard 2, the n-gram table | 28.8 GB | 28.8 GB |
-| host RAM the server pins | 2.4 GiB of the 4 GiB pool in use, measured | about 30 GiB, estimate |
+| experts in host RAM (short context) | 2.4 GiB, measured 13 Dec; up to 7.31 GiB at a full KV cache in today's default | about 30 GiB, estimate |
 | RAM for the server container | 31 GB today | about 36 GB with the n-gram table read from disk; about 64 GB to keep it cached |
 
 How the figures were worked out:
@@ -49,6 +49,6 @@ How the figures were worked out:
 - Experts in the host pool are read over PCIe on every step they're used. With PCIe 3.0 that costs speed. A
   depth-0 step reads about 0.96 GB of routed experts (an estimate from the speedup plan). If routing spread
   evenly, about half would come from the host: around 0.5 GB a step, roughly 40 ms at PCIe 3.0 x16, against
-  a whole step of 15 ms today. Radiance's expert-tiered placement keeps the most-used experts on the card, so
+  a whole depth-0 step of 15 ms. Radiance's expert-tiered placement keeps the most-used experts on the card, so
   the real cost depends on how uneven the routing is. That can only be measured.
 - A shorter context frees VRAM for experts, but the default stays at 262,144.

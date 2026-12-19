@@ -14,6 +14,8 @@ the plugin code is v0.1.1's, and a short request decodes at the same speed.
   `checkpoint-slots: 30`): short requests keep their speed after long sessions, and a repeated 246K prompt takes
   5.5 s. Pinned host memory is about 19.4 GiB in total, about 7 GiB more than v0.1.1 on the test host.
 - `reasoning-effort: medium` by default; it was unset, which the model reads as `xhigh`.
+- Documentation reviewed: corrected disk space (about 280 GB while packing), download and benchmark instructions, measured
+  figures for long contexts and for three and four requests, and old run sheets marked as records.
 - [docs/attempts/README.md](docs/attempts/README.md): the 19-20 Dec round of speed ideas, none kept.
 
 ## v0.1.1 (18 Dec 2026)

@@ -1,11 +1,11 @@
 # Benchmark
 
-BetterBench (<https://github.com/GGZ14/BetterBench>) runs against the default setup, one folder a run. `release/` is the
-current release's run; earlier runs are in `archive/`.
+BetterBench (<https://github.com/GGZ14/BetterBench>) runs against the default setup, one folder a run. `release/` is
+v0.1.1's run and the newest one: v0.1.2 changed only the config and has no run of its own. Earlier runs are in `archive/`.
 
 | folder | run |
 |---|---|
-| `release/` | v0.1.1, the default config (two slots, MTP depth 1 with draft coupling, rescoring), a full run (20 passes a category) with a concurrency sweep at 1 and 2 requests, 18 Dec 2026 on `fd5831c`, Radiance 2.10.1, served through llama-swap: 96.0 tok/s weighted single-stream decode, 124 ms TTFT p50, prefill 2,675 to 3,215 tok/s; 93.3 tok/s at one request and 127.1 tok/s total at two; 97 of 160 runs hit the token limit |
+| `release/` | v0.1.1, its default config (the scheduler keys and 1 GiB prefix cache that v0.1.2 replaced; two slots, MTP depth 1 with draft coupling, rescoring), a full run (20 passes a category) with a concurrency sweep at 1 and 2 requests, 18 Dec 2026 on `fd5831c`, Radiance 2.10.1, served through llama-swap: 96.0 tok/s weighted single-stream decode, 124 ms TTFT p50, prefill 2,675 to 3,215 tok/s; 93.3 tok/s at one request and 127.1 tok/s total at two; 97 of 160 runs hit the token limit |
 | `archive/2026-12-16-two-slot/` | two slots on Radiance 2.9.0 (`max-num-seqs: 2`, the 4-row int8 cap, `host-pool-mib: 4096`, no `flex` keys), a full run with a concurrency sweep at 1 and 2 requests, 16 Dec 2026 on `6897baa`: 119.3 tok/s total at two requests and 87.9 at one; 88.8 tok/s weighted single-stream decode, 133 ms TTFT p50, prefill 2,123 to 2,968 tok/s |
 | `archive/2026-12-15-release-rerank/` | the 15 Dec final config on Radiance 2.9.0 (one slot; B1, B2-W, B19.h3, HC1, rescoring), a full run, no concurrency phase, on `6f32943`: 91.3 tok/s weighted decode, 125 ms TTFT p50, prefill 3,137 to 3,216 tok/s |
 | `archive/2026-12-14-release-b19h3-hc1/` | the 14 Dec release, a quick run (5 passes a category), on `fb9269e` (B1, B2-W, B19.h3, HC1; no rescoring): 82.4 tok/s weighted decode, 137 ms TTFT p50, prefill 2,662 to 3,100 tok/s |
@@ -19,7 +19,7 @@ Runs before `release/` used Radiance 2.9.0 and other builds and settings, so the
 On the host with the card, with the pack built and nothing else using the card:
 
 ```
-tools/bench_default.sh release
+tools/bench_default.sh my-run      # any folder name that holds no results yet
 ```
 
 It starts the default config (`tools/serve_default.sh --bg`), sends three short untimed requests so the card
@@ -27,7 +27,7 @@ settles, then runs
 
 ```
 betterbench run --endpoint http://127.0.0.1:5810/v1 --model qwen3.8-flash-next-coder --no-concurrency \
-  --name flashnext-coder-release --out benchmark/release/results.json --note ...
+  --name flashnext-coder-my-run --out benchmark/my-run/results.json --note ...
 ```
 
 and stops the server. A full run is 20 measured passes for each category (24 minutes for `release/`, with the concurrency sweep); `QUICK=1` takes

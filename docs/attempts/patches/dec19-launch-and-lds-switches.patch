@@ -1,0 +1,279 @@
+diff --git a/plugins/q4g_kernels/q4g_gemv_body.inc b/plugins/q4g_kernels/q4g_gemv_body.inc
+index 659de94..8cf30df 100644
+--- a/plugins/q4g_kernels/q4g_gemv_body.inc
++++ b/plugins/q4g_kernels/q4g_gemv_body.inc
+@@ -6,7 +6,25 @@
+     constexpr bool NT = (XF & kXfNt) != 0;          /* B8: the hinted weight reads */
+     constexpr int XS = XK == kXfPair ? kXfNone : XK;  /* the staging (B13 stages plainly) */
+     static_assert(XK != kXfPair || !MOE, "B13: dense rows only");
+-    if (CH::on) r4d_chain_wait();
++    /* S1 (Q4G_PF_SELF): the weights of this block's first rows do not depend on the launch in front, so touch
++     * their lines before waiting for it; the dword is kept live past the wait so the load is not dropped or its
++     * register reused while it is in flight. Dense rows only, base kernels (XK none). */
++    uint32_t s1_pf = 0;
++    if constexpr (!MOE && XK == kXfNone) {
++        if (CH::on && (A.pfw & 1) && (int)blockIdx.x < A.ipe) {
++            const int ln = (int)threadIdx.x & 31, wv = (int)threadIdx.x >> 5;
++            const int row0 = ((int)blockIdx.x * A.rgpi) * (GW * RPW) + wv * RPW;
++            const long long rb = (long long)(A.K / Q::QK) * Q::BB;       /* bytes a row */
++            const long long off = (long long)ln * 128 < rb ? (long long)ln * 128 : (rb - 4) & ~3ll;
++#pragma unroll
++            for (int r = 0; r < RPW; ++r) {
++                const int n = row0 + r < A.N ? row0 + r : A.N - 1;
++                s1_pf ^= *(const volatile uint32_t*)(A.w + (long long)n * A.w_ld + off);
++            }
++        }
++    }
++    if (CH::on) { if (!MOE && XK == kXfNone && (A.pfw & 2)) r4d_chain_wait_vec(); else r4d_chain_wait(); }
++    if constexpr (!MOE && XK == kXfNone) asm volatile("" :: "v"(s1_pf));
+     extern __shared__ __attribute__((aligned(16))) uint8_t gg_smem[];
+     __shared__ int s_nlive;
+     const int tid = (int)threadIdx.x, lane = tid & 31, wave = tid >> 5;
+@@ -94,7 +112,12 @@
+             const bool whole = mc <= A.XLM;            /* block-uniform */
+             if (whole && (cur_e != e || cur_p != p0)) {
+                 lds_barrier();
+-                gg_stage<MOE, XS, GW * 32>(A, xs, p0, mc, 0, A.K, A.XR);
++                if constexpr (!MOE && XK == kXfNone && PF == 0) {
++                    if (A.pfw & 4) gg_stage_bf<GW * 32>(A, (uint16_t*)xs, p0, mc, A.K, A.XR);
++                    else gg_stage<MOE, XS, GW * 32>(A, xs, p0, mc, 0, A.K, A.XR);
++                } else {
++                    gg_stage<MOE, XS, GW * 32>(A, xs, p0, mc, 0, A.K, A.XR);
++                }
+                 lds_barrier();
+                 cur_e = e;
+                 cur_p = p0;
+@@ -119,7 +142,14 @@
+                         if (active) gg_row_pf<T, RPW, PF, NT>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc, pre, have_pre);
+                         have_pre = false;
+                     } else {
+-                        if (active) gg_row<T, RPW, NT>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc);
++                        if constexpr (!MOE && XK == kXfNone) {
++                            if (active) {
++                                if (A.pfw & 4) gg_row<T, RPW, NT, true>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc);
++                                else gg_row<T, RPW, NT>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc);
++                            }
++                        } else {
++                            if (active) gg_row<T, RPW, NT>(A, wb, xs, A.XR, 0, 0, UK, n0, mc, lane, tab, acc);
++                        }
+                     }
+                 } else {
+                     /* The pass's rows do not fit whole: K in chunks, restaged a row group (every
+diff --git a/plugins/q4g_kernels/q4g_kernels.hip b/plugins/q4g_kernels/q4g_kernels.hip
+index dbf9b88..14eafd3 100644
+--- a/plugins/q4g_kernels/q4g_kernels.hip
++++ b/plugins/q4g_kernels/q4g_kernels.hip
+@@ -22,6 +22,8 @@
+ 
+ #include <cstdint>
+ #include <cstdio>
++#include <vector>
++#include <string>
+ #include <cstdlib>
+ #include <cstring>
+ #include <type_traits>
+@@ -449,11 +451,13 @@ struct GgGemvArgs {
+     int ipe;                             /* work items an expert (GEMM: in all) */
+     int n_expert, top_k, a_sorted, AR, x_al;
+     int live_off, x_off;                 /* LDS byte offsets of the live list and the rows */
++    int pfw;                             /* Q4G_PF_SELF: touch the first weight lines before the chain wait (dense rows) */
+ };
+ 
+ /* A staged row: its values with 4 floats of pad after every 32, so the eight lanes of a block's
+  * sub-blocks read different banks. */
+ __device__ __forceinline__ int gg_xphys(int kk) { return kk + ((kk >> 5) << 2); }
++__device__ __forceinline__ int gg_xphys_bf(int kk) { return kk + ((kk >> 6) << 3); }   /* bf16 staging: 8 spare elements (16 B) every 64 */
+ 
+ /* ---- G3's folds (plan items B5, B4, B3), each behind its own switch, off by default (see the ops at the end).
+  * A folded launch stages its activations from where the op in front of it would have read them, computed as that op
+@@ -547,8 +551,30 @@ __device__ __forceinline__ void gg_stage(const GgGemvArgs& A, float* xs, int p0,
+     }
+ }
+ 
++/* R6: gg_stage for the plain dense rows, stored as bf16 (the widened floats' top halves: exact), xr elements a row. */
++template <int NTH = kGgThreads>
++__device__ __forceinline__ void gg_stage_bf(const GgGemvArgs& A, uint16_t* xs, int p0, int mc, int k1, int xr) {
++    const int c8n = k1 >> 3;
++    for (int idx = (int)threadIdx.x; idx < mc * c8n; idx += NTH) {
++        const int m = idx / c8n, kk = (idx - m * c8n) << 3;
++        const uint16_t* xrow = gg_xrow<false>(A, p0 + m);
++        float v[8];
++        if (xrow) gg_x8(xrow + kk, A.x_al != 0, v);
++        else {
++#pragma unroll
++            for (int t = 0; t < 8; ++t) v[t] = 0.0f;
++        }
++        uint4 h;
++        h.x = (__float_as_uint(v[0]) >> 16) | (__float_as_uint(v[1]) & 0xffff0000u);
++        h.y = (__float_as_uint(v[2]) >> 16) | (__float_as_uint(v[3]) & 0xffff0000u);
++        h.z = (__float_as_uint(v[4]) >> 16) | (__float_as_uint(v[5]) & 0xffff0000u);
++        h.w = (__float_as_uint(v[6]) >> 16) | (__float_as_uint(v[7]) & 0xffff0000u);
++        *(uint4*)(xs + m * xr + gg_xphys_bf(kk)) = h;
++    }
++}
++
+ /* One unit of RPW rows into the sums; the staged rows hold values from kb on, xr floats a row. */
+-template <int T, int RPW>
++template <int T, int RPW, bool BF = false>
+ __device__ __forceinline__ void gg_unit(const uint32_t (&raw)[RPW][Gg<T>::NR], int U,
+                                         const float* xs, int xr, int kb, int mc, const void* tab,
+                                         const bool (&ok)[RPW], float (&acc)[RPW][kGgXM]) {
+@@ -564,10 +590,20 @@ __device__ __forceinline__ void gg_unit(const uint32_t (&raw)[RPW][Gg<T>::NR], i
+ #pragma unroll
+         for (int m = 0; m < kGgXM; ++m) {
+             if (m < mc) {
+-                const float* xp = xs + m * xr + gg_xphys(kk);
+-                const float4 a = *(const float4*)xp;
+-                const float4 c = *(const float4*)(xp + 4);
+-                const float xv[8] = { a.x, a.y, a.z, a.w, c.x, c.y, c.z, c.w };
++                float xv[8];
++                if constexpr (BF) {
++                    /* R6: the row staged as bf16, widened on read: the shift is the exact widening gg_x8 did at staging. */
++                    const uint4 h = *(const uint4*)((const uint16_t*)xs + m * xr + gg_xphys_bf(kk));
++                    xv[0] = __uint_as_float(h.x << 16); xv[1] = __uint_as_float(h.x & 0xffff0000u);
++                    xv[2] = __uint_as_float(h.y << 16); xv[3] = __uint_as_float(h.y & 0xffff0000u);
++                    xv[4] = __uint_as_float(h.z << 16); xv[5] = __uint_as_float(h.z & 0xffff0000u);
++                    xv[6] = __uint_as_float(h.w << 16); xv[7] = __uint_as_float(h.w & 0xffff0000u);
++                } else {
++                    const float* xp = xs + m * xr + gg_xphys(kk);
++                    const float4 a = *(const float4*)xp;
++                    const float4 c = *(const float4*)(xp + 4);
++                    xv[0] = a.x; xv[1] = a.y; xv[2] = a.z; xv[3] = a.w; xv[4] = c.x; xv[5] = c.y; xv[6] = c.z; xv[7] = c.w;
++                }
+ #pragma unroll
+                 for (int r = 0; r < RPW; ++r)
+                     if (ok[r]) {
+@@ -583,7 +619,7 @@ __device__ __forceinline__ void gg_unit(const uint32_t (&raw)[RPW][Gg<T>::NR], i
+  * a lane in flight (eight for the three-word I-quant units, two for the K-quants' and q8_0's). A
+  * lane's units and their order are the same whether K is staged whole or in chunks of a multiple
+  * of 32 units, so the bits do not depend on M or on the path. */
+-template <int T, int RPW, bool NT = false>
++template <int T, int RPW, bool NT = false, bool BF = false>
+ __device__ __forceinline__ void gg_row(const GgGemvArgs& A, const uint8_t* wb, const float* xs,
+                                        int xr, int kb, int U0, int U1, int n0, int mc, int lane,
+                                        const void* tab, float (&acc)[RPW][kGgXM]) {
+@@ -611,7 +647,7 @@ __device__ __forceinline__ void gg_row(const GgGemvArgs& A, const uint8_t* wb, c
+         gg_for<UF>([&](auto fi) {
+             constexpr int F = decltype(fi)::value;
+             const int V = U + 32 * F;
+-            if (V < U1) gg_unit<T, RPW>(raw[F], V, xs, xr, kb, mc, tab, ok, acc);
++            if (V < U1) gg_unit<T, RPW, BF>(raw[F], V, xs, xr, kb, mc, tab, ok, acc);
+         });
+     }
+ }
+@@ -862,6 +898,24 @@ static const bool q4g_force_decode = std::getenv("Q4G_FORCE_DECODE") != nullptr;
+ /* The int8 kernel's load forms (gg_i8_kernel's OPT), each off unless its variable is 1; read at load, as Q4G_I8 is.
+  * Not static, so a test (moe_bench) can set them. */
+ static int q4g_env1(const char* n) { const char* e = std::getenv(n); return e && std::atoi(e) == 1 ? 1 : 0; }
++/* S1 (stew675/llama-cpp-rdna-boosts, prototype, all off by default):
++ *   Q4G_GRID_PAD=N      dense gemv launches whose grid is in Q4G_GRID_PAD_AT (default 1280,1536) get N more blocks that
++ *                       do nothing (the grid-stride loop ends for them; they still make the chain's wait and done): on
++ *                       this card a launch at some exact block counts runs about 9 us long (stall.hip).
++ *   Q4G_PF_SELF=1       a chained dense gemv block loads one dword of each 128-byte line of its first rows' weights
++ *                       before its chain wait, so the first real loads hit L2. No arithmetic changes.
++ *   Q4G_I8_GRID=N       the expert launches' block cap and work-item sizing, 256 by default. */
++static int q4g_env_int(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
++static int q4g_grid_pad = q4g_env_int("Q4G_GRID_PAD", 0);
++static int q4g_pf_self = q4g_env_int("Q4G_PF_SELF", 0);
++static long long q4g_lds_pad = q4g_env_int("Q4G_LDS_PAD", 0);   /* R6 probe: extra dynamic LDS bytes on dense launches (occupancy sensitivity) */
++static int q4g_xbf = q4g_env_int("Q4G_XBF16", 0);   /* R6: stage the dense rows' activations as bf16 in LDS */
++static int q4g_waitvec = q4g_env_int("Q4G_WAITVEC", 0);   /* dense gg_gemv: skip the post-wait scalar-cache flush */
++static int q4g_i8_grid = q4g_env_int("Q4G_I8_GRID", 256);
++static std::vector<int> q4g_pad_at = [] {
++    std::vector<int> v; const char* e = std::getenv("Q4G_GRID_PAD_AT"); std::string t = e ? e : "1280,1536";
++    size_t i = 0; while (i < t.size()) { size_t j = t.find(',', i); if (j == std::string::npos) j = t.size(); if (j > i) v.push_back(std::atoi(t.substr(i, j - i).c_str())); i = j + 1; }
++    return v; }();
+ int q4g_i8_early = q4g_env1("Q4G_I8_EARLY");   /* B2 step 1: gate_up first-row loads before the LDS setup */
+ int q4g_i8_pipe = q4g_env1("Q4G_I8_PIPE");     /* B2 step 2: gate_up row r + 1 loaded while row r decodes */
+ int q4g_i8_wide = q4g_env1("Q4G_I8_WIDE");     /* gate_up row loads issued together */
+@@ -1414,8 +1468,14 @@ int gg_launch_tiled_t(RadStream s, int bm, bool moe, bool f32out, const GgTiledA
+ /* `chain` here and in the launches below: the chained forms (r4d_chain.h). */
+ int gg_launch_gemv(RadStream s, int ty, int rpw, bool moe, bool f32out, const GgGemvArgs& A,
+                    unsigned grid, unsigned lds, bool chain, int pf = 0) {
+-#define GG_CALL_GEMV(T) (chain ? gg_launch_gemv_t<T, r4dchain>(s, rpw, moe, f32out, A, grid, lds, pf) \
+-                               : gg_launch_gemv_t<T, R4dUnchained>(s, rpw, moe, f32out, A, grid, lds, pf))
++    GgGemvArgs AP = A;
++    if (!moe) {
++        if (q4g_grid_pad > 0)
++            for (int g : q4g_pad_at) if ((unsigned)g == grid) { grid += (unsigned)q4g_grid_pad; break; }
++        AP.pfw = A.pfw | ((q4g_pf_self && chain) ? 1 : 0) | ((q4g_waitvec && chain) ? 2 : 0);
++    }
++#define GG_CALL_GEMV(T) (chain ? gg_launch_gemv_t<T, r4dchain>(s, rpw, moe, f32out, AP, grid, lds, pf) \
++                               : gg_launch_gemv_t<T, R4dUnchained>(s, rpw, moe, f32out, AP, grid, lds, pf))
+     switch (ty) {
+     case GG_Q4_K: return GG_CALL_GEMV(GG_Q4_K);
+     case GG_IQ4_XS: return GG_CALL_GEMV(GG_IQ4_XS);
+@@ -1606,6 +1666,9 @@ static int q4g_gv_rpw_m(const char* name, int dflt, int a, int b, int c) {
+     return v;
+ }
+ int q4g_gv_rpw_m2 = q4g_gv_rpw_m("Q4G_GV_RPW_M2", 1, 1, 2, 2);
++/* Q4G_GV_RPW_M2_IQ4XS=1 (off by default): iq4_xs plain dense decode rows with N >= 6144 take two weight rows a wave at two token
++ * rows (the 18-20 Dec bench: -1.7 / -3.6 / -4.4 us at N 6144 / 10240 / 12288, no other type gains). Same bits. */
++int q4g_gv_rpw_m2_iq4xs = std::getenv("Q4G_GV_RPW_M2_IQ4XS") && std::atoi(std::getenv("Q4G_GV_RPW_M2_IQ4XS")) == 1;
+ int q4g_gv_rpw_m3 = q4g_gv_rpw1 ? 1 : q4g_gv_rpw_m("Q4G_GV_RPW_M3", 2, 1, 2, 4);
+ /* B18 (Q4G_GV_W4=1, plan 0m item 11; off by default, read once at load): the plain dense decode rows (M = 1, 2) of q4_K,
+  * iq4_xs and iq4_nl with N <= 1024 (the shared expert's N = 640 gate and up: 80 eight-wave blocks on 64 compute units)
+@@ -1692,7 +1755,7 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool
+         int rpw = (M >= 3 && ty != GG_F32 && (N + 15) / 16 >= 128 && !q4g_gv_rpw1) ? 2 : 1;
+         /* RPW: the plain rows only (the folds and the f32 rows launch RPW 1 or 2 kernels). */
+         if (ty != GG_F32 && (N + 15) / 16 >= 128 && xf == kXfNone && !logits && !q4g_nt_dense) {
+-            if (M == 2) rpw = q4g_gv_rpw_m2;
++            if (M == 2) rpw = (q4g_gv_rpw_m2_iq4xs && ty == GG_IQ4_XS && N >= 6144) ? 2 : q4g_gv_rpw_m2;
+             else if (M >= 3) rpw = q4g_gv_rpw_m3;
+         }
+         /* B14: Q4G_GV_ROWS rows a wave for the plain iq4_nl rows of 32 units or fewer (see q4g_gv_rows). */
+@@ -1706,7 +1769,7 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool
+         A.rgpi = 1; A.ipe = (int)nrg;
+         A.x_al = x_al;
+         A.live_off = (int)tb; A.x_off = (int)tb;
+-        const long long lds = tb + xbuf * 4;
++        const long long lds = tb + xbuf * 4 + q4g_lds_pad;
+         /* A block per row group, not capped: a decode pass over more blocks is faster than one capped at 256
+          * blocks, and a cap of 64 is clearly slower. The rows are independent, so the bits do not change. */
+         const unsigned grid = (unsigned)nrg;
+@@ -1761,7 +1824,16 @@ int gg_gemm(const RadArgs* a, RadStream s, const char* nN, const char* nK, bool
+             return GG_W4(GG_IQ4_NL);
+ #undef GG_W4
+         }
+-        return gg_launch_gemv(s, ty, rpw, false, logits, A, grid, (unsigned)lds, chain, logits ? 0 : q4g_gv_pf_for(ty));
++        {
++            /* R6: the activations staged as bf16 (widened on read, exact): a quarter of the LDS a block, so more blocks a WGP. */
++            const int pfv = logits ? 0 : q4g_gv_pf_for(ty);
++            long long ldsv = lds;
++            if (q4g_xbf && !logits && ty != GG_F32 && pfv == 0 && K % 64 == 0 && A.XLM >= A.XM) {
++                A.pfw |= 4;
++                ldsv = tb + (long long)A.XM * A.XR * 2 + q4g_lds_pad;
++            }
++            return gg_launch_gemv(s, ty, rpw, false, logits, A, grid, (unsigned)ldsv, chain, pfv);
++        }
+     }
+     if (xf != kXfNone) return R4D_NO(RAD_E_SHAPE);   /* the folded ops take the decode band only */
+     GgTiledArgs A{};
+@@ -1882,7 +1954,8 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
+          * flight); the I-quants' three-word units already keep eight in flight a lane. */
+         const int rpw = ((ty == GG_Q4_K || ty == GG_IQ4_XS) && N >= 1024) ? 2 : 1;
+         const long long nrg = (N + 8 * rpw - 1) / (8 * rpw);
+-        long long rgpi = (L * nrg + 255) / 256;
++        const long long gcap = q4g_i8_grid > 0 ? q4g_i8_grid : 256;
++        long long rgpi = (L * nrg + gcap - 1) / gcap;
+         if (rgpi < 1) rgpi = 1;
+         const long long ipe = (nrg + rgpi - 1) / rgpi;
+         A.rgpi = (int)rgpi; A.ipe = (int)ipe;
+@@ -1900,7 +1973,7 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
+ #endif
+             const long long lds8 = quad ? A.x_off + 4 * K + 8 * (K / 32) * 4 : A.x_off + 2 * K + 4 * (K / 32) * 4;
+             const long long items8 = L * ipe;
+-            const dim3 g8((unsigned)(items8 < 256 ? items8 : 256));
++            const dim3 g8((unsigned)(items8 < gcap ? items8 : gcap));
+ #define GG_I8_EMIT_O(T, O) { if (chain) return gg_i8_emit<T, r4dchain, O>(s, g8, (unsigned)lds8, A); \
+                                 return gg_i8_emit<T, R4dUnchained, O>(s, g8, (unsigned)lds8, A); }
+ #if Q4G_I8_MAXM > 2
+@@ -1940,7 +2013,7 @@ int gg_moe(const RadArgs* a, RadStream s, bool gemv, int xf = kXfNone) {
+ #endif
+         const long long lds = A.x_off + xbuf * 4;
+         const long long items = L * ipe;
+-        const unsigned grid = (unsigned)(items < 256 ? items : 256);
++        const unsigned grid = (unsigned)(items < gcap ? items : gcap);
+         if (xf == kXfSilu || (q4g_nt_moe && gg_x_type(ty))) {
+             GgFoldArgs F{};
+             static_cast<GgGemvArgs&>(F) = A;

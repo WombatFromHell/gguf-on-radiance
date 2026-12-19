@@ -52,17 +52,17 @@ passed to the container with `podman --env-file`.
 | `Q4G_I8_WIDE=1` | the int8 gate_up kernels issue their row loads together (B2-W) |
 | `Q4G_I8_HOLD=3` | the int8 gate_up kernels hold the activation scales and all three units' int8 activations in registers, instead of reading them from LDS for every weight row (B19.h3). Stacks on `Q4G_I8_WIDE`; ignored with the dropped `Q4G_I8_EARLY`, `Q4G_I8_PIPE` and `Q4G_NT_MOE` |
 | `Q4G_HC=2` | the plugin declares its own `hc_read` and `hc_write_read` rows for bf16 mixes at up to 8 rows, and their kernel A loads a thread's h and gain values (and y, for the write) before the norm (HC1). Larger batches and prefill stay on Radiance's rows. The serve log says `Q4G_HC=2 (HC1 preload)` once at load |
-| `Q4G_DRAFT_RERANK=1` | the MTP draft head's top 8 candidates are rescored against the Coder's own q6_K output layer before the draft is taken (G7). Acceptance rose from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856 on llama on 14 Dec, with identical output and no extra VRAM. Ignored, with a note in the serve log, if the output layer is not q6_K or q8_0. `Q4G_DRAFT_RERANK=0` drafts the raw top-1 again. The serve log says `Q4G_DRAFT_RERANK: the draft head's candidates are rescored against the q6_K head` once at load |
+| `Q4G_DRAFT_RERANK=1` | the MTP draft head's top 8 candidates are rescored against the Coder's own q6_K output layer before the draft is taken (G7). Acceptance rose from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856 on the test host on 14 Dec, with identical output and no extra VRAM. Ignored, with a note in the serve log, if the output layer is not q6_K or q8_0. `Q4G_DRAFT_RERANK=0` drafts the raw top-1 again. The serve log says `Q4G_DRAFT_RERANK: the draft head's candidates are rescored against the q6_K head` once at load |
 
 ### Memory
 
-- **VRAM (32 GB):** the experts that fit, the KV cache for 262,144 tokens, the rest of the weights, 96 MiB
-  free. With the vision tower in host RAM its 857 MiB go to experts instead.
+- **VRAM (32 GB):** the rest of the weights, the KV cache, the experts that fit, and 96 MiB free. The KV cache grows with
+  the requests, up to 524,352 tokens (7.39 GiB), and what it doesn't hold is lent to the experts. So a long context moves
+  experts to the host pool, and decode slows. With the vision tower in host RAM its 857 MiB go to experts.
 - **Host (31 GB container):** about 19.4 GiB pinned (the 8 GiB expert pool, the 7 GiB prefix cache, 3.25 GiB of
-  snapshots, the 857 MiB vision tower and the 322 MiB token embedding), and the page cache that holds as much of the 26.8 GB n-gram table as fits. A larger pool leaves less page
-  cache: at 20 GiB, prompts ran 10-20 % slower.
-
-This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchmark/archive/`).
+  snapshots, the 857 MiB vision tower and the 322 MiB token embedding), and the page cache that holds as much of the
+  26.8 GiB n-gram table as fits. Pinning more leaves less page cache: with a 20 GiB expert pool, prompts ran 10-20 %
+  slower. On a host with less RAM, lower `prefix-cache-mib` first (3563 holds one full session).
 
 ## Other switches
 
@@ -83,16 +83,17 @@ This placement served at 262,144 tokens on the test host on 12 Dec 2026 (`benchm
 
 The switches of ideas that were tried and dropped stay in the code, off by default, and are listed in
 [attempts/README.md](attempts/README.md). Among them are the drafter round's `Q4G_DRAFT_TOPK` (the draft pass on
-fewer experts) and `Q4G_I8_QUAD` (int8 expert passes of 4 token rows, for MTP depth 2-3, in the i8m4 build only),
+fewer experts) and `Q4G_I8_QUAD` (int8 expert passes of 4 token rows, for MTP depth 2-3),
 and the 18 Dec round's `Q4G_GV_K56` (the plugin serves the q5_K and q6_K dense decode rows) and `Q4G_GV_RPW`,
 `Q4G_GV_RPW_M2`, `Q4G_GV_RPW_M3` (weight rows a wave on wide dense rows).
 
 ## Other configs
 
-All share the default's model settings; `tools/serve.sh MODEL.rad CONFIG.yaml` serves one with the exact
+These are test configs from before the two-request default: one request at a time, a 4 GiB expert pool, a 1 GiB prefix
+cache, the vision tower in VRAM and no draft coupling. `tools/serve.sh MODEL.rad CONFIG.yaml` serves one with the exact
 build. `tools/serve.sh` passes no switches of its own: run it from the repository root with
 `Q4G_HOME=build/release/radiance_home Q4G_ENV="--env-file serve/coder-default.env"` to give a config the default's
-build and switches, rescoring included.
+plugin build and switches, rescoring included.
 
 | file | use |
 |---|---|

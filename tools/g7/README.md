@@ -1,5 +1,8 @@
 # G7 / B11: a smaller MTP drafter for the Coder
 
+> Kept as it was run in December 2026. `llama` is the test host; its paths, and branches since merged or dropped, won't
+> exist elsewhere. Read it as a record. To build and serve, start from the [README](../../README.md).
+
 Written 13 Dec 2026 (Brisbane) in the cloud. **Nothing here has run on llama or the GPU** (B11 was set aside on 13 Dec and not run in the 14 Dec drafter round; `docs/attempts/README.md`). The tools were
 checked on small synthetic files (`test/g7_test.py`, 45 checks, all pass), including the whole host script
 with a stand-in podman and the recipe rules parsed by rad-convert in the Radiance 2.9.0 image.

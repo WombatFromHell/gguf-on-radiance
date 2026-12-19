@@ -6,9 +6,13 @@ Everything compiles in a container, so the host needs no ROCm compiler.
 
 - Linux with the ROCm kernel driver for the R9700. Your user must be able to open `/dev/kfd` and `/dev/dri`.
 - `podman` (rootless works), `git`, `python3`, `curl`. `numpy` only for some checks.
-- Disk: about 170 GB free. The GGUF is 59 GB, the pack 56 GB, the container images about 25 GB (the SDK
-  image is 23.5 GB on top of a 22 GB ROCm image, and they share layers), plus the compiler cache and scratch.
-- RAM: 24 GB for the container during the pack; the server runs in a 31 GB container.
+- Disk: about 280 GB free while making the pack. The GGUF is 59 GB, the MTP head's donor file 122 GB, the pack 61 GB, and
+  the container images about 26 GB (the SDK image is 25 GB and shares its layers with the 22 GB ROCm image it is built
+  on), plus the compiler cache and scratch. Once the pack is made you can delete the GGUF and the donor: serving needs
+  the pack and the 1.3 GB runtime image. `tools/pack.sh --no-mtp` needs no donor, but the default config can't draft
+  without the head.
+- RAM: 24 GB for the container during the pack. The server runs in a 31 GB container with about 19.4 GiB pinned; the test
+  host has 39 GiB.
 
 ## Build
 

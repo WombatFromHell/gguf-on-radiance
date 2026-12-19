@@ -1,5 +1,8 @@
 # G9 cache and datapath tests (plan 0n T1-T3; about 1 h of GPU, no code)
 
+> Kept as it was run in December 2026. `llama` is the test host; its paths, and branches since merged or dropped, won't
+> exist elsewhere. Read it as a record. To build and serve, start from the [README](../../README.md).
+
 This is section 2f of RUN.md (plan 0n T1 to T3), kept on the branch so llama has it.
 
 Patrick said yes on 13 Dec. Run these after the kernel checks finish, with the card free. They build nothing, push

@@ -1,5 +1,8 @@
 # Cheaper drafting: cutting the cost of each accepted token (plan, 14 Dec)
 
+> Kept as it was run in December 2026. `llama` is the test host; its paths, and branches since merged or dropped, won't
+> exist elsewhere. Read it as a record. To build and serve, start from the [README](../../README.md).
+
 **Outcome (14 Dec, three rounds on llama, `RUNBOOK.md`):** D7's rescoring is in the final config (acceptance 74.7 %
 to 85.4 %, 6.1 % more tokens a step, the same text). D1 (`Q4G_DRAFT_TOPK`) and D6 (lookup capped at one draft) gave
 no gain; depth 2 and 3 stay out. D0 measured 13.6 and 17.6 ms of kernel time a step at depth 0 and 1. The head

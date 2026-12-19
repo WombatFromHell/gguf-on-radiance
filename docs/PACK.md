@@ -1,9 +1,9 @@
 # Building the model pack
 
 The pack is the Radiance container the server reads:
-`build/model/qwen3.8-flash-next-coder-iq1_m.rad`, about 56 GB. It holds the GGUF's own blocks (nothing is
+`build/model/qwen3.8-flash-next-coder-iq1_m.rad`, about 61 GB (57 GiB). It holds the GGUF's own blocks (nothing is
 requantised), the tokenizer and chat template from the GGUF's metadata, the vision tower from the mmproj,
-a 26.8 GB n-gram table that the server reads from disk, and the MTP draft head.
+a 26.8 GiB n-gram table that the server reads from disk, and the MTP draft head.
 
 Check the model licences in `THIRD_PARTY.md` first. A pack holds the weights, so it stays on your machine.
 
@@ -14,18 +14,26 @@ From <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF>,
 - the two IQ1_M shards, `...IQ1_M-00001-of-00002.gguf` and `...IQ1_M-00002-of-00002.gguf` (about 59 GB)
 - `mmproj-Qwen3.8-Flash-Next-BF16.gguf`
 
-For example `hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF --include '*IQ1_M*' 'mmproj-*BF16*' --local-dir MODELDIR`.
+The shards sit in an `IQ1_M/` folder on Hugging Face, and `tools/pack.sh` wants all three files side by side, so move
+them up after the download:
+
+```
+hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF --include 'IQ1_M/*.gguf' 'mmproj-*BF16*' --local-dir MODELDIR
+mv MODELDIR/IQ1_M/*.gguf MODELDIR/
+```
 
 ## 2. The MTP head donor
 
 The GGUF has no MTP head. The default config drafts with the head from StillDeadcode's Flash-Next IQR-V4
 container (<https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4>, Qwen Community License 1.0).
-Download its `.rad` file; that file is DONOR.rad below. A pack this script made earlier also works as a donor.
+Download its `.rad` file, `qwen3.8-next-flash-iqr-v4.rad` (122 GB: it is the whole unpruned model, and only its head is
+used); that file is DONOR.rad below. A pack this script made earlier also works as a donor. The donor can be deleted
+afterwards.
 
 ## 3. Pack
 
-Needs `tools/build.sh` first. CPU only, in the stock runtime image: about 40 minutes, 24 GB of RAM for the
-container.
+Needs `tools/build.sh` first, or the prebuilt tarball's `convert/build` copied into the clone as `build`. CPU only,
+in the stock runtime image: about 40 minutes, 24 GB of RAM for the container.
 
 ```
 tools/pack.sh MODELDIR DONOR.rad
@@ -51,5 +59,8 @@ Logs: `build/pack/plan.log`, `build/pack/convert.log`.
 ```
 tools/serve_default.sh --check
 ```
+
+(It looks for the plugins in `build/release/radiance_home`. With the prebuilt tarball, set `Q4G_HOME` to its
+`radiance_home`.)
 
 The engine reads the config and the pack and exits. Then serve it ([SERVE.md](SERVE.md)) and run the smoke test.

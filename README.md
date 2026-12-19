@@ -47,6 +47,10 @@ Built and measured on one machine. Every number here is for this quant on that m
 
 ## Install the prebuilt plugins
 
+You need an R9700, the ROCm kernel driver, podman, and about 40 GB of host RAM: the server runs in a 31 GB container
+with about 19.4 GiB of it pinned. Making the model pack takes about 280 GB of disk at its peak, and serving it about
+65 GB ([docs/BUILD.md](docs/BUILD.md#host)).
+
 gfx1201 only, for stock Radiance 2.10.1. Download the tarball and its `.sha256` from
 [Releases](https://github.com/zzpanic/gguf-on-radiance/releases), then:
 
@@ -67,7 +71,9 @@ Make `cache/` first. `model-dir` holds `qwen3.8-flash-next-coder-iq1_m.rad`, whi
 into it as `build`, and run `tools/pack.sh`.
 
 To bake the plugins into an image instead, run this from the clone, pointing at the unpacked tarball:
-`podman build -f Dockerfile.overlay -t gguf-on-radiance:2.10.1 path/to/gguf-on-radiance-*-gfx1201/`.
+`podman build -f Dockerfile.overlay -t gguf-on-radiance:2.10.1 path/to/gguf-on-radiance-*-gfx1201/`. Run that image with
+the command above, without `--env-file`, `-e RADIANCE_HOME` and the `/plugins` mount; it still needs the config, the
+model and the cache mounted.
 
 To build from source, see Quick start.
 
@@ -80,7 +86,7 @@ tools/build.sh                         # SDK image and plugins (long the first t
 tools/pack.sh MODELDIR DONOR.rad       # the model pack: build/model/qwen3.8-flash-next-coder-iq1_m.rad
 tools/serve_default.sh --bg            # the default config on 127.0.0.1:5810
 curl -s http://127.0.0.1:5810/health
-tools/bench_default.sh release        # BetterBench, no concurrency phase, into benchmark/release/
+tools/bench_default.sh my-run          # optional: BetterBench, no concurrency phase, into benchmark/my-run/
 ```
 
 | step | document |
@@ -96,9 +102,9 @@ tools/bench_default.sh release        # BetterBench, no concurrency phase, into 
 
 ## Results
 
-Measured on one R9700 with Radiance 2.10.1 and v0.1.1's default config; v0.1.2 has the same plugin code, and its
-config changes were measured separately ([docs/releases/v0.1.2.md](docs/releases/v0.1.2.md)). Earlier releases' figures, on Radiance 2.9.0, are
-in `benchmark/archive/` and [docs/attempts/history/](docs/attempts/history/).
+Measured on one R9700 with Radiance 2.10.1 and v0.1.1's default config. v0.1.2 has the same plugin code, and its config
+changes were measured separately ([docs/releases/v0.1.2.md](docs/releases/v0.1.2.md)). Earlier figures, on Radiance
+2.9.0, are in `benchmark/archive/` and [docs/attempts/history/](docs/attempts/history/).
 
 BetterBench, 20 passes a category, with its concurrency sweep at 1 and 2 requests (`benchmark/release/`, 18 Dec
 2026, build `fd5831c`, served through llama-swap with `reasoning-effort: low`, temp 0.7):
@@ -145,6 +151,18 @@ second and third of 3 boots; 17 Dec 2026 on main `78696ef`, whose default kernel
 | SQL | 94.0 | 18.6 | 1.76 |
 | a long-context prompt | 94.8 | 19.5 | 1.86 |
 
+Decode slows as a request's context grows (greedy, one request, measured under a kernel tracer, which adds a little):
+
+| context | ms a step |
+|---|---|
+| 1K | 18.8 |
+| 32K | 22.2 |
+| 128K | 25.5 |
+| 246K | 29.6 |
+
+The likely cause is experts moving to host RAM as the KV cache grows
+([docs/attempts/README.md](docs/attempts/README.md#why-decode-slows-with-context)).
+
 Drafter rescoring (`Q4G_DRAFT_RERANK=1`), measured greedy on Radiance 2.9.0 against the same build with it off,
 raised acceptance from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856, with identical text.
 
@@ -161,14 +179,17 @@ raised acceptance from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856, w
 - One machine, one card, one model file.
 - The MTP head comes from another container (StillDeadcode's IQR-V4 quant); [docs/PACK.md](docs/PACK.md)
   says how.
-- The server runs at a 262,144-token context; the longest prompt sent so far is about 64K tokens.
+- Decode is about a third slower near the full 262,144-token context than on a short prompt (Results, above). The longest
+  prompts sent were about 251,000 tokens.
+- With two requests at once, or a prompt arriving beside a decode, a request's text can differ from what it gives alone.
+- Images and tool calls have not been re-tested since draft coupling was turned on (v0.1.1).
 - On long prompts (44K tokens) the greedy text at MTP depth 1 differs from depth 0 after a few hundred
   characters; short prompts match byte for byte.
 
-## Future work
+## What could come next
 
-The unpruned Flash-Next's IQ3_S build uses exactly the Coder's block types, with 512 experts a layer instead
-of 256, so it may be an easy next model. It needs about 30 GiB of pinned host RAM beside one 32 GB card
+The unpruned Flash-Next's IQ3_S build uses exactly the Coder's block types, with 512 experts a layer instead of 256,
+so it may be an easy next model; it has not been tried. It needs about 30 GiB of pinned host RAM beside one 32 GB card
 (an estimate). [docs/UNPRUNED.md](docs/UNPRUNED.md) has the figures.
 
 Decode runs at about 18.5 ms a step, which moves the step's bytes at about half of the card's 640 GB/s. The dense
@@ -178,7 +199,9 @@ q5_K and q6_K rows tried so far were level or slower. Drafting costs about 4 ms 
 kernel time at depth 0 and 1, measured on Radiance 2.9.0), and
 [tools/drafter/DRAFT-COST-PLAN.md](tools/drafter/DRAFT-COST-PLAN.md) lists the untried ways to cut it. Deeper
 drafts (depth 2 and 3, coupled or adaptive) do not beat coupled depth 1 at one or two requests.
-[docs/attempts/README.md](docs/attempts/README.md) has the figures for all of these.
+The 19-20 Dec round tried the launch path, the compiler's instruction pairing and the remaining kernel forms, and kept
+none of them. Two ideas are left untested: keeping the busiest experts on the card at long context, and retraining the MTP
+head on the Coder. [docs/attempts/README.md](docs/attempts/README.md) has the figures for all of these.
 
 ## Repository layout
 

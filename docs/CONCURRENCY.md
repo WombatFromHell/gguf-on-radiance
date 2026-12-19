@@ -1,18 +1,19 @@
 # Serving several requests at once
 
-The default config serves two requests at once (`max-num-seqs: 2`,
-[the elastic KV pool](#the-elastic-kv-pool-two-full-length-requests)). The int8 cap defaults to 4 rows, two requests
-at MTP depth 1 (measured on llama, 16 Dec: 121-133 tok/s in total with two, about 97 with one). This page says what limits a step of several
-requests, what this branch changes, and what is still open. Figures marked *estimate* come from the cost model at
-the end, not from the card; [tools/concurrency/RUNBOOK.md](../tools/concurrency/RUNBOOK.md) measures two requests on
-llama (the 4- and 8-request runs are in its version at commit `fedb083`).
+The default config serves two requests at once: 127 tok/s in total against 93 for one (BetterBench, v0.1.1). Three or
+four at once were tested on 19 Dec and add little: 148-154 and 158-160 tok/s in total, 40 tok/s each at four
+([below](#three-and-four-requests-19-dec-2026)). More than four were never run.
+
+This page is the analysis behind that setup, written on 16 Dec 2026 when the int8 row cap went from 2 to 4, with the
+measurements added since. Figures marked *estimate* come from the cost model, not from the card. Code line numbers are
+those of commit `73cc917`.
 
 A step's token rows are the requests in it times (1 + the draft depth). At MTP depth 1 (served): one request is 2
 rows, two are 4, four are 8, eight are 16.
 
 ## The limits, kernel by kernel
 
-| rows of a step | kernel | limit before this branch | why | now |
+| rows of a step | kernel | limit before 16 Dec | why | now |
 |---|---|---|---|---|
 | expert matmuls (gate_up, down) | plugin int8 kernel (`gg_i8_kernel`) | 2 (`Q4G_I8_MAXM`, compiled) | a step past it fell to the exact expert kernels: other bits, slower | built up to 16 (`-DQ4G_I8_MAXM=16`), cap chosen at run time (`Q4G_I8_ROWS`) |
 | | iq3_xxs row constraint | 2 | the same cap, declared to the engine | follows `Q4G_I8_ROWS` |
@@ -28,33 +29,31 @@ rows, two are 4, four are 8, eight are 16.
 So the answer to "4, 8 or 16 rows?" is 16, and it is a limit of the code, not of the card: 16 is where every decode
 kernel here hands over to the prompt kernels. Nothing on the R9700 stops at 4 or 8. Going past 16 would mean
 widening the decode band of every row, which is a larger change and, by the cost model, not worth it before the
-16-row step is measured.
+16-row step is measured. (It never was, and at 8 rows the gain had already flattened.)
 
 ## Where the output changes when a second request joins
 
 At temperature 0, a request's text stays the same only if its logits keep the same bits whatever else is in the step.
 
-**Fixed on this branch (plugin):** the int8 expert kernel gives every row its own activation quantisation, dot,
+**Fixed on 16 Dec (plugin):** the int8 expert kernel gives every row its own activation quantisation, dot,
 multiply-add order and wave sum, so a row's bits do not depend on how many rows share the step or the pass
 (`tests/quad_check.sh` showed passes of 2 and 4 give the same bits; `tests/rows_check.sh` checks 1 to 16 rows
 against each token alone). The change came from the cap: a 4-row step took the exact kernels instead, which differ
 from int8 by about 0.56 % rms. With `Q4G_I8_ROWS` at 2 × requests, every request's expert rows stay on the int8
 kernel. The plugin's hc rows give each row its own workgroups, which should keep a row's bits the same at any row count;
 at 9-16 Radiance's tiled forms took over, and the 16-row build keeps those rows in the plugin.
-`tests/hc_bench.sh` now checks each row against itself alone, which settles it on the card.
+`tests/hc_bench.sh` checks each row against itself alone.
 
 **Still open (plugin, can be fixed):** the attention block picks the dense or the sparse kernel for the whole step
 from the step's furthest reach (`qsa_reach` = longest context + longest query, `rad_block_attn_gated_q.h` 246 and
 1060). The two kernels agree on the keys but not on the last bit of the sum. So a short request batched with a long
 one (past `qsa_exact_to`, the sparse budget) takes the sparse kernel, and its bits change from when it ran alone.
-The fix is to split the launch by sequence, each by its own reach. Not done here: it touches the served attention
-path and wants the runbook's numbers first.
+The fix would be to split the launch by sequence, each by its own reach. It was not done.
 
 **Still open (Radiance, cannot be fixed in the plugin):** the decode attention's split-KV scratch is sized from
 `max_seqs` at declare (comment at line 100). If Radiance's split count follows `max_seqs` or the live sequence
 count, a request's attention sum can change with the server's `max-num-seqs` alone, or with how many requests are
-live. I could not read Radiance 2.9.0's source from here to confirm it, so the runbook tests it directly: the same
-single request on a `max-num-seqs: 1` and a `max-num-seqs: N` server.
+live. Between one slot and two it did not: each request alone gave the same text on both (16 Dec, below).
 
 **Does not change the text:** the drafter (MTP block, draft head, rescoring). At temperature 0 it only decides how
 many drafts are accepted, never the committed tokens.
@@ -75,13 +74,13 @@ the text (docs/attempts/README.md), and with more requests a deeper draft adds r
 ## A 2-request and an 8-request step, kernel by kernel
 
 Depth 1, the `i8m16` build with `Q4G_I8_ROWS` = 2 × requests and (for 8 requests) `Q4G_HC_ROWS=16`.
-"Fast" means the kernel a single request uses today; "falls back" means another kernel, with other bits or speed.
-Traced from the code, not yet run.
+"Fast" means the kernel a single request uses; "falls back" means another kernel, with other bits or speed. Traced from
+the code; only the 2-request column has been run.
 
 | part of the step | rows (2 req / 8 req) | cap | 2 requests | 8 requests |
 |---|---|---|---|---|
 | expert gate_up and down, int8 (`q4g_kernels.hip:1703`) | 4 / 16 | `Q4G_I8_ROWS` | fast | fast |
-| the same with today's cap of 2 | | 2 | falls back to the exact kernels | falls back |
+| the same with the cap of 2 used before 16 Dec | | 2 | falls back to the exact kernels | falls back |
 | hold, tri and wide forms (`q4g_kernels.hip:1715-1721`, `Q4G_I8_HOLD=3`) | | none of their own | fast, in passes of 2 rows an expert | fast |
 | iq3_xxs expert row (`q4g_plugin.cpp:69`) | | `Q4G_I8_ROWS` | fast | fast |
 | expert chaining (`q4g_kernels.hip:1674`) | | `Q4G_MOE_CHAIN_ROWS`, 4 | chained | launched plain (speed only, same bits) unless the cap is raised |
@@ -111,17 +110,20 @@ kernels; the prompt rows follow in their own passes, as the checkpoint split alr
 caller routes the step (an external router or scatter) or a checkpoint cuts the step, and the engine log prints a
 `Q4G_MOE_MIXED_SPLIT=1` line the first time it is used.
 
-What it does not fix: the step's dense layers (the delta net's and attention's projections, the shared expert, the
-hc rows) still run all T rows at once, on the prompt kernels. So a decoding request's text in a mixed step can still
-differ from its run alone; the split removes the expert part of that difference, which is most of the step's
-weights. It also costs something on those steps: the decode rows' experts are read in their own pass, and the
-prompt pass reads most of the same experts again (a 64-row pass, for example, touches about 236 of 256) [estimate: about a sixth
-more expert reads on a mixed step]. Decode-only steps are untouched. Whether it pays is the runbook's step 5b.
+What it does not fix: the step's dense layers (the delta net's and attention's projections, the shared expert, the hc
+rows) still run all T rows at once, on the prompt kernels. So a decoding request's text in a mixed step can still
+differ from its run alone; the split removes the expert part of that difference, which is most of the step's weights.
+It also costs something on those steps: the decode rows' experts are read in their own pass, and the prompt pass reads
+most of the same experts again (a 64-row pass, for example, touches about 236 of 256) [estimate: about a sixth more
+expert reads on a mixed step]. Decode-only steps are untouched. It does not pay: on 19 Dec, with a 30K-token prompt
+landing beside a decode (3 boots a side), the decoding request took 18.52 s with it and 18.29 s without, and its text
+still varied from run to run either way.
 
 Radiance has no switch to keep prompts out of decode steps altogether (its options, read from the 2.9.0 binary).
 `--prefill-interleave N` runs N decode-only steps after each prompt chunk that shares a step with decoding requests,
 which makes mixed steps rarer but leaves the chunk's own step mixed; `--busy-prefill-chunk` caps how much of a shared
-step a chunk takes, down to one quantum. Neither appears in this repo's configs.
+step a chunk takes, down to one quantum. v0.1.1's default config set both, and that halved the decode rate beside a long
+prompt, so v0.1.2 leaves them at Radiance's defaults ([release notes](releases/v0.1.2.md)).
 
 **Draft acceptance.** The change touches nothing a single request runs: at one request every decode step is 2 rows,
 under every cap. Batched, a request's verify rows stay
@@ -131,12 +133,11 @@ sum differently with more rows, a draft can change, which moves acceptance but n
 against the q6_K head picks among each row's 8 best candidates on the plugin's per-row kernel, which makes a
 changed draft unlikely. One thing does move with a raised cap: a prompt chunk of up to `Q4G_I8_ROWS` tokens takes
 the int8 kernels too (the expert op does not know prompt from decode), so a short follow-up prompt's cache can
-differ from the served build's by the int8 error. That changes no kernel at decode, and step 2 of the runbook
-checks the single-request text with the cap at 2.
+differ from a cap-2 build's by the int8 error. That changes no kernel at decode.
 
-## Registers, LDS and the card's caches (compiled 16 Dec, not yet run)
+## Registers, LDS and the card's caches (read from the 16 Dec builds)
 
-From the gfx1201 code objects of the served build (`i8`) and the 16-row build (`i8m16`), read with
+From the gfx1201 code objects of the build served then (`i8`, with a cap of 2) and the 16-row build (`i8m16`), read with
 `tools/concurrency/kernel_resources.sh` (metadata and disassembly; no GPU needed).
 
 **The card, as these figures use it.** 64 CUs, 640 GB/s of GDDR6 on a 256-bit bus, 64 MB Infinity Cache (AMD's
@@ -182,14 +183,14 @@ experts, 2.1 MB an expert a layer, docs/UNPRUNED.md; distinct experts from rando
 
 The measured rate is from 14 Dec's trace: the expert rows took +1.48 ms from depth 0 to 1 (1 to 2 rows), for about
 0.97 GB more, about 1.5 ms a GB. One layer's experts at 2 rows (41 MB) already fill most of the Infinity Cache, and a
-step's 3.6-5.4 GB (2 and 4 rows, dense linears included) is 55-85 times it, so nothing a step reads is still cached at the next step: every step streams
-its experts from VRAM, and a wider step costs its extra distinct experts. Inside a layer, an expert shared by two
-rows is read once. Experts in the host pool (about 2.4 GB of the 26) cost more per read, and a wider step reaches
-more of them.
+step's 3.6-5.4 GB (2 and 4 rows, dense linears included) is 55-85 times it, so nothing a step reads is still cached at
+the next step: every step streams its experts from VRAM, and a wider step costs its extra distinct experts. Inside a
+layer, an expert shared by two rows is read once. Experts in the host pool (2.4 GiB of the 26 GB then; up to 7.31 GiB
+at a full KV cache now) cost more per read, and a wider step reaches more of them.
 
 ## Deeper drafts for one request
 
-This branch does not make depth 2 or 3 cheaper. With the cap at 4 (`Q4G_I8_ROWS=4`) a depth-2 or depth-3 verify step
+The higher cap does not make depth 2 or 3 cheaper. With the cap at 4 (`Q4G_I8_ROWS=4`) a depth-2 or depth-3 verify step
 stays on the int8 kernels, as the 14 Dec `i8m4` build already allowed, and with the same kernels (above). The 14 Dec
 runs on that build measured 81.2 and 86.4 tok/s at depth 2 and 3 (87.6 and 89.8 with passes of 4) against 90.7 at
 depth 1, and kernel time a step of 17.6, 22.9 and 26.2 ms at depth 1, 2 and 3. The experts explain only part of the
@@ -211,16 +212,15 @@ experts: 10, 19.6, 37.7, 70 and 120 at 1, 2, 4, 8 and 16 rows. Decode is bound b
 expert time grows nearly with the rows until about 8, then more slowly; the rest of the step (attention per request,
 the dense layers, the draft) grows less. Rough step times, from the 18.7 ms a step measured alone:
 
-| requests | rows | step (ms) | tok/s each | total tok/s |
-|---|---|---|---|---|
-| 1 | 2 | 19 (measured 18.7) | 91 | 91 |
-| 2 | 4 | 25 | 74 | 147 |
-| 4 | 8 | 36 | 51 | 203 |
-| 8 | 16 | 55 | 34 | 270 |
+| requests | rows | step (ms) | tok/s each | total tok/s | measured since, total |
+|---|---|---|---|---|---|
+| 1 | 2 | 19 (measured 18.7) | 91 | 91 | 93-100 |
+| 2 | 4 | 25 | 74 | 147 | 127-142 |
+| 4 | 8 | 36 | 51 | 203 | 158-160 |
+| 8 | 16 | 55 | 34 | 270 | not run |
 
-All estimates. Experts that live in the host pool (`expert_tiered`, PCIe) make wider steps cost more than this. KV for
-a 262,144-token context already fills most of the card, so several requests may need a shorter `max-model-len` each;
-the runbook checks the engine's plan first.
+All but the last column are estimates from 16 Dec, and they were too high from two requests up. Experts that live in the
+host pool (`expert_tiered`, PCIe) make wider steps cost more than the model allows for.
 
 ## Measured: two slots, 16 Dec 2026
 
@@ -250,6 +250,20 @@ without), but each run had one mixed step, so this hardly tests it.
 **Memory.** The KV cache holds up to 291,500 tokens (4.30 GiB; 262,212 with one slot), 1.1 full-length sessions.
 Experts on the card go from 21.89 to 21.19 GiB. Two 251,060-token requests sent together ran one after the other (first
 token at 177 s and 269 s; one alone 101 s), with no preemption and no error.
+
+## Three and four requests, 19 Dec 2026
+
+The 16-row build (`i8m16`) with `max-num-seqs: 4`, `max-model-len: 131072`, `Q4G_I8_ROWS=8` and `Q4G_MOE_CHAIN_ROWS=8`,
+against the default build with two slots; 500-token greedy code prompts, 2 boots a side:
+
+| requests at once | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| default, two slots, total tok/s | 94-100 | 128-142 | | |
+| four slots, total tok/s | 98-101 | 135-138 | 148-154 | 158-160 |
+
+Four requests give about 15-18 % more in total than two, at 40 tok/s each against 65-70, and half the context. A single
+request's text is the same on both; with several, the text depends on which requests share a step. Not worth making the
+default, but it works if you need it.
 
 ## The elastic KV pool: two full-length requests
 

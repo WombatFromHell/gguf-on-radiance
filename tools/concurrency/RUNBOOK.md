@@ -1,5 +1,8 @@
 # Two requests at once, on llama
 
+> Kept as it was run in December 2026. `llama` is the test host; its paths, and branches since merged or dropped, won't
+> exist elsewhere. Read it as a record. To build and serve, start from the [README](../../README.md).
+
 What this measures: the Coder serving two requests at once (MTP depth 1, so 4 token rows a step) on the 4-row build
 of branch `claude/project-thread-6nnhx0` (`i8m4`, int8 experts up to 4 rows), against one request: each request's
 speed, text and drafts accepted against the same request alone, the total tok/s, and whether two full-length contexts

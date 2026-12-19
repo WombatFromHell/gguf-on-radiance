@@ -3,9 +3,9 @@
 This repository is licensed under Apache-2.0 (`LICENSE`, `NOTICE`). Third-party files keep the
 licences below.
 
-Everything listed here was copied or adapted from **Radiance 2.9.0** (tag `v2.9.0`, commit
-`acd90986`) and **2.10.0** (tag `v2.10.0`, commit `666dc202`; each section below says which) (<https://codeberg.org/StillDeadcode/radiance>, Apache-2.0, Copyright 2026 Deadcode and
-the Radiance contributors), which itself carries code from **llama.cpp / ggml** (MIT, Copyright (c)
+Everything listed here was copied or adapted from **Radiance 2.9.0** (tag `v2.9.0`, commit `acd90986`) and **2.10.0**
+(tag `v2.10.0`, commit `666dc202`); each section below says which. Radiance is at
+<https://codeberg.org/StillDeadcode/radiance> (Apache-2.0, Copyright 2026 Deadcode and the Radiance contributors) and itself carries code from **llama.cpp / ggml** (MIT, Copyright (c)
 2023-2026 The ggml authors) and from **mikoskinen/r9700-exact-serving** (Apache-2.0, Copyright 2026
 Mikael Koskinen). Nothing is taken from radiance-ktq or from any other project.
 
@@ -48,8 +48,8 @@ The lookup grids in `plugins/q4g_kernels/q4g_dev.h` (including the iq3_xxs grid 
 llama.cpp / ggml tables (`ggml-common.h`, MIT, `LICENSE.llama-cpp`), as they are in Radiance's own copy.
 
 The remaining files (`plugins/ggufimport/`, `plugins/q4g_kernels/q4g_*.h`, `q4g_plugin.cpp`,
-`plugins/q4g_ref/`, `plugins/qwen4exp_gguf/qwen4exp_gguf.cpp`, `tools/`, `tests/`, `serve/`,
-`sdk/`, `CMakeLists.txt`, `exports.map`) are original to this project, though they are written
+`plugins/q4g_ref/`, `plugins/qwen4exp_gguf/qwen4exp_gguf.cpp`, `tools/`, `tests/`, `serve/`, `docs/`,
+`benchmark/`, `sdk/`, `CMakeLists.txt`, `exports.map`) are original to this project, though they are written
 against Radiance's plugin ABI and use its names, and the decoders follow llama.cpp's formulas.
 `sdk/Containerfile` does not copy Radiance files: it copies the published runtime image's
 `/opt/radiance` prefix at build time.
@@ -68,8 +68,8 @@ against Radiance's plugin ABI and use its names, and the decoders follow llama.c
 
 ## Model files
 
-This repository ships no weights. You download the GGUF (and, optionally, the MTP head) yourself and
-convert locally with `tools/convert.sh`; that is the intended use. The licences of those files still
+This repository ships no weights. You download the GGUF and the MTP head's donor file yourself and convert
+locally with `tools/pack.sh`; that is the intended use. The licences of those files still
 apply to you: read both cards, and do not publish a converted `.rad` without checking them.
 
 ## Not in this repository, and not for republishing from it
