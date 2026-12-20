@@ -213,3 +213,15 @@ plugin build and switches, rescoring included.
 | `serve/coder.yaml`, `serve/coder-d0.yaml` | no speculation |
 | `serve/coder-kld.yaml` | no speculation, `log: trace`, for `tests/kld_run.sh` |
 | `serve/coder-dflash2-3.yaml`, `-7.yaml` | the DFlash2 drafter (dropped, see attempts) |
+
+## Limitations
+
+- One machine, one card, two models. Flash-Next has had less testing than Flash-Next Coder and no BetterBench run.
+- The MTP head comes from another container (StillDeadcode's IQR-V4 quant); [docs/PACK.md](PACK.md)
+  says how.
+- Decode is about a third slower near the full 262,144-token context than on a short prompt ([RESULTS.md](RESULTS.md#flash-next-coder-in-detail)). The
+  longest prompts sent were about 251,000 tokens.
+- With two requests at once, or a prompt arriving beside a decode, a request's text can differ from what it gives alone.
+- Images and tool calls have not been re-tested since draft coupling was turned on (v0.1.1).
+- On long prompts (44K tokens) the greedy text at MTP depth 1 differs from depth 0 after a few hundred
+  characters; short prompts match byte for byte.

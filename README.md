@@ -155,39 +155,6 @@ temperature 0.7):
 The method, draft coupling, greedy speeds, how decode slows with context, and every pack's KL are in
 [docs/RESULTS.md](docs/RESULTS.md).
 
-## Tested on
-
-- One R9700 (32 GB) in a QEMU guest with a 256 MiB BAR, 40 GB of RAM (39 GiB visible), Linux, rootless
-  podman, the ROCm kernel driver on the host.
-- Radiance 2.10.1, pinned: `docker.io/stilldeadcode/radiance:2.10.1`, source tag `v2.10.1`, commit `fb0b4a3c`.
-  The plugins use Radiance's plugin ABI and copy parts of its headers and kernels, so each Radiance release
-  needs a rebuild and may need changes.
-
-## Limitations
-
-- One machine, one card, two model files. Flash-Next has had a day of testing and no benchmark run.
-- The MTP head comes from another container (StillDeadcode's IQR-V4 quant); [docs/PACK.md](docs/PACK.md)
-  says how.
-- Decode is about a third slower near the full 262,144-token context than on a short prompt (Results, above). The
-  longest prompts sent were about 251,000 tokens.
-- With two requests at once, or a prompt arriving beside a decode, a request's text can differ from what it gives alone.
-- Images and tool calls have not been re-tested since draft coupling was turned on (v0.1.1).
-- On long prompts (44K tokens) the greedy text at MTP depth 1 differs from depth 0 after a few hundred
-  characters; short prompts match byte for byte.
-
-## Repository layout
-
-| path | holds |
-|---|---|
-| `plugins/` | the four plugins |
-| `vendor/libquant/` | block-plane code adapted from Radiance |
-| `sdk/Containerfile` | the build image |
-| `serve/` | serve configs; `coder-default.yaml` and `coder-default.env` are the default, `flash-next-iq3s.yaml` Flash-Next's |
-| `tools/` | build, pack, serve and bench scripts, and the conversion helpers |
-| `tests/` | the checks and benches ([docs/TESTS.md](docs/TESTS.md)) |
-| `benchmark/` | BetterBench results |
-| `docs/attempts/` | everything tried and dropped, with the numbers, and the earlier write-ups |
-
 ## Licences
 
 Apache-2.0 (`LICENSE`). Third-party code (Radiance, llama.cpp, a part ported from

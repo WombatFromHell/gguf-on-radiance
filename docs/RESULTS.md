@@ -2,6 +2,14 @@
 
 One row per pack, every row measured the same way, so a new model or quant is one more row. A dash is not measured yet.
 
+Measured on:
+
+- One R9700 (32 GB) in a QEMU guest with a 256 MiB BAR, 40 GB of RAM (39 GiB visible), Linux, rootless
+  podman, the ROCm kernel driver on the host.
+- Radiance 2.10.1, pinned: `docker.io/stilldeadcode/radiance:2.10.1`, source tag `v2.10.1`, commit `fb0b4a3c`.
+  The plugins use Radiance's plugin ABI and copy parts of its headers and kernels, so each Radiance release
+  needs a rebuild and may need changes.
+
 <!-- table: tools/results.py -->
 | model | quant | cards | VRAM for all weights, GiB | KL mean | KL p99 | top-1 | decode, tok/s | two requests, total tok/s | prefill at 32K, tok/s | KV tokens | system RAM for 2 x 256K, GiB |
 |---|---|---|---|---|---|---|---|---|---|---|---|

@@ -52,3 +52,16 @@ steps of up to 16 rows, for several requests at once ([CONCURRENCY.md](CONCURREN
 The plugins are pinned to Radiance 2.10.1. For another release, change the image tags in `sdk/Containerfile`
 and the scripts, rebuild, and rerun `tests/run.sh`, `tests/decoder_check.sh` and `tests/wmma_check.sh`.
 `THIRD_PARTY.md` lists the files copied from Radiance, which may need the new release's changes.
+
+## Repository layout
+
+| path | holds |
+|---|---|
+| `plugins/` | the four plugins |
+| `vendor/libquant/` | block-plane code adapted from Radiance |
+| `sdk/Containerfile` | the build image |
+| `serve/` | serve configs; `coder-default.yaml` and `coder-default.env` are the default, `flash-next-iq3s.yaml` Flash-Next's |
+| `tools/` | build, pack, serve and bench scripts, and the conversion helpers |
+| `tests/` | the checks and benches ([docs/TESTS.md](TESTS.md)) |
+| `benchmark/` | BetterBench results |
+| `docs/attempts/` | everything tried and dropped, with the numbers, and the earlier write-ups |
