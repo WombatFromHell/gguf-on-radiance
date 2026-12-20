@@ -74,37 +74,38 @@ What fits at once on one 32 GB R9700, as requests x context:
 
 | model | KV cache format | 16 GB RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
 |---|---|---|---|---|---|---|---|
-| Flash-Next Coder | `i8` (default) | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
-| Flash-Next Coder | `i6r`, `i4r` | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
-| Flash-Next | `i8` (default) | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
-| Flash-Next | `i6r` | - | - | - | 1 x 256K | 4 x 256K | 4 x 256K |
-| Flash-Next | `i4r` | - | - | - | 2 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | `i8` (default) | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | `i6r`, `i4r` | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | `i8` (default), `i6r` | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
+| Flash-Next | `i4r` | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
 
-That includes each request's GDN state (219 MiB, in the KV pool), 4 GDN snapshots in RAM (`checkpoint-slots`, 111 MiB
-each) and a 1 GiB prefix cache. Flash-Next Coder's shipped config has bigger caches, 30 snapshots and 7 GiB, about 9 GiB
-more. They fit from 32 GB up, except with 4 x 256K in `i8` on 32 GB; on less, use the smaller caches below.
+That includes, for each context, its GDN state (219 MiB, in the KV pool) and 20 GDN snapshots in RAM (111 MiB each, 2.2
+GiB), and a 1 GiB prefix cache for all of them. A bigger prefix cache comes on top. Fewer snapshots (`checkpoint-slots`,
+the total for all contexts) fit more contexts, but more of a conversation is read again when it is resumed.
 
 The table stops at 4; more was never tried. The released plugins' fast kernels cover two requests at once. Three or four
 need the 16-row build to keep their speed: on Flash-Next Coder, four gave 158-160 tok/s in total against 128-142 for two
 ([CONCURRENCY.md](CONCURRENCY.md#three-and-four-requests-19-dec-2026)).
 
-Run with long prompts, the machines under 40 GB simulated: Flash-Next Coder with two requests on 16, 24 and 32 GB, and
-Flash-Next on 40 GB, all with `i8`. The rest is worked out from the memory plan Radiance prints at startup.
+Run with long prompts, the machines under 40 GB simulated and with 2 to 30 snapshots in all: Flash-Next Coder with two
+requests on 16, 24 and 32 GB, and Flash-Next on 40 GB, all with `i8`. The rest is worked out from the memory plan Radiance
+prints at startup.
 
 A shorter context saves Flash-Next little RAM: even at 32K it doesn't fit a 32 GB machine.
 
 What to set (in the model's YAML; everything not listed stays at the shipped config):
 
-| machine | model | settings |
+| machine | to run | settings |
 |---|---|---|
-| 32 GB or more | Flash-Next Coder | the shipped config |
-| 24 GB | Flash-Next Coder | `prefix-cache-mib: 1024`, `checkpoint-slots: 6` |
-| 16 GB | Flash-Next Coder | `prefix-cache-mib: 256`, `checkpoint-slots: 2`, `host-pool-mib: 8704`, `vision-tower-placement: vram`; short requests run 15-25 % slower |
-| 40 GB or more | Flash-Next | the shipped config: one request |
-| 40 GB | Flash-Next, two requests | `kv-cache-dtype: i4r`, `max-num-seqs: 2`, `max-tokens: 524288`, `host-pool-mib: 29184` |
+| 32 GB or more | Flash-Next Coder, 2 x 256K | the shipped config (30 snapshots, a 7 GiB prefix cache) |
+| 24 GB | Flash-Next Coder, 2 x 256K | `prefix-cache-mib: 1024` |
+| 16 GB | Flash-Next Coder, 1 x 256K | `max-num-seqs: 1`, `max-tokens: 262144`, `host-pool-mib: 4096`, `prefix-cache-mib: 1024`, `checkpoint-slots: 20` |
+| 16 GB | Flash-Next Coder, 2 x 256K, hardly any snapshots | `host-pool-mib: 8704`, `prefix-cache-mib: 256`, `checkpoint-slots: 2`, `vision-tower-placement: vram`; short requests run 15-25 % slower |
+| 40 GB or more | Flash-Next, 1 x 256K | the shipped config (4 snapshots; there is room for 20) |
+| 40 GB | Flash-Next, 2 x 256K, few snapshots | `kv-cache-dtype: i4r`, `max-num-seqs: 2`, `max-tokens: 524288`, `host-pool-mib: 29184` |
 
-Each further 256K request needs `max-num-seqs` one higher, `max-tokens` 262144 higher and `host-pool-mib` about 4100
-higher (`i8`), 3200 (`i6r`) or 2300 (`i4r`).
+Each further 256K context needs `max-num-seqs` one higher, `max-tokens` 262144 higher, `checkpoint-slots` 20 higher and
+`host-pool-mib` about 4200 higher (`i8`), 3300 (`i6r`) or 2400 (`i4r`).
 
 **The KV formats.** A token takes 13.9 KiB as `i8`, 10.7 as `i6r` and 7.4 as `i4r`. All three found a code hidden in
 prompts of 216K and 245K tokens on Flash-Next Coder, at about the same speed. Their effect on quality hasn't been
