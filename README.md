@@ -5,7 +5,7 @@ their llama.cpp **GGUF** files, on a single 32 GB **Radeon AI PRO R9700** (gfx12
 
 | model | GGUF | requests at once | RAM |
 |---|---|---|---|
-| [Qwen3.8-Flash-Next GSQ-RCO Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M | 2 | 32 GB; 16 GB with smaller caches |
+| [Qwen3.8-Flash-Next GSQ-RCO Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M | 2 | 32 GB; 16 GB for one request |
 | [Qwen3.8-Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (unpruned, 512 experts a layer) | IQ3_S | 1 | 40 GB |
 
 These pages call them **Flash-Next Coder** and **Flash-Next**. Flash-Next Coder is the main target: one request
