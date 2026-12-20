@@ -74,12 +74,14 @@ How many requests fit at once, each with a full 256K-token context, on one 32 GB
 
 | model | KV cache format | 16 GB RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
 |---|---|---|---|---|---|---|---|
-| Flash-Next Coder | any | 2 | 3 | 3 | 3 | 3 | 3 |
-| Flash-Next | `i8` (default), `i6r` | - | - | - | 1 | 3 | 3 |
-| Flash-Next | `i4r` | - | - | - | 2 | 3 | 3 |
+| Flash-Next Coder | `i8` (default) | 2 | 3 | 4 | 4 | 4 | 4 |
+| Flash-Next Coder | `i6r`, `i4r` | 2 | 4 | 4 | 4 | 4 | 4 |
+| Flash-Next | `i8` (default) | - | - | - | 1 | 3 | 4 |
+| Flash-Next | `i6r` | - | - | - | 1 | 4 | 4 |
+| Flash-Next | `i4r` | - | - | - | 2 | 4 | 4 |
 
-The table stops at 3, and 2 is the practical limit: the released plugins' fast kernels cover two requests at once. A third
-needs the 16-row build, and adds little speed in total
+The table stops at 4; more was never tried. The released plugins' fast kernels cover two requests at once. Three or four
+need the 16-row build to keep their speed: on Flash-Next Coder, four gave 158-160 tok/s in total against 128-142 for two
 ([CONCURRENCY.md](CONCURRENCY.md#three-and-four-requests-19-dec-2026)).
 
 Run with long prompts, the machines under 40 GB simulated: Flash-Next Coder with two requests on 16, 24 and 32 GB, and
