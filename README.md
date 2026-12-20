@@ -12,6 +12,11 @@ These pages call them **Flash-Next Coder** and **Flash-Next**. Flash-Next Coder 
 decodes at about 96 tok/s. Flash-Next is new and less tested ([docs/UNPRUNED.md](docs/UNPRUNED.md)); both want their
 pack on an SSD. [How much RAM](docs/SERVE.md#how-much-ram) has the details.
 
+Both files use the same quant type for every component: each tensor in Flash-Next Coder's IQ1_M file has the same type as
+its counterpart in Flash-Next's IQ3_S file. Flash-Next Coder is smaller because its experts are pruned, from 512 to 256 a
+layer, not because it is quantised harder. That halves the expert weights, from 46.8 to 23.4 GiB, and takes the GGUF from
+84 to 59 GB.
+
 The weights are the released GGUFs', not requantised, and Radiance itself is not patched. Text,
 tool calls and images work. It is not a general GGUF loader: the architecture plugin is specific to this model's layout,
 and another model needs its own.
