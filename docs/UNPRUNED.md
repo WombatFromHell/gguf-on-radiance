@@ -2,8 +2,8 @@
 
 Flash-Next is the unpruned model: 512 experts a layer, where Flash-Next Coder keeps 256. ISTA-DASLab's repository,
 <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF>, ships four builds: Q2_0, IQ2_XS, IQ3_XXS and
-IQ3_S. The **IQ3_S** build runs on these plugins, with the same switches as Flash-Next Coder and no new kernels. The
-other three have not been tried.
+IQ3_S. The **IQ3_S** build runs on these plugins, with the same switches as Flash-Next Coder and no new kernels. **Q2_0**
+runs too. IQ2_XS and IQ3_XXS have kernels and configs, but have not been served yet.
 
 ```
 tools/pack.sh MODELDIR DONOR.rad           # docs/PACK.md says what to download

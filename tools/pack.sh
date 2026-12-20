@@ -1,23 +1,26 @@
 #!/bin/bash
 # tools/pack.sh: build the model pack, the Radiance container the server reads, from the GGUF.
 # CPU only, in the stock runtime image: about 20-40 minutes for Flash-Next Coder on an SSD, more on a hard disk. The container is
-# limited to 4 GB of RAM (PACK_MEMORY). About 61 GB written for Flash-Next Coder and 87 GB for Flash-Next.
+# limited to 4 GB of RAM (PACK_MEMORY), and PACK_MBPS=N keeps its writes to N MB a second where a full-speed write
+# starves the machine (a hard disk behind a virtual machine). About 61 GB written for Flash-Next Coder and 87 GB for Flash-Next.
 #
 #   tools/pack.sh MODELDIR DONOR.rad [OUT.rad]
 #   tools/pack.sh MODELDIR --no-mtp  [OUT.rad]
 #
-# MODELDIR holds the GGUF's two shards (Flash-Next Coder IQ1_M or Flash-Next IQ3_S) and
+# MODELDIR holds the GGUF's two shards (Flash-Next Coder IQ1_M, or Flash-Next IQ3_S, IQ3_XXS, IQ2_XS or Q2_0) and
 # mmproj-Qwen3.8-Flash-Next-BF16.gguf (docs/PACK.md says where from). DONOR.rad is a Radiance container that already
 # holds the Flash-Next MTP draft head: tools/fetch_mtp_head.py downloads one (1.6 GB), or a pack this script made
 # before. Only the head comes from it: its quantised weights are reused by rad-convert --reuse (tools/changed.py
 # keeps it from taking anything else), its plain bf16 weights are copied into the skeleton (norm gains +1,
 # tools/drafter.py; a pack of ours already stores them so, and they are then copied as they are).
 # --no-mtp packs without the head; the default config (MTP depth 1) then can't draft.
-# OUT.rad defaults to build/model/qwen3.8-flash-next-coder-iq1_m.rad or qwen3.8-flash-next-iq3_s.rad, the paths the
-# serve scripts read.
+# Q2_0 also needs ple_key-bf16.bin there (tools/fetch_ple_key.py).
+# OUT.rad defaults to build/model/qwen3.8-flash-next-coder-iq1_m.rad or qwen3.8-flash-next-BUILD.rad (iq3_s, iq3_xxs,
+# iq2_xs, q2_0), the paths the serve scripts read.
 #
 # Needs tools/build.sh first (build/cmake and build/stub_home). Writes build/pack/: skel/, the logs, and
-# donor.list. A plan-only pass runs first, so a rule the plugins refuse stops before anything is written. The
+# donor.list. A plan-only pass runs first, so a rule the plugins refuse stops before anything is written
+# (PACK_PLAN=1 stops after it). The
 # finished pack is checked for empty weights (tools/check_pack.py).
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,6 +39,9 @@ donor=""; [ "$2" = --no-mtp ] || donor=$(realpath "$2")
 case $(basename "$gguf") in          # the names the serve configs read
   *IQ1_M*) name=qwen3.8-flash-next-coder-iq1_m ;;
   *IQ3_S*) name=qwen3.8-flash-next-iq3_s ;;
+  *IQ3_XXS*) name=qwen3.8-flash-next-iq3_xxs ;;
+  *IQ2_XS*) name=qwen3.8-flash-next-iq2_xs ;;
+  *-Q2_0-*) name=qwen3.8-flash-next-q2_0 ;;
   *) name=$(basename "$gguf" -00001-of-00002.gguf) ;;
 esac
 out=${3:-$here/build/model/$name.rad}
@@ -58,19 +64,30 @@ if [ -n "$donor" ]; then
   dmount=(-v "$(dirname "$donor"):/d:ro"); reuse=(--reuse "/d/$(basename "$donor")" --changed /w/changed.txt)
 fi
 
+ple=()      # only the Q2_0 GGUF holds the n-gram key projection quantised; its pack takes the bf16 one
+[ ! -f "$mdir/ple_key-bf16.bin" ] || ple=(--ple-key "$mdir/ple_key-bf16.bin")
+[ "$name" != qwen3.8-flash-next-q2_0 ] || [ ${#ple[@]} -gt 0 ] || die "no ple_key-bf16.bin in $mdir: run python3 tools/fetch_ple_key.py $mdir"
 echo "== skeleton"
-python3 -I "$here/tools/skeleton.py" "$gguf" "$work/skel" --mmproj "$mm" --src-path "/m/$(basename "$gguf")" "${mtp[@]}"
+python3 -I "$here/tools/skeleton.py" "$gguf" "$work/skel" --mmproj "$mm" --src-path "/m/$(basename "$gguf")" "${ple[@]}" "${mtp[@]}"
 
 convert() {  # convert LOG [extra rad-convert options]. --no-error: nothing is requantised, so there is no error to report
   local log=$1; shift
   podman run --rm --network none --memory "${PACK_MEMORY:-4g}" --name q4g-pack --entrypoint /opt/radiance/bin/rad-convert \
       -v "$here/build:/b:ro" -v "$work:/w" -v "$mdir:/m:ro" -v "$(dirname "$out"):/o" "${dmount[@]}" \
       -e RADIANCE_HOME=$HOMES $IMAGE \
-      /w/skel --recipe /w/skel/recipe.txt --cpu --no-error "${reuse[@]}" -o "/o/$(basename "$out")" "$@" > "$log" 2>&1
+      /w/skel --recipe /w/skel/recipe.txt --cpu --no-error "${reuse[@]}" -o "/o/$(basename "$out")" "$@" > "$log" 2>&1 & local job=$! start=$SECONDS ahead
+  # PACK_MBPS=N: write at most N MB a second on average, by pausing the container while it is ahead of that
+  while [ -n "${PACK_MBPS:-}" ] && kill -0 $job 2>/dev/null; do
+    sleep 1
+    ahead=$(( $(du -B1 "$out" 2>/dev/null | cut -f1 || true)0 / 10000000 / PACK_MBPS - (SECONDS - start) ))
+    if [ "$ahead" -gt 0 ] && podman pause q4g-pack >/dev/null 2>&1; then sleep "$ahead"; podman unpause q4g-pack >/dev/null 2>&1 || true; fi
+  done
+  wait $job
 }
 echo "== plan (no writes)"
 reused=("${reuse[@]}"); reuse=()      # the plan maps every weight to what it reads; only the real run needs the donor
 convert "$work/plan.log" --plan-only --sources /w/sources.jsonl || die "the plan was refused; see $work/plan.log"
+[ -z "${PACK_PLAN:-}" ] || { echo "the plan is accepted (PACK_PLAN=1: stopping before the conversion); see $work/plan.log"; exit 0; }
 if [ -n "$donor" ]; then
   python3 -I "$here/tools/changed.py" "$work/sources.jsonl" "$work/donor.list" "$work/changed.txt" > "$work/reused"
   reuse=("${reused[@]}")

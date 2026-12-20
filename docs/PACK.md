@@ -1,11 +1,14 @@
 # Building the model pack
 
-The pack is the Radiance container the server reads. One script makes either model's:
+The pack is the Radiance container the server reads. One script makes every one:
 
 | model | GGUF | pack, in `build/model/` |
 |---|---|---|
 | Flash-Next Coder, IQ1_M | 59 GB | `qwen3.8-flash-next-coder-iq1_m.rad`, 61 GB |
 | Flash-Next, IQ3_S | 84 GB | `qwen3.8-flash-next-iq3_s.rad`, 87 GB |
+| Flash-Next, IQ3_XXS | 76 GB | `qwen3.8-flash-next-iq3_xxs.rad` |
+| Flash-Next, IQ2_XS | 68 GB | `qwen3.8-flash-next-iq2_xs.rad` |
+| Flash-Next, Q2_0 | 66 GB | `qwen3.8-flash-next-q2_0.rad`, about 69 GB |
 
 It holds the GGUF's own blocks (nothing is
 requantised), the tokenizer and chat template from the GGUF's metadata, the vision tower from the mmproj,
@@ -36,7 +39,15 @@ hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF --include 'IQ3_S/*.gguf'
 mv MODELDIR/IQ3_S/*.gguf MODELDIR/
 ```
 
-The n-gram shard (28.8 GB) and the mmproj are the same files in both repositories.
+For another build, put its name (`IQ3_XXS`, `IQ2_XS`, `Q2_0`) in place of `IQ3_S`. **Q2_0 needs one more file:** its GGUF
+holds the projection that reads the n-gram table (`ple_key`) as `q2_0`, where the other builds keep it in bf16. The pack
+takes the bf16 one, 52 MB fetched out of the IQ2_XS GGUF:
+
+```
+python3 tools/fetch_ple_key.py MODELDIR
+```
+
+The n-gram shard (28.8 GB) and the mmproj are the same files in both repositories and for every build.
 
 ## 2. The MTP head donor
 
@@ -82,6 +93,9 @@ model writes gibberish. Build it again. To check a pack, run `rad-info -v PACK.r
 and then `python3 tools/check_pack.py PACK.list PACK.rad`. A pack made from the whole 122 GB donor doesn't have the
 zeros (Flash-Next Coder and the donor share those weights), but its head's norm gains lack the +1, so its drafts are
 rarely accepted and it decodes slower; `check_pack.py` doesn't see that.
+
+`PACK_PLAN=1` stops after step 3's plan. `PACK_MBPS=20` keeps the writes to 20 MB a second, for a hard disk that a
+full-speed write would bring to a halt.
 
 It never overwrites a pack: move the old one aside first. `tools/pack.sh MODELDIR --no-mtp` packs without the
 head, for the configs that don't draft. A third argument writes the pack somewhere else.
