@@ -70,44 +70,42 @@ passed to the container with `podman --env-file`.
 
 ## How much RAM
 
-Approximate figures for one 32 GB R9700. Each cell is the GiB of experts that have to sit in host RAM (`host-pool-mib`
-must be at least that, times 1024), and in brackets the GiB of RAM the whole machine should have.
+How many requests fit at once, each with a full 256K-token context, on one 32 GB R9700:
 
-| model | `kv-cache-dtype` | 32K | 64K | 128K | 256K | two at 256K |
-|---|---|---|---|---|---|---|
-| Flash-Next Coder | `i8` | 0.5 (9) | 0.5 (9) | 1.0 (9) | 3.2 (11) | 7.3 (15) |
-| Flash-Next Coder | `i6r` | 0.5 (9) | 0.5 (9) | 0.6 (9) | 2.4 (10) | 5.5 (14) |
-| Flash-Next Coder | `i4r` | 0.5 (9) | 0.5 (9) | 0.5 (9) | 1.5 (10) | 3.7 (12) |
-| Flash-Next | `i8` | 24.1 (32) | 24.7 (33) | 25.7 (34) | 27.9 (36) | 31.6* (40) |
-| Flash-Next | `i6r` | 24.0 (32) | 24.5 (33) | 25.3 (33) | 27.0 (35) | 30.0* (38) |
-| Flash-Next | `i4r` | 23.9 (32) | 24.2 (32) | 24.9 (33) | 26.2 (34) | 28.3 (36) |
+| model | KV cache format | 16 GB RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
+|---|---|---|---|---|---|---|---|
+| Flash-Next Coder | any | 2 | 3 | 3 | 3 | 3 | 3 |
+| Flash-Next | `i8` (default), `i6r` | - | - | - | 1 | 3 | 3 |
+| Flash-Next | `i4r` | - | - | - | 2 | 3 | 3 |
 
-- The expert figures are what Radiance itself worked out at startup for that config on the test host (20 Dec 2026). The
-  machine figures add 2.7 GiB of other pinned memory (vision tower, token embedding, a 1 GiB prefix cache, 4
-  snapshots), the 4 GiB Radiance wants left over (`host-headroom-mib`), and 1.4 GiB for the system. Bigger caches add
-  their own size. The two marked * are extrapolated: they need more RAM than the test host has.
-- A "32 GB" machine shows about 31 GiB, a "16 GB" one about 15.3, so Flash-Next doesn't fit a 32 GB machine with
-  Radiance's usual margin, even at 32K. The smallest machine Flash-Next Coder was run on is 16 GB.
-- More RAM than this isn't wasted: what is free caches the n-gram table.
+The table stops at 3, and 2 is the practical limit: the released plugins' fast kernels cover two requests at once. A third
+needs the 16-row build, and adds little speed in total
+([CONCURRENCY.md](CONCURRENCY.md#three-and-four-requests-19-dec-2026)).
 
-**Context per token.** The KV cache takes 13.9 KiB a token as `i8`, 10.7 as `i6r` and 7.4 as `i4r`, for both models. A
-smaller format leaves more of the card to the experts. On Flash-Next Coder, with two requests of 216K and 245K tokens,
-all three formats found a code hidden in each prompt, and short requests ran at 76-89 tok/s with no clear order
-between them. The effect on quality has not been measured; the configs ship with `i8`.
+Run with long prompts, the machines under 40 GB simulated: Flash-Next Coder with two requests on 16, 24 and 32 GB, and
+Flash-Next on 40 GB, all with `i8`. The rest is worked out from the memory plan Radiance prints at startup.
 
-Configs that were run, the smaller machines simulated by locking part of the test host's RAM:
+A shorter context saves Flash-Next little RAM: even at 32K it doesn't fit a 32 GB machine.
 
-| machine | model and config | result |
+What to set (in the model's YAML; everything not listed stays at the shipped config):
+
+| machine | model | settings |
 |---|---|---|
-| 32 GB | Flash-Next Coder, the default config | works; 9 GiB left over with both requests near full context |
-| 24 GB | Flash-Next Coder, the default config | Radiance refuses to start and says why |
-| 24 GB | Flash-Next Coder, `prefix-cache-mib: 1024`, `checkpoint-slots: 6` | works, same two long requests |
-| 16 GB | Flash-Next Coder, `prefix-cache-mib: 256`, `checkpoint-slots: 2`, `host-pool-mib: 8704`, `vision-tower-placement: vram` | works, same two long requests; short requests 15-25 % slower |
-| 40 GB | Flash-Next, two requests sharing about 390K tokens of `i8` KV | works; about 4 GiB left over |
-| 32 GB | Flash-Next, one request at 256K, `i4r`, `host-pool-mib: 26880`, the two small caches above, `host-headroom-mib: 1024` under `memory:` | Radiance accepts the config; not run further, and it leaves almost nothing free |
+| 32 GB or more | Flash-Next Coder | the shipped config |
+| 24 GB | Flash-Next Coder | `prefix-cache-mib: 1024`, `checkpoint-slots: 6` |
+| 16 GB | Flash-Next Coder | `prefix-cache-mib: 256`, `checkpoint-slots: 2`, `host-pool-mib: 8704`, `vision-tower-placement: vram`; short requests run 15-25 % slower |
+| 40 GB or more | Flash-Next | the shipped config: one request |
+| 40 GB | Flash-Next, two requests | `kv-cache-dtype: i4r`, `max-num-seqs: 2`, `max-tokens: 524288`, `host-pool-mib: 29184` |
 
-With `i4r` and `host-pool-mib: 29184`, Flash-Next has room for two requests at 256K on a 40 GB machine (accepted by
-Radiance, not run further).
+Each further 256K request needs `max-num-seqs` one higher, `max-tokens` 262144 higher and `host-pool-mib` about 4100
+higher (`i8`), 3200 (`i6r`) or 2300 (`i4r`).
+
+**The KV formats.** A token takes 13.9 KiB as `i8`, 10.7 as `i6r` and 7.4 as `i4r`. All three found a code hidden in
+prompts of 216K and 245K tokens on Flash-Next Coder, at about the same speed. Their effect on quality hasn't been
+measured.
+
+**If it doesn't start.** Radiance wants 4 GiB of RAM left over and says so when there isn't (`host-headroom-mib`, under
+`memory:`). Anything else running on the machine counts against it. Spare RAM isn't wasted: it caches the n-gram table.
 
 ## Other switches
 
