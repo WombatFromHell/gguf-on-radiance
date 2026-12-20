@@ -75,6 +75,8 @@ All need the card except `regs`, `tools/g7`'s conversion and `tools/drafter`'s r
 | `tests/start_server.sh`, `tests/serve_i8_five.sh`, `tests/serve_i8.sh` | start a test server on a given build, with all five int8 expert types or four |
 | `tests/sb2/run.sh` | host-only checks of the dropped `Q4G_IQ2S_SB2` layout |
 | `tools/fetch_mtp_head.py` | the donor for `tools/pack.sh`: the MTP head's byte ranges of StillDeadcode's container, as a sparse file |
+| `tools/changed.py` | run by `tools/pack.sh`: the tensors the converter must not copy from the donor |
+| `tools/check_pack.py` | run by `tools/pack.sh`: fails if any weight of a pack is all zeros |
 | `tools/convert.sh` | the conversion without the MTP head; `tools/pack.sh` replaced it, and `tests/dflash_convert.sh` still builds on it |
 | `tests/dflash_convert.sh`, `tools/dflash_gguf.py`, `tools/lm_head_shard.py` | add the dropped DFlash2 drafter to a pack |
 | `tools/fill_placeholders.py` | filled the 14 Dec release's numbers into the documents; not used since |

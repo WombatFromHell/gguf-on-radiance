@@ -8,13 +8,14 @@
 # MODELDIR holds the two IQ1_M shards and mmproj-Qwen3.8-Flash-Next-BF16.gguf (docs/PACK.md says where from).
 # DONOR.rad is a Radiance container that already holds the Flash-Next MTP draft head: tools/fetch_mtp_head.py
 # downloads one (1.6 GB), or a pack this script made before. Only the head comes from it: its quantised weights are reused by
-# rad-convert --reuse, its plain bf16 weights are copied into the skeleton (norm gains +1, tools/drafter.py;
+# rad-convert --reuse (tools/changed.py keeps it from taking anything else), its plain bf16 weights are copied into the skeleton (norm gains +1, tools/drafter.py;
 # a pack of ours already stores them so, and they are then copied as they are).
 # --no-mtp packs without the head; the default config (MTP depth 1) then can't draft.
 # OUT.rad defaults to build/model/qwen3.8-flash-next-coder-iq1_m.rad, the path every serve script reads.
 #
 # Needs tools/build.sh first (build/cmake and build/stub_home). Writes build/pack/: skel/, the logs, and
-# donor.list. A plan-only pass runs first, so a rule the plugins refuse stops before anything is written.
+# donor.list. A plan-only pass runs first, so a rule the plugins refuse stops before anything is written. The
+# finished pack is checked for empty weights (tools/check_pack.py).
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=docker.io/stilldeadcode/radiance:2.10.1
@@ -22,9 +23,10 @@ HOMES=/b/cmake/radiance_home:/b/stub_home:/opt/radiance/share/radiance
 die() { echo "pack: $*" >&2; exit 1; }
 [ $# -ge 2 ] || die "usage: tools/pack.sh MODELDIR DONOR.rad|--no-mtp [OUT.rad]"
 mdir=$(realpath "$1")
-gguf=$(ls "$mdir"/*IQ1_M-00001-of-00002.gguf 2>/dev/null | head -1)
+gguf=$(ls "$mdir"/*-00001-of-00002.gguf 2>/dev/null || true)
+[ "$(wc -l <<< "$gguf")" = 1 ] || die "more than one model in $mdir:"$'\n'"$gguf"
 mm=$mdir/mmproj-Qwen3.8-Flash-Next-BF16.gguf
-[ -n "$gguf" ] && [ -f "${gguf/00001-of/00002-of}" ] || die "no IQ1_M shards 00001 and 00002 in $mdir"
+[ -n "$gguf" ] && [ -f "${gguf/00001-of/00002-of}" ] || die "no shards 00001-of-00002 and 00002-of-00002 in $mdir"
 [ -f "$mm" ] || die "no mmproj-Qwen3.8-Flash-Next-BF16.gguf in $mdir"
 donor=""; [ "$2" = --no-mtp ] || donor=$(realpath "$2")
 [ -z "$donor" ] || [ -f "$donor" ] || die "no donor container at $2"
@@ -45,7 +47,7 @@ if [ -n "$donor" ]; then
   mtp=(--mtp-list "$work/donor.list" --mtp-donor "$donor")
   # A pack made from a GGUF holds the gains with the +1 already in; adding it again leaves a head that drafts nothing.
   if grep -q "^ *source quant  *gguf" "$work/donor.list"; then mtp+=(--mtp-as-is); echo "donor norm gains: copied as they are"; fi
-  dmount=(-v "$(dirname "$donor"):/d:ro"); reuse=(--reuse "/d/$(basename "$donor")")
+  dmount=(-v "$(dirname "$donor"):/d:ro"); reuse=(--reuse "/d/$(basename "$donor")" --changed /w/changed.txt)
 fi
 
 echo "== skeleton"
@@ -59,13 +61,23 @@ convert() {  # convert LOG [extra rad-convert options]
       /w/skel --recipe /w/skel/recipe.txt --cpu "${reuse[@]}" -o "/o/$(basename "$out")" "$@" > "$log" 2>&1
 }
 echo "== plan (no writes)"
-convert "$work/plan.log" --plan-only || die "the plan was refused; see $work/plan.log"
+reused=("${reuse[@]}"); reuse=()      # the plan maps every weight to what it reads; only the real run needs the donor
+convert "$work/plan.log" --plan-only --sources /w/sources.jsonl || die "the plan was refused; see $work/plan.log"
+if [ -n "$donor" ]; then
+  python3 -I "$here/tools/changed.py" "$work/sources.jsonl" "$work/donor.list" "$work/changed.txt" > "$work/reused"
+  reuse=("${reused[@]}")
+fi
 echo "== convert (about 40 minutes)"
 convert "$work/convert.log" || die "conversion failed; see $work/convert.log"
 
+if [ -n "$donor" ]; then   # the head's quantised weights and nothing else (--changed, above)
+  want=$(cat "$work/reused"); got=$(sed -n 's/^I --reuse: \([0-9]*\) weight.*/\1/p' "$work/convert.log")
+  [ "$got" = "$want" ] || die "${got:-no} weights were copied from the donor, expected $want: don't use $out"
+fi
 podman run --rm --network none --entrypoint /opt/radiance/bin/rad-info -v "$here/build:/b:ro" \
     -v "$(dirname "$out"):/r:ro" -e RADIANCE_HOME=$HOMES $IMAGE -v "/r/$(basename "$out")" > "$work/pack.list"
 h=$(grep -c "blk\.48\.\|mtp\." "$work/pack.list" || true)
 echo "packed $out ($(du -h "$out" | cut -f1)); draft head weights: $h"
 [ -z "$donor" ] || [ "$h" -gt 0 ] || die "the pack has no draft head; see $work/convert.log"
+python3 -I "$here/tools/check_pack.py" "$work/pack.list" "$out" || die "don't use $out"
 sha256sum "$out" | tee "$work/pack.sha256"

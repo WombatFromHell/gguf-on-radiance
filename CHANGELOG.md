@@ -3,6 +3,17 @@
 One entry per release. Each release's notes (what is in it, what was checked, the known limits) are in
 `docs/releases/`; what was tried and dropped along the way is in [docs/attempts/README.md](docs/attempts/README.md).
 
+## Unreleased
+
+- **`tools/pack.sh` built a broken pack from the donor `tools/fetch_mtp_head.py` makes.** The converter copied every
+  matching weight from the donor, not only the draft head; outside the head that file is empty, so part of the
+  trunk, the vision tower and the n-gram tables came out as zeros, and the model writes gibberish. The head's norm
+  gains also lost their +1, with any donor but a pack of our own. A pack built with v0.1.2's steps has to be built again
+  ([docs/PACK.md](docs/PACK.md#3-pack)).
+- `tools/pack.sh` stops if the converter copies anything else from the donor, or if a weight of the finished pack is
+  all zeros (`tools/check_pack.py`, which also checks an existing pack).
+- `tools/pack.sh` takes any two-shard GGUF of the model, not only the one named IQ1_M.
+
 ## v0.1.2 (20 Dec 2026)
 
 For Radiance 2.10.1 (plugin ABI 51), gfx1201. [Release notes](docs/releases/v0.1.2.md). A QA release: fixes to the default

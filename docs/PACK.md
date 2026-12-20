@@ -53,8 +53,18 @@ What it does:
    architecture maps, the vision tower (`tools/vision.py`), the tokenizer (`tools/tokenizer.py`), and the head
    (`tools/drafter.py`: its plain bf16 weights copied from the donor with the norm gains +1, its quantised
    weights left for `rad-convert --reuse` to take from the donor).
-3. Runs `rad-convert --plan-only`, so a rule the plugins refuse stops it before anything is written.
-4. Converts, then lists the pack and stops if the head is missing. `build/pack/pack.sha256` holds its hash.
+3. Runs `rad-convert --plan-only`, so a rule the plugins refuse stops it before anything is written. From that plan
+   `tools/changed.py` lists every tensor that must not come from the donor: `--reuse` alone copies any weight that
+   matches by name, shape and encoding, and the donor is empty outside the head.
+4. Converts, and stops if anything but the head's quantised weights was copied from the donor.
+5. Lists the pack, and stops if the head is missing or any weight is all zeros (`tools/check_pack.py`).
+   `build/pack/pack.sha256` holds its hash.
+
+**A pack that v0.1.2's `tools/pack.sh` made from the sparse donor is broken:** some of its weights are zeros, and the
+model writes gibberish. Build it again. To check a pack, run `rad-info -v PACK.rad > PACK.list` in the runtime image and
+then `python3 tools/check_pack.py PACK.list PACK.rad`. A pack made from the whole 122 GB donor doesn't have the
+zeros (the Coder and the donor share those weights), but its head's norm gains lack the +1, so its drafts are rarely
+accepted and it decodes slower; `check_pack.py` doesn't see that.
 
 It never overwrites a pack: move the old one aside first. `tools/pack.sh MODELDIR --no-mtp` packs without the
 head, for the configs that don't draft. A third argument writes the pack somewhere else.
