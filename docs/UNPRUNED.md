@@ -18,10 +18,10 @@ table (28.8 GB), the vision tower and the MTP head are the same for both.
 
 ## What it needs
 
-- **System RAM:** 46.8 GiB of routed experts against Flash-Next Coder's 23.4, and the card keeps at most about 25.6 GiB of
-  experts. The rest sits in pinned system RAM: about 24 GiB at 32K of context, 28 GiB at 256K. One request at 256K needs
-  a 40 GB machine with little else on it. [The README](../README.md#what-fits-in-your-system-ram) has the table for
-  both models.
+- **System RAM:** IQ3_S has 46.8 GiB of routed experts against Flash-Next Coder's 23.4, and the card keeps at most about
+  25.6 GiB of experts. The rest sits in pinned system RAM: about 24 GiB at 32K of context, 28 GiB at 256K, so one request at
+  256K needs a 40 GB machine with little else on it. The smaller builds need less: [the README](../README.md#what-fits-in-your-system-ram)
+  has all five.
 - **An SSD.** The n-gram table is read from the pack at random, about 35 small reads a token.
 
 ## The four builds

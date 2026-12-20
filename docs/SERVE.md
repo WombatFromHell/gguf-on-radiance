@@ -6,10 +6,11 @@ tools/serve_default.sh --bg       # background; returns once /health answers, lo
 tools/serve_default.sh --check    # the engine checks the config and the pack, then exits
 ```
 
-`tools/serve_default.sh flash-next` serves Flash-Next instead of Flash-Next Coder, with the same options; its config is
-`serve/flash-next-iq3s.yaml` ([UNPRUNED.md](UNPRUNED.md)).
+`tools/serve_default.sh flash-next` serves Flash-Next IQ3_S instead of Flash-Next Coder, with the same options; its config is
+`serve/flash-next-iq3s.yaml` ([UNPRUNED.md](UNPRUNED.md)). `flash-next-q2_0`, `flash-next-iq2_xs` and `flash-next-iq3_xxs`
+serve the other builds, each with its config in `serve/`.
 
-The server listens on `127.0.0.1:5810` only and serves the model as `qwen3.8-flash-next-coder` (or `qwen3.8-flash-next`)
+The server listens on `127.0.0.1:5810` only and serves the model as `qwen3.8-flash-next-coder` (or `qwen3.8-flash-next`, for every Flash-Next build)
 through Radiance's OpenAI-compatible API. Nothing else may use the card while it runs.
 
 `MODEL=PATH` serves another pack, `Q4G_HOME=DIR` another plugin build (`tools/build.sh` makes
