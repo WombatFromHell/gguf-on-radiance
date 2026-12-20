@@ -3,7 +3,10 @@
 One entry per release. Each release's notes (what is in it, what was checked, the known limits) are in
 `docs/releases/`; what was tried and dropped along the way is in [docs/attempts/README.md](docs/attempts/README.md).
 
-## Unreleased
+## v0.1.4 (21 Dec 2026)
+
+For Radiance 2.10.1 (plugin ABI 51), gfx1201. [Release notes](docs/releases/v0.1.4.md). Adds ISTA-DASLab's other three Flash-Next
+builds (Q2_0, IQ2_XS, IQ3_XXS). Flash-Next Coder and Flash-Next IQ3_S are unchanged.
 
 - Kernels for every block type in ISTA-DASLab's other Flash-Next builds (Q2_0, IQ2_XS, IQ3_XXS): `iq2_xs` and `iq1_m`
   experts (int8 and exact decode, matrix-core prompt), int8 decode for `iq2_xxs` experts and for `q2_0` gate and up
