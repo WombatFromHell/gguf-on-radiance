@@ -174,19 +174,6 @@ The method, draft coupling, greedy speeds, how decode slows with context, and ev
 - On long prompts (44K tokens) the greedy text at MTP depth 1 differs from depth 0 after a few hundred
   characters; short prompts match byte for byte.
 
-## What could come next
-
-Decode runs at about 18.5 ms a step, which moves the step's bytes at about half of the card's 640 GB/s. The dense
-decode rows are bound by their arithmetic, not by memory: with llama.cpp's rounding kept exact, each extra token row
-costs a separate multiply and add per weight value, and the row-layout changes and the plugin copy of Radiance's q5_K
-and q6_K rows tried so far were level or slower. Drafting costs about 4 ms a step (13.6 against 17.6 ms of kernel time
-at depth 0 and 1, measured on Radiance 2.9.0), and
-[tools/drafter/DRAFT-COST-PLAN.md](tools/drafter/DRAFT-COST-PLAN.md) lists the untried ways to cut it. Deeper drafts
-(depth 2 and 3, coupled or adaptive) do not beat coupled depth 1 at one or two requests. The 19-20 Dec round tried the
-launch path, the compiler's instruction pairing and the remaining kernel forms, and kept none of them. Two ideas are
-left untested: keeping the busiest experts on the card at long context, and retraining the MTP head on Flash-Next
-Coder. [docs/attempts/README.md](docs/attempts/README.md) has the figures for all of these.
-
 ## Repository layout
 
 | path | holds |
