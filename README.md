@@ -23,7 +23,7 @@ R9700 throughout):
 | Flash-Next | IQ3_S | 37.5 GiB | 39.3 GiB | 45.5 GiB |
 <!-- end ram-top -->
 
-Each request comes with its GDN state and 20 GDN snapshots, and 6 GiB is left for the rest of the system. The other KV
+Counted with 20 snapshots (per concurrent slot) and 6 GiB for the rest of the system. The other KV
 formats, the machine sizes and what to set are in [docs/SERVE.md](docs/SERVE.md#how-much-system-ram).
 
 ## About the models
