@@ -3,14 +3,34 @@
 Plugins that let the **Radiance 2.10.1** inference server run ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO** models from
 their llama.cpp **GGUF** files, on a single 32 GB **Radeon AI PRO R9700** (gfx1201), with up to 256K tokens of context:
 
-| model | GGUF | requests at once | system RAM |
-|---|---|---|---|
-| [Qwen3.8-Flash-Next GSQ-RCO Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M | 2 | 32 GB; 16 GB for one request |
-| [Qwen3.8-Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (unpruned, 512 experts a layer) | IQ3_S | 1 | 40 GB |
+| name here | model | GGUF quant |
+|---|---|---|
+| **Flash-Next Coder** | [Qwen3.8-Flash-Next GSQ-RCO Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M |
+| **Flash-Next** | [Qwen3.8-Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (unpruned, 512 experts a layer) | IQ3_S |
 
-These pages call them **Flash-Next Coder** and **Flash-Next**. Flash-Next Coder is the main target: one request
-decodes at about 96 tok/s. Flash-Next is new and less tested ([docs/UNPRUNED.md](docs/UNPRUNED.md)); both want their
-pack on an SSD. [How much system RAM](docs/SERVE.md#how-much-system-ram) has the details.
+## What fits in your system RAM
+
+Requests at once x context of each, by the machine's **system RAM** (not the card's memory: the card is one 32 GB R9700
+throughout):
+
+| model | GGUF quant | KV cache | 16 GB system RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
+|---|---|---|---|---|---|---|---|---|
+| Flash-Next Coder | IQ1_M | `i8` (default) | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | IQ1_M | `i6r` | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | IQ1_M | `i4r` | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ3_S | `i8` (default) | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
+| Flash-Next | IQ3_S | `i6r` | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
+| Flash-Next | IQ3_S | `i4r` | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
+
+Each context comes with its GDN state and 20 GDN snapshots. At least 4 GiB stays free for the rest of the system. The
+released plugins' fast kernels cover two requests at once; three or four need another build to keep their speed. The 16 to
+40 GB columns were checked by starting Radiance with each config; 48 and 64 GB are worked out the same way.
+[docs/SERVE.md](docs/SERVE.md#how-much-system-ram) has what to set for each machine.
+
+## About the models
+
+Flash-Next Coder is the main target: one request decodes at about 96 tok/s. Flash-Next is new and less tested
+([docs/UNPRUNED.md](docs/UNPRUNED.md)). Both want their pack on an SSD.
 
 Both files use the same quant type for every component: each tensor in Flash-Next Coder's IQ1_M file has the same type as
 its counterpart in Flash-Next's IQ3_S file. Flash-Next Coder is smaller because its experts are pruned, from 512 to 256 a

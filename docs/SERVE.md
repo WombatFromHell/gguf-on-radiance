@@ -70,28 +70,26 @@ passed to the container with `podman --env-file`.
 
 ## How much system RAM
 
-The columns are the machine's **system RAM**, not the card's memory: the card is one 32 GB R9700 throughout. The cells are
-how many requests fit at once x the context of each.
+[The table in the README](../README.md#what-fits-in-your-system-ram) says how many 256K contexts fit, by model, KV cache
+format and the machine's system RAM. This section is what it counts, and what to set.
 
-| model | KV cache format | 16 GB system RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
-|---|---|---|---|---|---|---|---|
-| Flash-Next Coder | `i8` (default) | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
-| Flash-Next Coder | `i6r` | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
-| Flash-Next Coder | `i4r` | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
-| Flash-Next | `i8` (default), `i6r` | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
-| Flash-Next | `i4r` | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
+The table counts, for each context, its GDN state (219 MiB, in the KV pool) and 20 GDN snapshots in system RAM (111 MiB
+each, 2.2 GiB), and a 1 GiB prefix cache for all of them. A bigger prefix cache comes on top. Fewer snapshots
+(`checkpoint-slots`, the total for all contexts) fit more contexts, but more of a conversation is read again when it
+is resumed.
 
-That includes, for each context, its GDN state (219 MiB, in the KV pool) and 20 GDN snapshots in system RAM (111 MiB each, 2.2
-GiB), and a 1 GiB prefix cache for all of them. A bigger prefix cache comes on top. Fewer snapshots (`checkpoint-slots`,
-the total for all contexts) fit more contexts, but more of a conversation is read again when it is resumed.
+**What is left over.** Radiance won't start unless 4 GiB stay free. Once loaded, the tested machines had 4 to 10 GiB
+free beside the server and the system. The tightest cells are 1 x 256K on 16 GB and on 40 GB, with about 4-5 GiB free;
+that also has to cache the n-gram table, so don't plan on running much else there.
 
 The table stops at 4; more was never tried. The released plugins' fast kernels cover two requests at once. Three or four
 need the 16-row build to keep their speed: on Flash-Next Coder, four gave 158-160 tok/s in total against 128-142 for two
 ([CONCURRENCY.md](CONCURRENCY.md#three-and-four-requests-19-dec-2026)).
 
-Run with long prompts, the machines under 40 GB simulated: Flash-Next Coder with two requests on 16, 24 and 32 GB (with 2,
-6 and 30 snapshots in all), and Flash-Next on 40 GB (with 4), all with `i8`. The table is worked out from the memory plan
-Radiance prints at startup, and the same sum agrees with every config it accepted or refused in those tests.
+Every cell up to 40 GB was checked by starting Radiance with that config: it accepted the number shown and, below 4,
+refused one more (the machines under 40 GB were simulated by locking part of the test host's RAM). Flash-Next
+wasn't tried on 16 or 24 GB, as 32 GB was already too little. The 48 and 64 GB columns use the same sum. Flash-Next Coder was also run with two long prompts at once on 16, 24 and 32 GB, with fewer
+snapshots on the first two.
 
 A shorter context saves Flash-Next little RAM: even at 32K it doesn't fit a machine with 32 GB.
 
@@ -103,8 +101,8 @@ What to set (in the model's YAML; everything not listed stays at the shipped con
 | 24 GB | Flash-Next Coder, 2 x 256K | `prefix-cache-mib: 1024` |
 | 16 GB | Flash-Next Coder, 1 x 256K | `max-num-seqs: 1`, `max-tokens: 262144`, `host-pool-mib: 4096`, `prefix-cache-mib: 1024`, `checkpoint-slots: 20` |
 | 16 GB | Flash-Next Coder, 2 x 256K, hardly any snapshots | `host-pool-mib: 8704`, `prefix-cache-mib: 256`, `checkpoint-slots: 2`, `vision-tower-placement: vram`; short requests run 15-25 % slower |
-| 40 GB or more | Flash-Next, 1 x 256K | the shipped config (4 snapshots; there is room for 20) |
-| 40 GB | Flash-Next, 2 x 256K, few snapshots | `kv-cache-dtype: i4r`, `max-num-seqs: 2`, `max-tokens: 524288`, `host-pool-mib: 29184` |
+| 40 GB or more | Flash-Next, 1 x 256K | the shipped config (20 snapshots); on 40 GB little else can run beside it |
+| 40 GB | Flash-Next, 2 x 256K, few snapshots | `kv-cache-dtype: i4r`, `max-num-seqs: 2`, `max-tokens: 524288`, `host-pool-mib: 29184`, `checkpoint-slots: 4` |
 
 Each further 256K context needs `max-num-seqs` one higher, `max-tokens` 262144 higher, `checkpoint-slots` 20 higher and
 `host-pool-mib` about 4200 higher (`i8`), 3300 (`i6r`) or 2400 (`i4r`).
@@ -113,8 +111,9 @@ Each further 256K context needs `max-num-seqs` one higher, `max-tokens` 262144 h
 prompts of 216K and 245K tokens on Flash-Next Coder, at about the same speed. Their effect on quality hasn't been
 measured.
 
-**If it doesn't start.** Radiance wants 4 GiB of system RAM left over and says so when there isn't (`host-headroom-mib`, under
-`memory:`). Anything else running on the machine counts against it. Spare RAM isn't wasted: it caches the n-gram table.
+**If it doesn't start.** Radiance wants 4 GiB of system RAM left over and says so when there isn't
+(`host-headroom-mib`, under `memory:`). Anything else running on the machine counts against it. Spare RAM isn't
+wasted: it caches the n-gram table.
 
 ## Other switches
 
