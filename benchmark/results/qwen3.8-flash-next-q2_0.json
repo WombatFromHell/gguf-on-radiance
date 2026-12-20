@@ -1,0 +1,7 @@
+{
+ "pack": "qwen3.8-flash-next-q2_0",
+ "order": 13,
+ "model": "Qwen3.8-Flash-Next",
+ "quant": "GSQ-RCO Q2_0",
+ "cards": 1
+}

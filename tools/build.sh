@@ -13,6 +13,7 @@ here=$(cd "$(dirname "$0")/.." && pwd); cd "$here"
 SDK=localhost/radiance-sdk:2.10.1
 podman image exists "$SDK" || podman build -t "$SDK" -f sdk/Containerfile sdk
 mkdir -p build/ccache
+src=$(tools/source_id.sh)          # before the build: an edit made while it runs must not pass for built
 build() {  # build DIR "FLAGS"
   podman run --rm --network none -v "$here:/p" -e CCACHE_DIR=/p/build/ccache "$SDK" sh -c "
     cmake -G Ninja -S /p -B /p/build/$1 -Dradiance_DIR=/opt/radiance/lib/cmake/radiance \\
@@ -24,5 +25,6 @@ build release "-DQ4G_I8"
 build cmake ""
 tests/build_stubs.sh
 git rev-parse HEAD > build/release/COMMIT
+echo "$src" > build/release/SOURCES      # tools/package.sh checks it
 git status --short --untracked-files=no | grep -q . && echo "dirty" >> build/release/COMMIT
 echo "built $(head -1 build/release/COMMIT): build/release/radiance_home (served), build/cmake/radiance_home, build/stub_home"

@@ -1,0 +1,25 @@
+{
+ "pack": "StillDeadcode/qwen3.8-next-flash-fp8-iq4r-moe",
+ "order": 2,
+ "model": "Qwen3.8-Flash-Next (StillDeadcode)",
+ "quant": "fp8-iq4r-moe",
+ "cards": 2,
+ "pack_gib": 113.6,
+ "kl": {
+  "source": "qwen3.8-next-flash-iqr-v4's model card; cross-card wire exact",
+  "all": {
+   "n": 83053,
+   "mean": 0.073,
+   "median": 0.0035,
+   "p99": 1.49,
+   "top1": 0.9304
+  },
+  "written": {
+   "n": 66187,
+   "mean": 0.025,
+   "median": 0.0029,
+   "p99": 0.34,
+   "top1": 0.9454
+  }
+ }
+}

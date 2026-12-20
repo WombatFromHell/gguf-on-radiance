@@ -31,7 +31,8 @@ then three things, each in that image with the tree mounted at `/p`:
 | `build/cmake/radiance_home` | none | the pack and the checks |
 | `build/stub_home` | | the pack: stub rows that a CPU conversion needs declared |
 
-`build/release/COMMIT` records the commit it was built from. The first build takes many minutes (the large
+`build/release/COMMIT` records the commit it was built from. `build/release/SOURCES` is a hash of the plugin sources
+(`tools/source_id.sh`); `tools/package.sh` packages the build as long as they are unchanged. The first build takes many minutes (the large
 kernel units); `build/ccache` keeps later builds short. `JOBS=N` sets the parallel jobs (default 2).
 
 ## Compile switches

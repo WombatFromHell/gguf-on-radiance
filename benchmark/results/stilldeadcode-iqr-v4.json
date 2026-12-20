@@ -1,0 +1,25 @@
+{
+ "pack": "StillDeadcode/qwen3.8-next-flash-iqr-v4",
+ "order": 1,
+ "model": "Qwen3.8-Flash-Next (StillDeadcode)",
+ "quant": "iqr-v4",
+ "cards": 2,
+ "pack_gib": 113.3,
+ "kl": {
+  "source": "its model card; cross-card wire exact",
+  "all": {
+   "n": 83053,
+   "mean": 0.068,
+   "median": 0.0031,
+   "p99": 1.43,
+   "top1": 0.9338
+  },
+  "written": {
+   "n": 66187,
+   "mean": 0.0224,
+   "median": 0.0025,
+   "p99": 0.29,
+   "top1": 0.9493
+  }
+ }
+}

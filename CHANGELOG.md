@@ -3,6 +3,24 @@
 One entry per release. Each release's notes (what is in it, what was checked, the known limits) are in
 `docs/releases/`; what was tried and dropped along the way is in [docs/attempts/README.md](docs/attempts/README.md).
 
+## Unreleased
+
+- Kernels for every block type in ISTA-DASLab's other Flash-Next builds (Q2_0, IQ2_XS, IQ3_XXS): `iq2_xs` and `iq1_m`
+  experts (int8 and exact decode, matrix-core prompt), int8 decode for `iq2_xxs` experts and for `q2_0` gate and up
+  projections, `q3_K`, `q4_0` and `q5_0` dense layers, an `iq4_xs` output layer, and draft rescoring over `q5_K` and
+  `iq4_xs` heads. Checked against
+  llama.cpp on the CPU and on the card.
+- `tools/pack.sh` packs those builds. Q2_0's n-gram key projection is stored as bf16, as in the other builds
+  (`tools/fetch_ple_key.py`). `PACK_PLAN=1` stops after the plan, `PACK_MBPS` limits the write rate.
+- `tools/serve_default.sh flash-next-q2_0`, `flash-next-iq2_xs` and `flash-next-iq3_xxs`.
+- `tests/so_tests.sh`: the card tests run against a finished plugin, so they build in half a minute and test the build
+  that ships (`tests/so_shim.cpp`).
+- `tests/host_check.sh`: the int8 dots, prompt fragments, packers and rescoring formulas on the CPU.
+- [docs/RESULTS.md](docs/RESULTS.md): one table row per pack, quality and speed measured the same way for each
+  (`tools/measure.sh`, `tools/results.py`).
+- `tools/package.sh` accepts a build made from the same plugin sources (`tools/source_id.sh`), so a commit that touches
+  only docs, configs or tests needs no new build. `BUILT=DIR` packages one kept outside `build/`.
+
 ## v0.1.3 (20 Dec 2026)
 
 For Radiance 2.10.1 (plugin ABI 51), gfx1201. [Release notes](docs/releases/v0.1.3.md). Fixes the pack script and adds a

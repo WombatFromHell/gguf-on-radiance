@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""The results table. tools/measure.sh calls this; by hand only `tools/results.py table` is needed, after editing a row.
+
+    results.py config speed|kl SERVED.yaml    the measuring config made from a served one, on stdout
+    results.py speed PACK OUTDIR MODEL.rad    add a BetterBench run to benchmark/results/PACK.json
+    results.py kl PACK OUTDIR REFDIR          add a kld-ref report
+    results.py table                          benchmark/results/*.json -> docs/RESULTS.md"""
+import datetime
+import glob
+import json
+import os
+import re
+import statistics as st
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROWS = os.path.join(HERE, "benchmark", "results")
+
+
+def config(kind, path):
+    y = open(path).read()
+
+    def put(key, val):
+        nonlocal y
+        y, n = re.subn(rf"(?m)^(\s+){key}:.*$", rf"\g<1>{key}: {val}", y)
+        if not n:                                      # a key the served config leaves at its default
+            y = re.sub(r"(?m)^(    )(tp: .*)$", rf"\g<1>\g<2>\n    {key}: {val}", y, count=1)
+
+    def drop(key):
+        nonlocal y
+        y = re.sub(rf"(?m)^\s+{key}:.*\n", "", y)
+
+    if kind == "speed":
+        put("max-model-len", 131072), put("max-num-seqs", 2), put("min-tokens", 131072), put("max-tokens", 262144)
+        put("kv-cache-dtype", "i8"), put("reasoning-effort", "low"), put("prefix-cache-mib", 1024), put("checkpoint-slots", 20)
+    else:
+        put("max-num-seqs", 1), put("min-tokens", 32768), put("kv-cache-dtype", "bf16"), put("num-speculative-tokens", 0)
+        for k in ("draft-coupling", "vision-tower-placement", "prefix-cache-mib", "prefix-cache-ttl", "checkpoint-slots"):
+            drop(k)
+        put("deterministic", "true"), put("kld-ref", "/kldref"), put("kld-out", "/cache/kld/out.json")
+    sys.stdout.write(y)
+
+
+def save(pack, key, val):
+    p = os.path.join(ROWS, pack + ".json")
+    d = json.load(open(p)) if os.path.exists(p) else {"pack": pack}
+    val["date"] = datetime.date.today().isoformat()
+    val["plugins"] = subprocess.check_output([os.path.join(HERE, "tools", "source_id.sh")], text=True)[:12]
+    d[key] = val
+    json.dump(d, open(p, "w"), indent=1)
+    print(f"{p}: {key} {val}")
+
+
+def speed(pack, out, model):
+    d = json.load(open(os.path.join(out, "results.json")))
+    w = d["config"]["weights"]
+    med = {c: st.median(r["decode_tps"] for r in runs if r.get("ok")) for c, runs in d["single_stream"].items() if c in w}
+    conc = {c["level"]: round(c["aggregate_tps"], 1) for c in d["concurrency"]}
+    pre = {p["target_depth"]: round(st.median(p["pp_tps"])) for p in d["prefill"]}
+    log = open(os.path.join(out, "serve.log"), errors="replace").read()
+    kv = re.search(r"grow to ([\d.]+) GiB a card -- (\d+) tokens of context.*?([\d.]+) KiB a token at kv-cache-dtype (\w+)", log)
+    mem = dict(l.split()[:2] for l in open(os.path.join(out, "memory.txt")) if len(l.split()) == 2)
+    ram = sum(int(mem[k]) for k in ("anon", "shmem", "kernel"))
+    save(pack, "speed", dict(
+        decode=round(sum(med[c] * w[c] for c in med) / sum(w[c] for c in med), 1), total=conc, prefill=pre,
+        kv_tokens=int(kv[2]), kv_kib_token=float(kv[3]), kv=kv[4], ram_gib=round(ram / 2**30, 1),
+        pack_gib=round(os.path.getsize(model) / 2**30, 1)))
+
+
+def kl(pack, out, ref):
+    import numpy as np
+    r = np.fromfile(os.path.join(out, "out.json.rows"), np.float32).reshape(-1, 4)     # KL, NLL, reference NLL, top-1
+    man = json.load(open(os.path.join(ref, "kld.json")))
+    assert len(r) == man["rows"], "not this reference's positions"
+    g = os.path.join(ref, "gen.u8")
+    masks = {"all": np.ones(len(r), bool)}
+    if os.path.exists(g):
+        masks["written"] = np.fromfile(g, np.uint8).astype(bool)
+    v = {k: dict(n=int(m.sum()), mean=float(r[m, 0].mean(dtype=np.float64)), median=float(np.median(r[m, 0])),
+                 p99=float(np.percentile(r[m, 0], 99)), top1=float(r[m, 3].mean(dtype=np.float64))) for k, m in masks.items()}
+    save(pack, "kl", dict(reference=man["model"], corpus=man["corpus_fnv1a64"], **v))
+
+
+def table():
+    def cell(f):
+        try:
+            return f()
+        except (KeyError, TypeError):
+            return "-"
+    rows = [json.load(open(p)) for p in glob.glob(os.path.join(ROWS, "*.json"))]
+    rows.sort(key=lambda d: (d.get("order", 99), d["pack"]))
+    L = []
+    for d in rows:
+        s, k = d.get("speed"), d.get("kl")
+        L.append("| " + " | ".join([
+            d.get("model", d["pack"]), d.get("quant", "-"), str(d.get("cards", 1)),
+            cell(lambda: f"{d.get('pack_gib') or s['pack_gib']:.1f}"),
+            cell(lambda: f"{k['written']['mean']:.4f}"), cell(lambda: f"{k['written']['p99']:.2f}"),
+            cell(lambda: f"{100 * k['written']['top1']:.2f} %"),
+            cell(lambda: f"{s['decode']:.1f}"), cell(lambda: f"{s['total']['2']:.1f}"),
+            cell(lambda: f"{s['prefill']['32000']:,}"),
+            cell(lambda: f"{s['kv_tokens']:,} ({s['kv']})"), cell(lambda: f"{s['ram_gib']:.1f}")]) + " |")
+    p = os.path.join(HERE, "docs", "RESULTS.md")
+    t = open(p).read()
+    a, b = "<!-- table: tools/results.py -->\n", "<!-- end -->"
+    i, j = t.index(a) + len(a), t.index(b)
+    head = ("| model | quant | cards | pack, GiB | KL mean | KL p99 | top-1 | decode, tok/s | two requests, total tok/s | "
+            "prefill at 32K, tok/s | KV tokens | system RAM, GiB |\n|" + "---|" * 12 + "\n")
+    open(p, "w").write(t[:i] + head + "\n".join(L) + "\n" + t[j:])
+    print("docs/RESULTS.md:", len(L), "rows")
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    {"config": config, "speed": speed, "kl": kl, "table": table}[a[0]](*a[1:])

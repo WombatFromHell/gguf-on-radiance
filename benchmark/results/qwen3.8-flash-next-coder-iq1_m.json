@@ -1,0 +1,27 @@
+{
+ "pack": "qwen3.8-flash-next-coder-iq1_m",
+ "order": 14,
+ "model": "Qwen3.8-Flash-Next Coder",
+ "quant": "GSQ-RCO IQ1_M",
+ "cards": 1,
+ "speed": {
+  "source": "benchmark/release (v0.1.1, 18 Dec 2026): two requests of 256K each, so a 512K-token pool",
+  "date": "2026-12-18",
+  "plugins": "fd5831c",
+  "decode": 96.0,
+  "total": {
+   "1": 93.3,
+   "2": 127.1
+  },
+  "prefill": {
+   "2000": 2675,
+   "8000": 2969,
+   "16000": 3002,
+   "32000": 3124,
+   "64000": 3215
+  },
+  "kv_tokens": 524288,
+  "kv": "i8",
+  "pack_gib": 57.2
+ }
+}
