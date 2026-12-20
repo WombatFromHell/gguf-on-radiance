@@ -4,7 +4,6 @@
  "model": "Qwen3.8-27B",
  "quant": "GSQ-RCO IQ3_XXS (llama.cpp)",
  "cards": 1,
- "weights_gib": 9.4,
  "kl": {
   "reference": "StillDeadcode/qwen3.8-27b-quant-challenge golden/public",
   "engine": "llama.cpp b12738 Vulkan, llama_kld.cpp",
@@ -16,5 +15,6 @@
    "p99": 0.6654267317056657,
    "top1": 0.9085770845413208
   }
- }
+ },
+ "vram_gib": 9.0
 }

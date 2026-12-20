@@ -124,7 +124,7 @@ def table():
         s, k = d.get("speed"), d.get("kl")
         L.append("| " + " | ".join([
             d.get("model", d["pack"]), d.get("quant", "-"), str(d.get("cards", 1)),
-            cell(lambda: f"{d.get('weights_gib') or sum(d['sizes'][x] for x in ('experts', 'embedding', 'dense')):.1f}"),
+            cell(lambda: f"{d.get('vram_gib') or d['sizes']['experts'] + d['sizes']['dense']:.1f}"),
             cell(lambda: f"{k['written']['mean']:.4f}"), cell(lambda: f"{k['written']['p99']:.2f}"),
             cell(lambda: f"{100 * k['written']['top1']:.2f} %"),
             cell(lambda: f"{s['decode']:.1f}"), cell(lambda: f"{s['total']['2']:.1f}"),
@@ -134,7 +134,7 @@ def table():
     t = open(p).read()
     a, b = "<!-- table: tools/results.py -->\n", "<!-- end -->"
     i, j = t.index(a) + len(a), t.index(b)
-    head = ("| model | quant | cards | weights, GiB | KL mean | KL p99 | top-1 | decode, tok/s | two requests, total tok/s | "
+    head = ("| model | quant | cards | VRAM for all weights, GiB | KL mean | KL p99 | top-1 | decode, tok/s | two requests, total tok/s | "
             "prefill at 32K, tok/s | KV tokens | system RAM for 2 x 256K, GiB |\n|" + "---|" * 12 + "\n")
     open(p, "w").write(t[:i] + head + "\n".join(L) + "\n" + t[j:])
     print("docs/RESULTS.md:", len(L), "rows")

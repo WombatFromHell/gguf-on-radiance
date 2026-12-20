@@ -3,21 +3,22 @@
 One row per pack, every row measured the same way, so a new model or quant is one more row. A dash is not measured yet.
 
 <!-- table: tools/results.py -->
-| model | quant | cards | weights, GiB | KL mean | KL p99 | top-1 | decode, tok/s | two requests, total tok/s | prefill at 32K, tok/s | KV tokens | system RAM for 2 x 256K, GiB |
+| model | quant | cards | VRAM for all weights, GiB | KL mean | KL p99 | top-1 | decode, tok/s | two requests, total tok/s | prefill at 32K, tok/s | KV tokens | system RAM for 2 x 256K, GiB |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Qwen3.8-Flash-Next (StillDeadcode) | iqr-v4 | 2 | 63.2 | 0.0224 | 0.29 | 94.93 % | - | - | - | - | - |
-| Qwen3.8-Flash-Next (StillDeadcode) | fp8-iq4r-moe | 2 | 63.5 | 0.0250 | 0.34 | 94.54 % | - | - | - | - | - |
-| Qwen3.8-Flash-Next | GSQ-RCO IQ3_S | 1 | 51.0 | - | - | - | - | - | - | - | 46 (48 GB machine) |
-| Qwen3.8-Flash-Next | GSQ-RCO IQ3_XXS | 1 | 43.8 | - | - | - | - | - | - | - | 38 (40 GB machine) |
-| Qwen3.8-Flash-Next | GSQ-RCO IQ2_XS | 1 | 36.5 | - | - | - | - | - | - | - | 31 (32 GB machine) |
-| Qwen3.8-Flash-Next | GSQ-RCO Q2_0 | 1 | 35.0 | - | - | - | - | - | - | - | 30 (32 GB machine) |
-| Qwen3.8-Flash-Next Coder | GSQ-RCO IQ1_M | 1 | 27.6 | - | - | - | 96.0 | 127.1 | 3,124 | 524,288 (i8) | 22 (24 GB machine) |
-| Qwen3.8-27B | GSQ-RCO IQ3_XXS (llama.cpp) | 1 | 9.4 | 0.0629 | 0.67 | 90.86 % | - | - | - | - | - |
-| Qwen3.8-27B (StillDeadcode) | iq4r-v4 | 1 | 14.0 | 0.0046 | 0.04 | 97.82 % | - | - | - | - | - |
+| Qwen3.8-Flash-Next (StillDeadcode) | iqr-v4 | 2 | 62.0 | 0.0224 | 0.29 | 94.93 % | - | - | - | - | - |
+| Qwen3.8-Flash-Next (StillDeadcode) | fp8-iq4r-moe | 2 | 62.3 | 0.0250 | 0.34 | 94.54 % | - | - | - | - | - |
+| Qwen3.8-Flash-Next | GSQ-RCO IQ3_S | 1 | 50.7 | - | - | - | - | - | - | - | 46 (48 GB machine) |
+| Qwen3.8-Flash-Next | GSQ-RCO IQ3_XXS | 1 | 43.5 | - | - | - | - | - | - | - | 38 (40 GB machine) |
+| Qwen3.8-Flash-Next | GSQ-RCO IQ2_XS | 1 | 36.2 | - | - | - | - | - | - | - | 31 (32 GB machine) |
+| Qwen3.8-Flash-Next | GSQ-RCO Q2_0 | 1 | 34.8 | - | - | - | - | - | - | - | 30 (32 GB machine) |
+| Qwen3.8-Flash-Next Coder | GSQ-RCO IQ1_M | 1 | 27.2 | - | - | - | 96.0 | 127.1 | 3,124 | 524,288 (i8) | 22 (24 GB machine) |
+| Qwen3.8-27B | GSQ-RCO IQ3_XXS (llama.cpp) | 1 | 9.0 | 0.0629 | 0.67 | 90.86 % | - | - | - | - | - |
+| Qwen3.8-27B (StillDeadcode) | iq4r-v4 | 1 | 13.5 | 0.0046 | 0.04 | 97.82 % | - | - | - | - | - |
 <!-- end -->
 
-- **Weights**: the bytes of the language model, the part that wants VRAM and the size to compare KL by. The vision tower, the draft
-  head and the n-gram table, which is read from disk, are not in it; on disk a Flash-Next pack is about 28-50 GiB more.
+- **VRAM for all weights**: the bytes of the weights the GPU computes with, the size to compare KL by. Not in it: what the engine
+  keeps out of VRAM (the token embedding and the vision tower in system RAM, the n-gram table on disk) and the draft head. For
+  the 27B it is what the engine loaded. Flash-Next's experts don't all fit on one card: the rest of these bytes sit in system RAM.
 - **KL**: how far the pack's next-token predictions are from the bf16 model's, in nats; lower is better. It is the mean over
   the text the model wrote itself, with Radiance's own tool (`kld-ref`) on StillDeadcode's reference recording, the one
   behind the figures on the Radiance packs' cards. KV cache bf16, no drafts. p99 is the worst 1 % of positions; top-1 is how
