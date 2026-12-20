@@ -23,5 +23,12 @@
   "kv_tokens": 524288,
   "kv": "i8",
   "pack_gib": 57.2
+ },
+ "sizes": {
+  "experts": 23.42,
+  "embedding": 0.31,
+  "dense": 3.83,
+  "date": "2026-12-20",
+  "plugins": "60e5bacab860"
  }
 }

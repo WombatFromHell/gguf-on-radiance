@@ -3,6 +3,7 @@
 
     results.py config speed|kl SERVED.yaml    the measuring config made from a served one, on stdout
     results.py speed PACK OUTDIR MODEL.rad    add a BetterBench run to benchmark/results/PACK.json
+    results.py sizes PACK GGUF                what the pack's first GGUF shard (a path or a URL) holds, for the system RAM column
     results.py kl PACK OUTDIR REFDIR          add a kld-ref report
     results.py table                          benchmark/results/*.json -> docs/RESULTS.md"""
 import datetime
@@ -82,6 +83,34 @@ def kl(pack, out, ref):
     save(pack, "kl", dict(reference=man["model"], corpus=man["corpus_fnv1a64"], **v))
 
 
+def sizes(pack, src):
+    sys.path.insert(0, os.path.join(HERE, "tools"))
+    import gguflib
+    import urllib.request
+    n = 24 << 20                                       # the header and the tensor list
+    b = (urllib.request.urlopen(urllib.request.Request(src, headers={"Range": f"bytes=0-{n - 1}"}), timeout=90)
+         if "://" in src else open(src, "rb")).read(n)
+    s = dict(experts=0, embedding=0, dense=0)
+    for k, t in gguflib.Header(b).tensors.items():
+        s["experts" if "_exps" in k else "embedding" if k.startswith("token_embd") else "dense"] += t.nbytes
+    save(pack, "sizes", {k: round(v / 2**30, 2) for k, v in s.items()})
+
+
+def system_ram(z, contexts=2, snapshots=20, kv=3.69, rest=6.0):
+    """GiB a machine needs for `contexts` requests of 256K (int8 KV), `snapshots` GDN snapshots each, a 1 GiB prefix cache and
+    `rest` for the system, on one 32 GB card. The constants are from Radiance 2.10.1's startup logs: 29.88 GiB of the card for
+    dense weights, experts and KV, of which 0.27 more dense than the GGUF has (the draft head) and 0.74 for prompt staging;
+    in RAM the draft head's experts and spare slots (1.36), the vision tower (0.84), room in the pool (1.0, and 0.41 for each
+    further context) and the server (1.04)."""
+    on_card = 29.88 - (z["dense"] + 0.27) - 0.74 - contexts * kv
+    pool = z["experts"] - on_card + z["embedding"] + 0.84 + 1.36 + 1.0 + 0.41 * (contexts - 1)
+    return pool + contexts * snapshots * 111 / 1024 + 1.0 + 1.04 + rest
+
+
+def machine(gib):
+    return next(m for m in (16, 24, 32, 40, 48, 64, 96, 128) if m >= gib)
+
+
 def table():
     def cell(f):
         try:
@@ -100,17 +129,17 @@ def table():
             cell(lambda: f"{100 * k['written']['top1']:.2f} %"),
             cell(lambda: f"{s['decode']:.1f}"), cell(lambda: f"{s['total']['2']:.1f}"),
             cell(lambda: f"{s['prefill']['32000']:,}"),
-            cell(lambda: f"{s['kv_tokens']:,} ({s['kv']})"), cell(lambda: f"{s['ram_gib']:.1f}")]) + " |")
+            cell(lambda: f"{s['kv_tokens']:,} ({s['kv']})"), cell(lambda: "{0:.0f} ({1} GB machine)".format(system_ram(d["sizes"]), machine(system_ram(d["sizes"]))))]) + " |")
     p = os.path.join(HERE, "docs", "RESULTS.md")
     t = open(p).read()
     a, b = "<!-- table: tools/results.py -->\n", "<!-- end -->"
     i, j = t.index(a) + len(a), t.index(b)
     head = ("| model | quant | cards | pack, GiB | KL mean | KL p99 | top-1 | decode, tok/s | two requests, total tok/s | "
-            "prefill at 32K, tok/s | KV tokens | system RAM, GiB |\n|" + "---|" * 12 + "\n")
+            "prefill at 32K, tok/s | KV tokens | system RAM for 2 x 256K, GiB |\n|" + "---|" * 12 + "\n")
     open(p, "w").write(t[:i] + head + "\n".join(L) + "\n" + t[j:])
     print("docs/RESULTS.md:", len(L), "rows")
 
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    {"config": config, "speed": speed, "kl": kl, "table": table}[a[0]](*a[1:])
+    {"config": config, "speed": speed, "kl": kl, "sizes": sizes, "table": table}[a[0]](*a[1:])

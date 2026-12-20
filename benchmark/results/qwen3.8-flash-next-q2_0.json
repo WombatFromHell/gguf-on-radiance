@@ -3,5 +3,13 @@
  "order": 13,
  "model": "Qwen3.8-Flash-Next",
  "quant": "GSQ-RCO Q2_0",
- "cards": 1
+ "cards": 1,
+ "sizes": {
+  "experts": 31.64,
+  "embedding": 0.25,
+  "dense": 3.13,
+  "date": "2026-12-20",
+  "plugins": "60e5bacab860"
+ },
+ "pack_gib": 64.3
 }
