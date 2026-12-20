@@ -18,7 +18,7 @@ One row per pack, every row measured the same way, so a new model or quant is on
   the text the model wrote itself, with Radiance's own tool (`kld-ref`) on StillDeadcode's reference recording, the one
   behind the figures on the Radiance packs' cards. KV cache bf16, no drafts. p99 is the worst 1 % of positions; top-1 is how
   often the most likely token is the same. The tool reads documents as prompts, so the int8 expert decode kernels are not in
-  it; `tests/kld.py` measures those. Flash-Next Coder is scored against the unpruned model, so its pruning counts.
+  it; `tests/kld.py` measures those. [KL.md](KL.md) says how to do it yourself. Flash-Next Coder is scored against the unpruned model, so its pruning counts.
 - **Speed**: [BetterBench](../benchmark/README.md), 20 passes a category, on one R9700, with two requests of 128K tokens
   each configured and MTP depth 1. Decode is the weighted single-stream figure. The n-gram rows its prompts read are already
   in RAM, as they come from a fast SSD; a pack on a hard disk is far slower on new text.
