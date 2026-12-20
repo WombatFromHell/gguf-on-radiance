@@ -40,21 +40,20 @@ worked out the same way. [docs/SERVE.md](docs/SERVE.md#how-much-system-ram) has 
 
 ### Other context sizes
 
-The card holds the KV cache, and every GiB of it pushes a GiB of experts out to system RAM. So tokens cost system RAM, and
-these two tables add up to what any context needs:
+System RAM for **one request with a 128K context**, by KV cache, with its 20 snapshots and 6 GiB for the rest of the system:
 
 <!-- ram-base: tools/results.py ram -->
-| model | GGUF quant | system RAM before any tokens |
-|---|---|---|
-| Flash-Next Coder | IQ1_M | 12.3 GiB |
-| Flash-Next | Q2_0 | 19.8 GiB |
-| Flash-Next | IQ2_XS | 21.3 GiB |
-| Flash-Next | IQ3_XXS | 28.6 GiB |
-| Flash-Next | IQ3_S | 35.8 GiB |
+| model | GGUF quant | `i8` (default) | `i6r` | `i4r` |
+|---|---|---|---|---|
+| Flash-Next Coder | IQ1_M | 14.1 GiB | 13.6 GiB | 13.2 GiB |
+| Flash-Next | Q2_0 | 21.5 GiB | 21.1 GiB | 20.7 GiB |
+| Flash-Next | IQ2_XS | 23.0 GiB | 22.6 GiB | 22.2 GiB |
+| Flash-Next | IQ3_XXS | 30.3 GiB | 29.9 GiB | 29.5 GiB |
+| Flash-Next | IQ3_S | 37.5 GiB | 37.1 GiB | 36.7 GiB |
 <!-- end ram-base -->
 
-That is for one request, with its 20 snapshots and the 6 GiB for the system. Each further request adds 2.8 GiB. Then add the
-tokens of all requests together, up to 256K each:
+Add or take away for more or fewer tokens, up to 256K a request. The card holds the KV cache, and every GiB of it pushes a GiB
+of experts out to system RAM:
 
 <!-- ram-cost: tools/results.py ram -->
 | KV cache | 100,000 tokens | tokens a GiB | against `i8` |
@@ -64,7 +63,8 @@ tokens of all requests together, up to 256K each:
 | `i4r` | 0.71 GiB | 141,700 | +88% tokens |
 <!-- end ram-cost -->
 
-For example, Flash-Next Q2_0 with two requests of 100,000 tokens and an `i8` cache: 19.8 + 2.8 + 2 x 1.33, about 25 GiB.
+Each further request adds 2.8 GiB for its state and snapshots, and then its tokens. For example, Flash-Next Q2_0 (`i8`) with
+two requests of 128K: 21.5 + 2.8 + 1.31 x 1.33 = 26 GiB.
 The formats' effect on quality hasn't been measured.
 
 ## About the models
