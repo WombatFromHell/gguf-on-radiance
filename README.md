@@ -28,19 +28,29 @@ formats, the machine sizes and what to set are in [docs/SERVE.md](docs/SERVE.md#
 
 ## About the models
 
-Flash-Next Coder is the main target: one request decodes at about 96 tok/s. Flash-Next is new and less tested
-([docs/UNPRUNED.md](docs/UNPRUNED.md)). Both want their pack on an SSD.
+ISTA-DASLab (IST Austria) made these quants with two of their own methods: **GSQ**, which learns each tensor's low-bit grid
+and scales ([paper](https://arxiv.org/abs/2604.18556)), and **RCO**, which picks a quant type per tensor under a size budget
+([paper](https://arxiv.org/abs/2605.00649)). The result is a mixed-precision GGUF, not one type for every tensor. Their
+model cards claim, measured against the BF16 model (354 GB) at xhigh reasoning effort (not measured here):
 
-Both files use the same quant type for every component: each tensor in Flash-Next Coder's IQ1_M file has the same type as
-its counterpart in Flash-Next's IQ3_S file. Flash-Next Coder is smaller because its experts are pruned, from 512 to 256 a
-layer, not because it is quantised harder. That halves the expert weights, from 46.8 to 23.4 GiB, and takes the GGUF from
-84 to 59 GB.
+- **Flash-Next Coder** removes half the experts (256 of 512 a layer, chosen with RCO to keep code, agentic tool use, vision
+  and spatial reasoning) and stores the rest at about 3.5 bits: **58.4 GB, 1.89 bits per original parameter**. It keeps
+  **100 % of LiveCodeBench v6** (87.43) and **95.7 % of SWE-bench Verified** (79.20 against 82.80).
+- **Flash-Next** keeps all 512 experts:
 
-The weights are the released GGUFs', not requantised, and Radiance itself is not patched. Text,
-tool calls and images work. It is not a general GGUF loader: the architecture plugin is specific to this model's layout,
-and another model needs its own.
+| GGUF quant | download | bits a weight | task average (AIME25, GPQA-Diamond, LiveCodeBench v6) | their note |
+|---|---|---|---|---|
+| BF16 | 354 GB | 16 | 93.12 | the base model |
+| IQ3_S | 83.6 GB | 3.5 | 93.26 | recommended; matches or exceeds the base on every task |
+| IQ3_XXS | 75.8 GB | 3.0 | 92.57 (99.4 %) | matches the base on AIME25 |
+| IQ2_XS | 68.0 GB | 2.5 | 89.16 (95.7 %) | smallest at equal quality |
+| Q2_0 | 66.4 GB | 2.4 | 89.07 | fastest; no lookup-table formats |
 
-Built and measured on one machine. The numbers on this page are Flash-Next Coder's unless they say otherwise.
+Here, Flash-Next Coder is the main target: one request decodes at about 96 tok/s. Flash-Next is newer and less tested
+([docs/UNPRUNED.md](docs/UNPRUNED.md)). Both want their pack on an SSD. The weights are served as published, not
+requantised, and Radiance itself is not patched. Text, tool calls and images work. It is not a general GGUF loader: the
+architecture plugin is specific to this model's layout, and another model needs its own. Built and measured on one machine;
+the numbers on this page are Flash-Next Coder's unless they say otherwise.
 
 ## What's in it
 
