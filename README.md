@@ -1,7 +1,9 @@
 # gguf-on-radiance: Qwen3.8 Flash-Next and Flash-Next Coder (GGUF) on one AMD R9700
 
-Plugins that let the **Radiance 2.10.1** inference server run ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO** models from
-their llama.cpp **GGUF** files, on a single 32 GB **Radeon AI PRO R9700** (gfx1201), with up to 256K tokens of context:
+Plugins that let the **Radiance 2.10.1** inference server run llama.cpp **GGUF** files on a single 32 GB **Radeon AI PRO
+R9700** (gfx1201), with up to 256K tokens of context.
+
+Currently supported models, ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO** GGUFs:
 
 | name here | model | GGUF quants |
 |---|---|---|
