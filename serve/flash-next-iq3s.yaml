@@ -1,7 +1,7 @@
 # The unpruned Flash-Next (512 experts a layer), IQ3_S: one request at a time, up to 262,144 tokens, with an
 # elastic KV pool like the Coder's, the vision tower in host RAM, MTP depth 1 with draft coupling. Serve it with
 # `tools/serve_default.sh flash-next`, which adds the plugin build and the environment in serve/coder-default.env. About
-# half the experts live in host RAM, so it needs much more of it than the Coder: a 40 GB machine (docs/SERVE.md, "How much RAM").
+# half the experts live in host RAM, so it needs much more of it than the Coder: a 40 GB machine (docs/SERVE.md, "How much system RAM").
 server:
   host: 0.0.0.0      # inside the container; tools/serve.sh publishes it on 127.0.0.1 only
   port: 5810

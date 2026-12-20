@@ -68,18 +68,19 @@ passed to the container with `podman --env-file`.
   26.8 GiB n-gram table as fits. Pinning more leaves less page cache: with a 20 GiB expert pool, prompts ran 10-20 %
   slower. On a host with less RAM, lower `prefix-cache-mib` first (3563 holds one full session).
 
-## How much RAM
+## How much system RAM
 
-What fits at once on one 32 GB R9700, as requests x context:
+The columns are the machine's **system RAM**, not the card's memory: the card is one 32 GB R9700 throughout. The cells are
+how many requests fit at once x the context of each.
 
-| model | KV cache format | 16 GB RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
+| model | KV cache format | 16 GB system RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
 |---|---|---|---|---|---|---|---|
 | Flash-Next Coder | `i8` (default) | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
 | Flash-Next Coder | `i6r`, `i4r` | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
 | Flash-Next | `i8` (default), `i6r` | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
 | Flash-Next | `i4r` | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
 
-That includes, for each context, its GDN state (219 MiB, in the KV pool) and 20 GDN snapshots in RAM (111 MiB each, 2.2
+That includes, for each context, its GDN state (219 MiB, in the KV pool) and 20 GDN snapshots in system RAM (111 MiB each, 2.2
 GiB), and a 1 GiB prefix cache for all of them. A bigger prefix cache comes on top. Fewer snapshots (`checkpoint-slots`,
 the total for all contexts) fit more contexts, but more of a conversation is read again when it is resumed.
 
@@ -91,11 +92,11 @@ Run with long prompts, the machines under 40 GB simulated and with 2 to 30 snaps
 requests on 16, 24 and 32 GB, and Flash-Next on 40 GB, all with `i8`. The rest is worked out from the memory plan Radiance
 prints at startup.
 
-A shorter context saves Flash-Next little RAM: even at 32K it doesn't fit a 32 GB machine.
+A shorter context saves Flash-Next little RAM: even at 32K it doesn't fit a machine with 32 GB.
 
 What to set (in the model's YAML; everything not listed stays at the shipped config):
 
-| machine | to run | settings |
+| system RAM | to run | settings |
 |---|---|---|
 | 32 GB or more | Flash-Next Coder, 2 x 256K | the shipped config (30 snapshots, a 7 GiB prefix cache) |
 | 24 GB | Flash-Next Coder, 2 x 256K | `prefix-cache-mib: 1024` |
@@ -111,7 +112,7 @@ Each further 256K context needs `max-num-seqs` one higher, `max-tokens` 262144 h
 prompts of 216K and 245K tokens on Flash-Next Coder, at about the same speed. Their effect on quality hasn't been
 measured.
 
-**If it doesn't start.** Radiance wants 4 GiB of RAM left over and says so when there isn't (`host-headroom-mib`, under
+**If it doesn't start.** Radiance wants 4 GiB of system RAM left over and says so when there isn't (`host-headroom-mib`, under
 `memory:`). Anything else running on the machine counts against it. Spare RAM isn't wasted: it caches the n-gram table.
 
 ## Other switches

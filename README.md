@@ -3,14 +3,14 @@
 Plugins that let the **Radiance 2.10.1** inference server run ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO** models from
 their llama.cpp **GGUF** files, on a single 32 GB **Radeon AI PRO R9700** (gfx1201), with up to 256K tokens of context:
 
-| model | GGUF | requests at once | RAM |
+| model | GGUF | requests at once | system RAM |
 |---|---|---|---|
 | [Qwen3.8-Flash-Next GSQ-RCO Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M | 2 | 32 GB; 16 GB for one request |
 | [Qwen3.8-Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (unpruned, 512 experts a layer) | IQ3_S | 1 | 40 GB |
 
 These pages call them **Flash-Next Coder** and **Flash-Next**. Flash-Next Coder is the main target: one request
 decodes at about 96 tok/s. Flash-Next is new and less tested ([docs/UNPRUNED.md](docs/UNPRUNED.md)); both want their
-pack on an SSD. [How much RAM](docs/SERVE.md#how-much-ram) has the details.
+pack on an SSD. [How much system RAM](docs/SERVE.md#how-much-system-ram) has the details.
 
 Both files use the same quant type for every component: each tensor in Flash-Next Coder's IQ1_M file has the same type as
 its counterpart in Flash-Next's IQ3_S file. Flash-Next Coder is smaller because its experts are pruned, from 512 to 256 a
@@ -60,7 +60,7 @@ Built and measured on one machine. The numbers on this page are Flash-Next Coder
 ## Install the prebuilt plugins
 
 You need an R9700, the ROCm kernel driver, podman, and 32 GB of host RAM for Flash-Next Coder's default config or 40
-GB for Flash-Next ([docs/SERVE.md](docs/SERVE.md#how-much-ram)). Making Flash-Next Coder's pack takes about 160 GB of
+GB for Flash-Next ([docs/SERVE.md](docs/SERVE.md#how-much-system-ram)). Making Flash-Next Coder's pack takes about 160 GB of
 disk at its peak and serving it about 65 GB; Flash-Next takes about 210 and 90 ([docs/BUILD.md](docs/BUILD.md#host)).
 
 gfx1201 only, for stock Radiance 2.10.1. Download the tarball and its `.sha256` from

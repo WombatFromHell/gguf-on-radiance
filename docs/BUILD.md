@@ -11,8 +11,8 @@ Everything compiles in a container, so the host needs no ROCm compiler.
   container images about 26 GB (the SDK image is 25 GB and shares its layers with the 22 GB ROCm image it is built
   on), plus the compiler cache and scratch. Once the pack is made you can delete the GGUF and the head: serving needs
   the pack and the 1.3 GB runtime image. `--no-mtp` packs without the head, but the default config then can't draft.
-- RAM: 4 GB for the container during the pack. What serving needs depends on the model and the context:
-  [SERVE.md](SERVE.md#how-much-ram). The test host has 39 GiB.
+- System RAM: 4 GB for the container during the pack. What serving needs depends on the model and the context:
+  [SERVE.md](SERVE.md#how-much-system-ram). The test host has 39 GiB.
 - Keep the pack on an SSD. The n-gram table is read from it at random while the model runs; from a hard disk new text
   decodes at about 4-5 tok/s.
 
