@@ -75,12 +75,14 @@ convert() {  # convert LOG [extra rad-convert options]. --no-error: nothing is r
   podman run --rm --network none --memory "${PACK_MEMORY:-4g}" --name q4g-pack --entrypoint /opt/radiance/bin/rad-convert \
       -v "$here/build:/b:ro" -v "$work:/w" -v "$mdir:/m:ro" -v "$(dirname "$out"):/o" "${dmount[@]}" \
       -e RADIANCE_HOME=$HOMES $IMAGE \
-      /w/skel --recipe /w/skel/recipe.txt --cpu --no-error "${reuse[@]}" -o "/o/$(basename "$out")" "$@" > "$log" 2>&1 & local job=$! start=$SECONDS ahead
-  # PACK_MBPS=N: write at most N MB a second on average, by pausing the container while it is ahead of that
+      /w/skel --recipe /w/skel/recipe.txt --cpu --no-error "${reuse[@]}" -o "/o/$(basename "$out")" "$@" > "$log" 2>&1 & local job=$! last=0 now over
+  # PACK_MBPS=N: write at most N MB a second, by pausing the container after each step for as long as that step was over.
+  # Time lost to anything else is not caught up: a burst at full speed is what the limit is there to prevent
   while [ -n "${PACK_MBPS:-}" ] && kill -0 $job 2>/dev/null; do
     sleep 1
-    ahead=$(( $(du -B1 "$out" 2>/dev/null | cut -f1 || true)0 / 10000000 / PACK_MBPS - (SECONDS - start) ))
-    if [ "$ahead" -gt 0 ] && podman pause q4g-pack >/dev/null 2>&1; then sleep "$ahead"; podman unpause q4g-pack >/dev/null 2>&1 || true; fi
+    now=$(du -B1 "$out" 2>/dev/null | cut -f1 || true); now=${now:-0}
+    over=$(( (now - last) / 1000000 / PACK_MBPS - 1 )); last=$now
+    if [ "$over" -gt 0 ] && podman pause q4g-pack >/dev/null 2>&1; then sleep "$over"; podman unpause q4g-pack >/dev/null 2>&1 || true; fi
   done
   wait $job
 }
