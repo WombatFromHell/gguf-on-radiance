@@ -1,12 +1,12 @@
 #!/bin/bash
 # tools/pack.sh: build the model pack, the Radiance container the server reads, from the GGUF.
-# CPU only, in the stock runtime image: about 20-40 minutes for the Coder on an SSD, more on a hard disk. The container is
-# limited to 4 GB of RAM (PACK_MEMORY). About 61 GB written for the Coder IQ1_M and 87 GB for the unpruned IQ3_S.
+# CPU only, in the stock runtime image: about 20-40 minutes for Flash-Next Coder on an SSD, more on a hard disk. The container is
+# limited to 4 GB of RAM (PACK_MEMORY). About 61 GB written for Flash-Next Coder and 87 GB for Flash-Next.
 #
 #   tools/pack.sh MODELDIR DONOR.rad [OUT.rad]
 #   tools/pack.sh MODELDIR --no-mtp  [OUT.rad]
 #
-# MODELDIR holds the GGUF's two shards (the Coder IQ1_M or the unpruned IQ3_S) and
+# MODELDIR holds the GGUF's two shards (Flash-Next Coder IQ1_M or Flash-Next IQ3_S) and
 # mmproj-Qwen3.8-Flash-Next-BF16.gguf (docs/PACK.md says where from). DONOR.rad is a Radiance container that already
 # holds the Flash-Next MTP draft head: tools/fetch_mtp_head.py downloads one (1.6 GB), or a pack this script made
 # before. Only the head comes from it: its quantised weights are reused by rad-convert --reuse (tools/changed.py

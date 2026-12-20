@@ -1,4 +1,4 @@
-# gguf-on-radiance: Qwen3.8-Flash-Next and its Coder (GGUF) on one AMD R9700
+# gguf-on-radiance: Qwen3.8 Flash-Next and Flash-Next Coder (GGUF) on one AMD R9700
 
 Plugins that let the **Radiance 2.10.1** inference server run ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO** models from
 their llama.cpp **GGUF** files, on a single 32 GB **Radeon AI PRO R9700** (gfx1201), with up to 256K tokens of context:
@@ -8,15 +8,15 @@ their llama.cpp **GGUF** files, on a single 32 GB **Radeon AI PRO R9700** (gfx12
 | [Qwen3.8-Flash-Next GSQ-RCO Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M | 2 | 32 GB; 16 GB with smaller caches |
 | [Qwen3.8-Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (unpruned, 512 experts a layer) | IQ3_S | 1 | 40 GB |
 
-The Coder is the main target: one request decodes at about 96 tok/s. The unpruned model is new and less tested
-([docs/UNPRUNED.md](docs/UNPRUNED.md)); both want their pack on an SSD.
-[How much RAM](docs/SERVE.md#how-much-ram) has the details.
+These pages call them **Flash-Next Coder** and **Flash-Next**. Flash-Next Coder is the main target: one request
+decodes at about 96 tok/s. Flash-Next is new and less tested ([docs/UNPRUNED.md](docs/UNPRUNED.md)); both want their
+pack on an SSD. [How much RAM](docs/SERVE.md#how-much-ram) has the details.
 
 The weights are the released GGUFs', not requantised, and Radiance itself is not patched. Text,
 tool calls and images work. It is not a general GGUF loader: the architecture plugin is specific to this model's layout,
 and another model needs its own.
 
-Built and measured on one machine. The numbers on this page are the Coder's unless they say otherwise.
+Built and measured on one machine. The numbers on this page are Flash-Next Coder's unless they say otherwise.
 
 ## What's in it
 
@@ -27,7 +27,7 @@ Built and measured on one machine. The numbers on this page are the Coder's unle
 | `plugins/q4g_kernels` | GPU rows for q4_K, iq4_xs, iq2_s, iq3_s and Q2_0 (stock Radiance had none at 2.9.0, when they were written); matrix-core (WMMA) prompt rows for them and for iq4_nl; int8 expert decode for iq2_s, iq4_nl, iq3_s, q2_0 and iq3_xxs; chained forms of the decode launches; its own decode rows for the bf16 hc mixes (`hc_read`, `hc_write_read`, the four-stream mixing around each layer), copied from Radiance 2.9.0 and sped up; `logit_rerank` rows over the q6_K and q8_0 output layers, which rescore the MTP head's draft candidates |
 | `plugins/q4g_ref` | CPU reference rows, used only by the checks |
 
-## The default setup (Coder)
+## The default setup (Flash-Next Coder)
 
 | setting | value | where |
 |---|---|---|
@@ -54,9 +54,9 @@ Built and measured on one machine. The numbers on this page are the Coder's unle
 
 ## Install the prebuilt plugins
 
-You need an R9700, the ROCm kernel driver, podman, and 32 GB of host RAM for the Coder's default config or 40 GB for the
-unpruned model ([docs/SERVE.md](docs/SERVE.md#how-much-ram)). Making the Coder's pack takes about 160 GB of disk at its
-peak and serving it about 65 GB; the unpruned model takes about 210 and 90 ([docs/BUILD.md](docs/BUILD.md#host)).
+You need an R9700, the ROCm kernel driver, podman, and 32 GB of host RAM for Flash-Next Coder's default config or 40
+GB for Flash-Next ([docs/SERVE.md](docs/SERVE.md#how-much-ram)). Making Flash-Next Coder's pack takes about 160 GB of
+disk at its peak and serving it about 65 GB; Flash-Next takes about 210 and 90 ([docs/BUILD.md](docs/BUILD.md#host)).
 
 gfx1201 only, for stock Radiance 2.10.1. Download the tarball and its `.sha256` from
 [Releases](https://github.com/zzpanic/gguf-on-radiance/releases), then:
@@ -74,7 +74,7 @@ podman run --rm --device /dev/kfd --device /dev/dri --group-add keep-groups --ul
 ```
 
 Make `cache/` first. `model-dir` holds `qwen3.8-flash-next-coder-iq1_m.rad`, which you convert yourself
-([docs/PACK.md](docs/PACK.md)). For the unpruned model use `serve/flash-next-iq3s.yaml`, `--memory 36g` and its pack in the
+([docs/PACK.md](docs/PACK.md)). For Flash-Next use `serve/flash-next-iq3s.yaml`, `--memory 36g` and its pack in the
 command above. To convert: clone this repository at the release tag, copy the tarball's `convert/build`
 into it as `build`, and run `tools/pack.sh`.
 
@@ -92,7 +92,7 @@ From the repository root, on a host with podman and the card's ROCm driver:
 ```
 tools/build.sh                         # SDK image and plugins (long the first time)
 tools/pack.sh MODELDIR DONOR.rad       # the model pack: build/model/qwen3.8-flash-next-coder-iq1_m.rad
-tools/serve_default.sh --bg            # the Coder on 127.0.0.1:5810; `flash-next --bg` for the unpruned model
+tools/serve_default.sh --bg            # Flash-Next Coder on 127.0.0.1:5810; `flash-next --bg` for Flash-Next
 curl -s http://127.0.0.1:5810/health
 tools/bench_default.sh my-run          # optional: BetterBench, no concurrency phase, into benchmark/my-run/
 ```
@@ -110,9 +110,9 @@ tools/bench_default.sh my-run          # optional: BetterBench, no concurrency p
 
 ## Results
 
-Measured on one R9700 with Radiance 2.10.1 and v0.1.1's default config. v0.1.2 and v0.1.3 have the same plugin code, and the config
-changes were measured separately ([docs/releases/v0.1.2.md](docs/releases/v0.1.2.md)). Earlier figures, on Radiance
-2.9.0, are in `benchmark/archive/` and [docs/attempts/history/](docs/attempts/history/).
+Measured on one R9700 with Radiance 2.10.1 and v0.1.1's default config. v0.1.2 and v0.1.3 have the same plugin code,
+and the config changes were measured separately ([docs/releases/v0.1.2.md](docs/releases/v0.1.2.md)). Earlier figures,
+on Radiance 2.9.0, are in `benchmark/archive/` and [docs/attempts/history/](docs/attempts/history/).
 
 BetterBench, 20 passes a category, with its concurrency sweep at 1 and 2 requests (`benchmark/release/`, 18 Dec
 2026, build `fd5831c`, served through llama-swap with `reasoning-effort: low`, temp 0.7):
@@ -184,11 +184,11 @@ raised acceptance from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856, w
 
 ## Limitations
 
-- One machine, one card, two model files. The unpruned IQ3_S has had a day of testing and no benchmark run.
+- One machine, one card, two model files. Flash-Next has had a day of testing and no benchmark run.
 - The MTP head comes from another container (StillDeadcode's IQR-V4 quant); [docs/PACK.md](docs/PACK.md)
   says how.
-- Decode is about a third slower near the full 262,144-token context than on a short prompt (Results, above). The longest
-  prompts sent were about 251,000 tokens.
+- Decode is about a third slower near the full 262,144-token context than on a short prompt (Results, above). The
+  longest prompts sent were about 251,000 tokens.
 - With two requests at once, or a prompt arriving beside a decode, a request's text can differ from what it gives alone.
 - Images and tool calls have not been re-tested since draft coupling was turned on (v0.1.1).
 - On long prompts (44K tokens) the greedy text at MTP depth 1 differs from depth 0 after a few hundred
@@ -198,14 +198,14 @@ raised acceptance from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856, w
 
 Decode runs at about 18.5 ms a step, which moves the step's bytes at about half of the card's 640 GB/s. The dense
 decode rows are bound by their arithmetic, not by memory: with llama.cpp's rounding kept exact, each extra token row
-costs a separate multiply and add per weight value, and the row-layout changes and the plugin copy of Radiance's
-q5_K and q6_K rows tried so far were level or slower. Drafting costs about 4 ms a step (13.6 against 17.6 ms of
-kernel time at depth 0 and 1, measured on Radiance 2.9.0), and
-[tools/drafter/DRAFT-COST-PLAN.md](tools/drafter/DRAFT-COST-PLAN.md) lists the untried ways to cut it. Deeper
-drafts (depth 2 and 3, coupled or adaptive) do not beat coupled depth 1 at one or two requests.
-The 19-20 Dec round tried the launch path, the compiler's instruction pairing and the remaining kernel forms, and kept
-none of them. Two ideas are left untested: keeping the busiest experts on the card at long context, and retraining the MTP
-head on the Coder. [docs/attempts/README.md](docs/attempts/README.md) has the figures for all of these.
+costs a separate multiply and add per weight value, and the row-layout changes and the plugin copy of Radiance's q5_K
+and q6_K rows tried so far were level or slower. Drafting costs about 4 ms a step (13.6 against 17.6 ms of kernel time
+at depth 0 and 1, measured on Radiance 2.9.0), and
+[tools/drafter/DRAFT-COST-PLAN.md](tools/drafter/DRAFT-COST-PLAN.md) lists the untried ways to cut it. Deeper drafts
+(depth 2 and 3, coupled or adaptive) do not beat coupled depth 1 at one or two requests. The 19-20 Dec round tried the
+launch path, the compiler's instruction pairing and the remaining kernel forms, and kept none of them. Two ideas are
+left untested: keeping the busiest experts on the card at long context, and retraining the MTP head on Flash-Next
+Coder. [docs/attempts/README.md](docs/attempts/README.md) has the figures for all of these.
 
 ## Repository layout
 
@@ -214,7 +214,7 @@ head on the Coder. [docs/attempts/README.md](docs/attempts/README.md) has the fi
 | `plugins/` | the four plugins |
 | `vendor/libquant/` | block-plane code adapted from Radiance |
 | `sdk/Containerfile` | the build image |
-| `serve/` | serve configs; `coder-default.yaml` and `coder-default.env` are the default, `flash-next-iq3s.yaml` the unpruned model's |
+| `serve/` | serve configs; `coder-default.yaml` and `coder-default.env` are the default, `flash-next-iq3s.yaml` Flash-Next's |
 | `tools/` | build, pack, serve and bench scripts, and the conversion helpers |
 | `tests/` | the checks and benches ([docs/TESTS.md](docs/TESTS.md)) |
 | `benchmark/` | BetterBench results |

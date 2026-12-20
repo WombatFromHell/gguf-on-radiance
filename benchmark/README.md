@@ -59,5 +59,5 @@ Notes recorded in each run: `engine`, `engine_version`, `quant`, `kv`, `spec`, `
 records `engine_version=2.10.1`, `spec=mtp1-coupled` and `draft_coupling=on`. The `host` field in the JSON is the
 machine's hostname.
 
-The model is ISTA-DASLab's GSQ-RCO IQ1_M quant of Qwen3.8-Flash-Next Coder, used as released; every number
+The model is ISTA-DASLab's GSQ-RCO IQ1_M quant of Flash-Next Coder, used as released; every number
 depends on it.

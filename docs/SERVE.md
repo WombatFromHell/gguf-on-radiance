@@ -6,7 +6,7 @@ tools/serve_default.sh --bg       # background; returns once /health answers, lo
 tools/serve_default.sh --check    # the engine checks the config and the pack, then exits
 ```
 
-`tools/serve_default.sh flash-next` serves the unpruned model's IQ3_S pack instead, with the same options; its config is
+`tools/serve_default.sh flash-next` serves Flash-Next instead of Flash-Next Coder, with the same options; its config is
 `serve/flash-next-iq3s.yaml` ([UNPRUNED.md](UNPRUNED.md)).
 
 The server listens on `127.0.0.1:5810` only and serves the model as `qwen3.8-flash-next-coder` (or `qwen3.8-flash-next`)
@@ -55,13 +55,14 @@ passed to the container with `podman --env-file`.
 | `Q4G_I8_WIDE=1` | the int8 gate_up kernels issue their row loads together (B2-W) |
 | `Q4G_I8_HOLD=3` | the int8 gate_up kernels hold the activation scales and all three units' int8 activations in registers, instead of reading them from LDS for every weight row (B19.h3). Stacks on `Q4G_I8_WIDE`; ignored with the dropped `Q4G_I8_EARLY`, `Q4G_I8_PIPE` and `Q4G_NT_MOE` |
 | `Q4G_HC=2` | the plugin declares its own `hc_read` and `hc_write_read` rows for bf16 mixes at up to 8 rows, and their kernel A loads a thread's h and gain values (and y, for the write) before the norm (HC1). Larger batches and prefill stay on Radiance's rows. The serve log says `Q4G_HC=2 (HC1 preload)` once at load |
-| `Q4G_DRAFT_RERANK=1` | the MTP draft head's top 8 candidates are rescored against the Coder's own q6_K output layer before the draft is taken (G7). Acceptance rose from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856 on the test host on 14 Dec, with identical output and no extra VRAM. Ignored, with a note in the serve log, if the output layer is not q6_K or q8_0. `Q4G_DRAFT_RERANK=0` drafts the raw top-1 again. The serve log says `Q4G_DRAFT_RERANK: the draft head's candidates are rescored against the q6_K head` once at load |
+| `Q4G_DRAFT_RERANK=1` | the MTP draft head's top 8 candidates are rescored against Flash-Next Coder's own q6_K output layer before the draft is taken (G7). Acceptance rose from 74.7 % to 85.4 % and tokens a step from 1.749 to 1.856 on the test host on 14 Dec, with identical output and no extra VRAM. Ignored, with a note in the serve log, if the output layer is not q6_K or q8_0. `Q4G_DRAFT_RERANK=0` drafts the raw top-1 again. The serve log says `Q4G_DRAFT_RERANK: the draft head's candidates are rescored against the q6_K head` once at load |
 
 ### Memory
 
-- **VRAM (32 GB):** the rest of the weights, the KV cache, the experts that fit, and 96 MiB free. The KV cache grows with
-  the requests, up to 524,352 tokens (7.39 GiB), and what it doesn't hold is lent to the experts. So a long context moves
-  experts to the host pool, and decode slows. With the vision tower in host RAM its 857 MiB go to experts.
+- **VRAM (32 GB):** the rest of the weights, the KV cache, the experts that fit, and 96 MiB free. The KV cache grows
+  with the requests, up to 524,352 tokens (7.39 GiB), and what it doesn't hold is lent to the experts. So a long
+  context moves experts to the host pool, and decode slows. With the vision tower in host RAM its 857 MiB go to
+  experts.
 - **Host (31 GB container):** about 19.4 GiB pinned (the 8 GiB expert pool, the 7 GiB prefix cache, 3.25 GiB of
   snapshots, the 857 MiB vision tower and the 322 MiB token embedding), and the page cache that holds as much of the
   26.8 GiB n-gram table as fits. Pinning more leaves less page cache: with a 20 GiB expert pool, prompts ran 10-20 %
@@ -74,39 +75,39 @@ must be at least that, times 1024), and in brackets the GiB of RAM the whole mac
 
 | model | `kv-cache-dtype` | 32K | 64K | 128K | 256K | two at 256K |
 |---|---|---|---|---|---|---|
-| Coder IQ1_M | `i8` | 0.5 (9) | 0.5 (9) | 1.0 (9) | 3.2 (11) | 7.3 (15) |
-| Coder IQ1_M | `i6r` | 0.5 (9) | 0.5 (9) | 0.6 (9) | 2.4 (10) | 5.5 (14) |
-| Coder IQ1_M | `i4r` | 0.5 (9) | 0.5 (9) | 0.5 (9) | 1.5 (10) | 3.7 (12) |
-| unpruned IQ3_S | `i8` | 24.1 (32) | 24.7 (33) | 25.7 (34) | 27.9 (36) | 31.6* (40) |
-| unpruned IQ3_S | `i6r` | 24.0 (32) | 24.5 (33) | 25.3 (33) | 27.0 (35) | 30.0* (38) |
-| unpruned IQ3_S | `i4r` | 23.9 (32) | 24.2 (32) | 24.9 (33) | 26.2 (34) | 28.3 (36) |
+| Flash-Next Coder | `i8` | 0.5 (9) | 0.5 (9) | 1.0 (9) | 3.2 (11) | 7.3 (15) |
+| Flash-Next Coder | `i6r` | 0.5 (9) | 0.5 (9) | 0.6 (9) | 2.4 (10) | 5.5 (14) |
+| Flash-Next Coder | `i4r` | 0.5 (9) | 0.5 (9) | 0.5 (9) | 1.5 (10) | 3.7 (12) |
+| Flash-Next | `i8` | 24.1 (32) | 24.7 (33) | 25.7 (34) | 27.9 (36) | 31.6* (40) |
+| Flash-Next | `i6r` | 24.0 (32) | 24.5 (33) | 25.3 (33) | 27.0 (35) | 30.0* (38) |
+| Flash-Next | `i4r` | 23.9 (32) | 24.2 (32) | 24.9 (33) | 26.2 (34) | 28.3 (36) |
 
 - The expert figures are what Radiance itself worked out at startup for that config on the test host (20 Dec 2026). The
   machine figures add 2.7 GiB of other pinned memory (vision tower, token embedding, a 1 GiB prefix cache, 4
   snapshots), the 4 GiB Radiance wants left over (`host-headroom-mib`), and 1.4 GiB for the system. Bigger caches add
   their own size. The two marked * are extrapolated: they need more RAM than the test host has.
-- A "32 GB" machine shows about 31 GiB, a "16 GB" one about 15.3, so IQ3_S doesn't fit a 32 GB machine with Radiance's
-  usual margin, even at 32K. The smallest machine the Coder was run on is 16 GB.
+- A "32 GB" machine shows about 31 GiB, a "16 GB" one about 15.3, so Flash-Next doesn't fit a 32 GB machine with
+  Radiance's usual margin, even at 32K. The smallest machine Flash-Next Coder was run on is 16 GB.
 - More RAM than this isn't wasted: what is free caches the n-gram table.
 
 **Context per token.** The KV cache takes 13.9 KiB a token as `i8`, 10.7 as `i6r` and 7.4 as `i4r`, for both models. A
-smaller format leaves more of the card to the experts. On the Coder, with two requests of 216K and 245K tokens, all
-three formats found a code hidden in each prompt, and short requests ran at 76-89 tok/s with no clear order between
-them. The effect on quality has not been measured; the configs ship with `i8`.
+smaller format leaves more of the card to the experts. On Flash-Next Coder, with two requests of 216K and 245K tokens,
+all three formats found a code hidden in each prompt, and short requests ran at 76-89 tok/s with no clear order
+between them. The effect on quality has not been measured; the configs ship with `i8`.
 
 Configs that were run, the smaller machines simulated by locking part of the test host's RAM:
 
 | machine | model and config | result |
 |---|---|---|
-| 32 GB | Coder, the default config | works; 9 GiB left over with both requests near full context |
-| 24 GB | Coder, the default config | Radiance refuses to start and says why |
-| 24 GB | Coder, `prefix-cache-mib: 1024`, `checkpoint-slots: 6` | works, same two long requests |
-| 16 GB | Coder, `prefix-cache-mib: 256`, `checkpoint-slots: 2`, `host-pool-mib: 8704`, `vision-tower-placement: vram` | works, same two long requests; short requests 15-25 % slower |
-| 40 GB | IQ3_S, two requests sharing about 390K tokens of `i8` KV | works; about 4 GiB left over |
-| 32 GB | IQ3_S, one request at 256K, `i4r`, `host-pool-mib: 26880`, the two small caches above, `host-headroom-mib: 1024` under `memory:` | Radiance accepts the config; not run further, and it leaves almost nothing free |
+| 32 GB | Flash-Next Coder, the default config | works; 9 GiB left over with both requests near full context |
+| 24 GB | Flash-Next Coder, the default config | Radiance refuses to start and says why |
+| 24 GB | Flash-Next Coder, `prefix-cache-mib: 1024`, `checkpoint-slots: 6` | works, same two long requests |
+| 16 GB | Flash-Next Coder, `prefix-cache-mib: 256`, `checkpoint-slots: 2`, `host-pool-mib: 8704`, `vision-tower-placement: vram` | works, same two long requests; short requests 15-25 % slower |
+| 40 GB | Flash-Next, two requests sharing about 390K tokens of `i8` KV | works; about 4 GiB left over |
+| 32 GB | Flash-Next, one request at 256K, `i4r`, `host-pool-mib: 26880`, the two small caches above, `host-headroom-mib: 1024` under `memory:` | Radiance accepts the config; not run further, and it leaves almost nothing free |
 
-With `i4r` and `host-pool-mib: 29184`, IQ3_S has room for two requests at 256K on a 40 GB machine (accepted by Radiance,
-not run further).
+With `i4r` and `host-pool-mib: 29184`, Flash-Next has room for two requests at 256K on a 40 GB machine (accepted by
+Radiance, not run further).
 
 ## Other switches
 

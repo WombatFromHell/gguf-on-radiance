@@ -1,7 +1,7 @@
-# Tried and dropped: tests and code attempts on the Coder
+# Tried and dropped: tests and code attempts on Flash-Next Coder
 
 A record of the speedup ideas that were tried, or written and then set aside, so they aren't tried again by
-accident. Every result is for Qwen3.8 Flash-Next Coder on one R9700, Radiance 2.9.0, dev at `b4fdbf7`, served at
+accident. Every result is for Flash-Next Coder on one R9700, Radiance 2.9.0, dev at `b4fdbf7`, served at
 MTP depth 1 with forced chaining (`RADIANCE_AQL_HOST_CHAIN=1`) and `Q4G_I8=1`, unless the entry says otherwise.
 
 **Reference (H0, 13 Dec 2026):** `build/ab-i8` (b4fdbf7), code 89.9 / prose 81.1 / tool 87.3 / long 77.1 tok/s,
@@ -11,12 +11,12 @@ is kept when its kernel bench is faster beyond that bench's own spread and ms a 
 H0's spread. With no kernel bench, ms a step must drop beyond the spread.
 
 Kept, so not listed here: B1 (three down rows a wave, `Q4G_I8_TRI`, 86.61, +0.7 %), B2-W (gate_up row loads issued
-together, `Q4G_I8_WIDE`, 86.32, +0.3 %), B19.h3 (gate_up activations held in registers, `Q4G_I8_HOLD=3`, 91.40,
-+5.0 %) and HC1 (the plugin's hc rows with the prologue loaded up front, `Q4G_HC=2`, 88.21, +1.5 %). B19.h3 and HC1
-were measured on top of B1 and B2-W; all four together are the 14 Dec release default (`history/RELEASE-2026-12-15.md`). The
-final config adds G7, drafter rescoring (`Q4G_DRAFT_RERANK=1`): 1.856 tokens a step against 1.749, acceptance 85.4 %
-against 74.7 %, the same text (14 Dec, the drafter round below). v0.1.1 adds draft coupling (`draft-coupling: on`, 18 Dec,
-below): on sampled requests acceptance rose from 66 % to 76-79 % and one request from 91.6 to 97.3 tok/s, with
+together, `Q4G_I8_WIDE`, 86.32, +0.3 %), B19.h3 (gate_up activations held in registers, `Q4G_I8_HOLD=3`, 91.40, +5.0
+%) and HC1 (the plugin's hc rows with the prologue loaded up front, `Q4G_HC=2`, 88.21, +1.5 %). B19.h3 and HC1 were
+measured on top of B1 and B2-W; all four together are the 14 Dec release default (`history/RELEASE-2026-12-15.md`).
+The final config adds G7, drafter rescoring (`Q4G_DRAFT_RERANK=1`): 1.856 tokens a step against 1.749, acceptance 85.4
+% against 74.7 %, the same text (14 Dec, the drafter round below). v0.1.1 adds draft coupling (`draft-coupling: on`,
+18 Dec, below): on sampled requests acceptance rose from 66 % to 76-79 % and one request from 91.6 to 97.3 tok/s, with
 greedy text unchanged.
 
 v0.1.2 adds no speed: it drops four scheduler settings and enlarges the host-RAM prefix cache (19 Dec, below).
@@ -104,10 +104,11 @@ depth 0 to 1 was mostly the dense rows (+1.55 ms) and the int8 expert rows (+1.4
 
 ## The 17 Dec round (G10; branch g10-stack, built on the release 2.10.1 plugins)
 
-Served three boots a form, interleaved, on the default Coder config (MTP depth 1, int8 KV, two slots); every one of the
-15 boots gave the same text as the 2.10.1 `Q4G_HC=2` reference (8 of 8 requests). Control: `Q4G_I8_UNI=1`, now the default,
-at 18.61 ms a step (18.57, 18.61, 18.61); UNI off was 18.66 (the first boot, 21.38, was a warm-up outlier). Gaps under
-0.1 ms are inside the boot-to-boot spread. Results are in `build/g10/run2/` (`ref-r*-*.json`, `wavebench.txt`).
+Served three boots a form, interleaved, on the default Flash-Next Coder config (MTP depth 1, int8 KV, two slots);
+every one of the 15 boots gave the same text as the 2.10.1 `Q4G_HC=2` reference (8 of 8 requests). Control:
+`Q4G_I8_UNI=1`, now the default, at 18.61 ms a step (18.57, 18.61, 18.61); UNI off was 18.66 (the first boot, 21.38,
+was a warm-up outlier). Gaps under 0.1 ms are inside the boot-to-boot spread. Results are in `build/g10/run2/`
+(`ref-r*-*.json`, `wavebench.txt`).
 
 | Idea | Switch (env) | Result against UNI at 18.61 ms a step | Why dropped | Code |
 |---|---|---|---|---|
@@ -118,7 +119,7 @@ at 18.61 ms a step (18.57, 18.61, 18.61); UNI off was 18.66 (the first boot, 21.
 
 ## The 17-18 Dec attention, gap and chaining round (on the 2.10.1 plugins)
 
-Served on the default Coder config of the day (MTP depth 1, int8 KV, two slots, `Q4G_HC=2`), greedy, three
+Served on the default Flash-Next Coder config of the day (MTP depth 1, int8 KV, two slots, `Q4G_HC=2`), greedy, three
 interleaved boots a form; text compared byte for byte on 10 requests (four short prompts twice, a long prompt twice)
 and on 7 prompts of 744 to 3,351 tokens. Control: 18.77 ms a step at depth 1 (median of 3 boots), 133.1 tok/s total
 with 2 requests. Scripts: `tools/attn/`.
@@ -169,11 +170,11 @@ text identical (10 of 10, 7 of 7).
 ## The 19-20 Dec lever sitting (Radiance 2.10.1, plugins `fd5831c`, `-DQ4G_I8 -DQ4G_I8_MAXM=4`)
 
 Reference for this sitting: v0.1.1's default config with the larger prefix cache and `reasoning-effort: low`, depth 1,
-a 700-token greedy decode at 18.3-18.6 ms a step (363 steps, 1.93 tokens a step, accepted 336/363), conc 2 about 135 tok/s. Text gates: the
-300-token greedy hash `20184dd7630e39e1` and the 600-token `d8754f73b343d67c`. Every A/B below is interleaved
-rounds with the arms rotated, from one build for the arms that compare (a plain rebuild of the same source ran
-0.15 ms a step slower than the served `.so` with no switch on, so never compare across builds). The raw numbers are
-in a ledger on the test host, under the lever names given. No kernel or plugin change here was kept.
+a 700-token greedy decode at 18.3-18.6 ms a step (363 steps, 1.93 tokens a step, accepted 336/363), conc 2 about 135
+tok/s. Text gates: the 300-token greedy hash `20184dd7630e39e1` and the 600-token `d8754f73b343d67c`. Every A/B below
+is interleaved rounds with the arms rotated, from one build for the arms that compare (a plain rebuild of the same
+source ran 0.15 ms a step slower than the served `.so` with no switch on, so never compare across builds). The raw
+numbers are in a ledger on the test host, under the lever names given. No kernel or plugin change here was kept.
 
 Kept, both settings in v0.1.2's default config: the scheduler keys' removal (first row), and the larger host-RAM prefix
 cache (`prefix-cache-mib: 7168`, `prefix-cache-ttl: 0`, `checkpoint-slots: 30`;
@@ -181,7 +182,7 @@ cache (`prefix-cache-mib: 7168`, `prefix-cache-ttl: 0`, `checkpoint-slots: 30`;
 
 | Idea | Switch / how | Result | Why dropped | Code |
 |---|---|---|---|---|
-| Scheduler keys (busy-prefill-chunk 1024, prefill-interleave auto:0.25, prefill-room-gate, preempt-wait-ms 30000) in the Coder YAML | the four YAML keys | A 50K-token prompt landing 3 s into a 600-token decode, 4 rounds: 16.8 chunks/s with the keys, 31.9 without; p99 gap 476 against 227 ms; longest gap 548 against 732 ms | Worse than the defaults on this model. **Kept: removed from the default config in v0.1.2** (Patrick, 19 Dec) | ledger `g2-sched` |
+| Scheduler keys (busy-prefill-chunk 1024, prefill-interleave auto:0.25, prefill-room-gate, preempt-wait-ms 30000) in the Flash-Next Coder YAML | the four YAML keys | A 50K-token prompt landing 3 s into a 600-token decode, 4 rounds: 16.8 chunks/s with the keys, 31.9 without; p99 gap 476 against 227 ms; longest gap 548 against 732 ms | Worse than the defaults on this model. **Kept: removed from the default config in v0.1.2** (Patrick, 19 Dec) | ledger `g2-sched` |
 | Verify attention as one-row queries | `Q4G_ATTN_ROWS=1` | Two rounds looked 2 ms faster at 128K and 249K; 6 interleaved rounds: 128K 24.95 against 24.98 ms, 249K 30.78 against 30.77; text identical, 300-token hash identical in 12 boots | Noise: the first boot of each arm ran 0.7-1.2 ms slow | ledger `g3-rows` |
 | Host pool page-locked in the harness | `prlimit` memlock raised for the test shell (it capped at 4.9 GiB so the 9.15 GiB pool was half locked) | 5 rounds: 18.77 locked against 18.55 capped, 1K context 18.96 against 18.98, 128K 25.49 against 24.95; inside the spread | No effect, so earlier lever numbers are not distorted by the cap | ledger `g4-pin` |
 | Needle test through the host tier | `build/levers/needle.py` | Message hashes identical after eviction from VRAM and reload from the host tier (98K `c8a6a3c159c2`, 248K `82e72df63a09`; 96K of 98K tokens from cache) | A correctness gate that passed, not a lever | not in the ledger |
@@ -193,13 +194,13 @@ cache (`prefix-cache-mib: 7168`, `prefix-cache-ttl: 0`, `checkpoint-slots: 30`;
 | Verify attention profile (traced, depth 1 against depth 0, frozen document at 1K / 32K / 128K / 246K) | `rocprofv3` kernel traces | ms a step d1 18.81 / 22.22 / 25.54 / 29.55, d0 15.09 / 16.5 / 17.61 / 19.39; the attention kernels cost the same at both depths (+0.14 ms on the critical path at 246K); the extra is in the `gg_i8` expert kernels, +6.2 ms a step at 246K and +1.9 ms at 1K | Not a lever: it located the cost. Verify attention is not it | ledger `g8-vattn` |
 | Expert kernel slowdown with context: does the KV scan evict expert weights from cache or TLB | `moe_bench` with `EXPERT_DECOY_MB` and `EXPERT_FIXED` (a scan of n MB before every launch) | iq2_s 1280x2560, 2 rows, 20 experts: after 0.25 / 1 / 4 / 6 GB scans the kernel moved +0.1..+4.9 / -2.3..+2.0 / -1.0 / +0.3 µs on 67-72 µs alone | Eviction refuted (at most 0.4 ms a step of the 6.2). The bench keeps every expert in VRAM, so it could not show the likely cause, experts read from host RAM: see "Why decode slows with context" below | `patches/dec19-moe-bench-decoy.patch`; ledger `g11-expert-ctx` and its correction |
 | R1, kernel arguments in host memory (ReBAR off): skip the post-wait scalar flush on dense rows | `Q4G_WAITVEC=1` | Microbench: dependent tiny kernels 2.9 µs with or without the flush, `HIP_FORCE_DEV_KERNARG` 0 or 1 alike; a refetch after the flush costs 0.85 µs a kernel. 4 rounds against control (control drifted 18.26 to 18.43): W 18.365, S 18.39; W minus control +0.08 -0.02 -0.07 -0.06 | Noise (median -0.04); text and acceptance identical; no `chain_scalar_audit` in this tree, so not safe-audited either | `patches/dec19-launch-and-lds-switches.patch`; ledger `r1-kernarg` |
-| R2, `rad-tune` on the Coder's shapes | tuned file in a scratch home | 23 shapes, all on Radiance's own GEMMs (bf16 m16 and m64, lm-head w2a8, rowtopk), none of the plugin's kernels; 18.375 against 18.39 ms | Rejected: the tuned file changes the text (300-token `3b719cc1dbe8efe0`, 600-token `50f5372dcc8b54aa`, accepted 333/366) because it picks split-K widths, and gains nothing | ledger `r2-radtune` |
+| R2, `rad-tune` on Flash-Next Coder's shapes | tuned file in a scratch home | 23 shapes, all on Radiance's own GEMMs (bf16 m16 and m64, lm-head w2a8, rowtopk), none of the plugin's kernels; 18.375 against 18.39 ms | Rejected: the tuned file changes the text (300-token `3b719cc1dbe8efe0`, 600-token `50f5372dcc8b54aa`, accepted 333/366) because it picks split-K widths, and gains nothing | ledger `r2-radtune` |
 | R4, lossless repack of the hc weights (exponent window) | standalone ceiling test only | Exponent entropy 2.7-3.3 bits of 8; the hc tensors 1.292 GB, ideal 0.876 GB. A 13.33-bit form (8-bit sign and mantissa plane plus a 5-bit exponent window, no escapes): hc_down shape 14.42 to 13.78 µs (-4 %), hc_up shape 14.36 to 12.18 µs (-15 %), about 0.27 ms a step (1.5 %) at best | Not built: a per-tensor window misses 0.85 % of values and 1.6 % of 64-value groups spread over 32 exponents, so it needs an escape path, a second 0.88 GB copy of the hc tensors out of KV capacity, and new read_aw and up_mix kernels. Reopen only if the engine can lay the hc weights out at load | `patches/hc-exponent-repack-ceiling.hip`; ledger `r4-hcrepack` |
 | R5, per-shape dense forms (rows a wave) | bench `gemv_so_bench` on the served `.so`; then `Q4G_GV_RPW_M2_IQ4XS=1` | Bench: only iq4_xs at 2 rows with 2 weight rows a wave wins (-1.69 / -3.57 / -4.36 µs at N 6144 / 10240 / 12288, about 0.09 ms a step); everything else under 0.7 µs; W4 never. Served, 4 rounds, same build: switch on minus off +0.17 +0.04 +0.09 +0.05 (median +0.07 ms); text and acceptance identical in 12 boots | Slower in the chain than in the bench. Not served | `patches/dec19-launch-and-lds-switches.patch`; ledger `r5-pershape`, `r5-iq4xs-rpw2` |
 | R6, activation-stage LDS caps the waves | `Q4G_LDS_PAD` probe; `Q4G_XBF16=1` (bf16 staging, widened on read) | Occupancy by LDS is real: iq4_xs N=10240 at 2 rows 47.7 / 51.9 / 59.2 / 76.4 µs at +0 / 8 / 16 / 32 KB. The bf16 form gives the same bits (36 checksums) but is slower where it matters (48.19 to 54.31 µs at N=10240, 31.85 to 38.19 at N=6144) | Slower; not served | `patches/dec19-launch-and-lds-switches.patch`; ledger `r6-lds` |
 
-The same two days also settled these. Served figures are medians of interleaved boots, and text was byte-identical unless
-the row says otherwise:
+The same two days also settled these. Served figures are medians of interleaved boots, and text was byte-identical
+unless the row says otherwise:
 
 | Idea | Switch / how | Result | Why dropped |
 |---|---|---|---|
@@ -215,7 +216,7 @@ the row says otherwise:
 | Row blocks of the prompt expert GEMM | 2 or 4 tiles a block instead of 3 | 2 tiles 3-4 % slower, 4 tiles 1-2 % slower. That kernel is 52 % of prefill time | 3 is best |
 | Three and four requests at once | i8m16 build, four slots | 158-160 tok/s in total at four, against 128-142 at two ([CONCURRENCY.md](../CONCURRENCY.md#three-and-four-requests-19-dec-2026)) | Small gain, half the context |
 | `Q4G_I8_UNIP=1` again | | 18.23 against 18.17 ms | No gain |
-| Retraining the MTP head on the Coder | sized only | Guess: 3-8 points of acceptance (2-5 %). 8M tokens of hidden states are about 40 GB | Not started: it needs a training setup |
+| Retraining the MTP head on Flash-Next Coder | sized only | Guess: 3-8 points of acceptance (2-5 %). 8M tokens of hidden states are about 40 GB | Not started: it needs a training setup |
 
 What the sitting shows: nothing in the launch path, the compiler setting or the dense forms is worth serving; the
 candidates that looked 0.1-0.3 ms better in a bench came out level or slower in the chain, or were not built.

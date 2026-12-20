@@ -4,8 +4,8 @@ The pack is the Radiance container the server reads. One script makes either mod
 
 | model | GGUF | pack, in `build/model/` |
 |---|---|---|
-| Coder, IQ1_M | 59 GB | `qwen3.8-flash-next-coder-iq1_m.rad`, 61 GB |
-| unpruned Flash-Next, IQ3_S | 84 GB | `qwen3.8-flash-next-iq3_s.rad`, 87 GB |
+| Flash-Next Coder, IQ1_M | 59 GB | `qwen3.8-flash-next-coder-iq1_m.rad`, 61 GB |
+| Flash-Next, IQ3_S | 84 GB | `qwen3.8-flash-next-iq3_s.rad`, 87 GB |
 
 It holds the GGUF's own blocks (nothing is
 requantised), the tokenizer and chat template from the GGUF's metadata, the vision tower from the mmproj,
@@ -15,7 +15,8 @@ Check the model licences in `THIRD_PARTY.md` first. A pack holds the weights, so
 
 ## 1. Download
 
-From <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF>, into one folder (MODELDIR):
+For Flash-Next Coder, from <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF>, into one folder
+(MODELDIR):
 
 - the two IQ1_M shards, `...IQ1_M-00001-of-00002.gguf` and `...IQ1_M-00002-of-00002.gguf` (about 59 GB)
 - `mmproj-Qwen3.8-Flash-Next-BF16.gguf`
@@ -28,7 +29,7 @@ hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF --include 'IQ1_M/*
 mv MODELDIR/IQ1_M/*.gguf MODELDIR/
 ```
 
-For the unpruned model, from <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF>, into a folder of its own:
+For Flash-Next, from <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF>, into a folder of its own:
 
 ```
 hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF --include 'IQ3_S/*.gguf' 'mmproj-*BF16*' --local-dir MODELDIR
@@ -48,15 +49,15 @@ and only its head is used, so this fetches the head alone (1.6 GB):
 python3 tools/fetch_mtp_head.py DONOR.rad
 ```
 
-The result is a sparse file: `ls -l` shows 122 GB, `du` 1.6 GB. Its byte ranges are pinned to one revision and checked by
-sha256. Keep it on a filesystem with sparse files (ext4, xfs, btrfs). The whole `.rad` file, or a pack this script made
-earlier, also works as the donor. It can be deleted afterwards.
+The result is a sparse file: `ls -l` shows 122 GB, `du` 1.6 GB. Its byte ranges are pinned to one revision and checked
+by sha256. Keep it on a filesystem with sparse files (ext4, xfs, btrfs). The whole `.rad` file, or a pack this script
+made earlier, also works as the donor. It can be deleted afterwards.
 
 ## 3. Pack
 
-Needs `tools/build.sh` first, or the prebuilt tarball's `convert/build` copied into the clone as `build`. CPU only,
-in the stock runtime image. The converter runs in a 4 GB container and needs well under 1 GB of its own; on the test host
-the Coder's conversion took 18 minutes, reading an SSD and writing a hard disk.
+Needs `tools/build.sh` first, or the prebuilt tarball's `convert/build` copied into the clone as `build`. CPU only, in
+the stock runtime image. The converter runs in a 4 GB container and needs well under 1 GB of its own; on the test host
+Flash-Next Coder's conversion took 18 minutes, reading an SSD and writing a hard disk.
 
 ```
 tools/pack.sh MODELDIR DONOR.rad
@@ -77,10 +78,10 @@ What it does:
    `build/pack/pack.sha256` holds its hash.
 
 **A pack that v0.1.2's `tools/pack.sh` made from the sparse donor is broken:** some of its weights are zeros, and the
-model writes gibberish. Build it again. To check a pack, run `rad-info -v PACK.rad > PACK.list` in the runtime image and
-then `python3 tools/check_pack.py PACK.list PACK.rad`. A pack made from the whole 122 GB donor doesn't have the
-zeros (the Coder and the donor share those weights), but its head's norm gains lack the +1, so its drafts are rarely
-accepted and it decodes slower; `check_pack.py` doesn't see that.
+model writes gibberish. Build it again. To check a pack, run `rad-info -v PACK.rad > PACK.list` in the runtime image
+and then `python3 tools/check_pack.py PACK.list PACK.rad`. A pack made from the whole 122 GB donor doesn't have the
+zeros (Flash-Next Coder and the donor share those weights), but its head's norm gains lack the +1, so its drafts are
+rarely accepted and it decodes slower; `check_pack.py` doesn't see that.
 
 It never overwrites a pack: move the old one aside first. `tools/pack.sh MODELDIR --no-mtp` packs without the
 head, for the configs that don't draft. A third argument writes the pack somewhere else.

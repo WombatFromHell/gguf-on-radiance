@@ -2,8 +2,8 @@
 # tools/serve_default.sh [coder | flash-next] [--bg | --check]: serve a model's default config on the served build, with
 # the switches in serve/coder-default.env. Listens on 127.0.0.1:5810; nothing else may use the card.
 #
-#   coder        (default) Coder IQ1_M, serve/coder-default.yaml: two requests at once, 262,144 tokens of context each
-#   flash-next   the unpruned model, IQ3_S, serve/flash-next-iq3s.yaml: one request at a time, 262,144 tokens, a 40 GB machine
+#   coder        (default) Flash-Next Coder, serve/coder-default.yaml: two requests at once, 262,144 tokens of context each
+#   flash-next   Flash-Next, serve/flash-next-iq3s.yaml: one request at a time, 262,144 tokens, a 40 GB machine
 #
 #   (no option)  foreground; stop with Ctrl-C or `podman stop q4g-serve`
 #   --bg         background: log in build/serve-default.log, returns once /health answers (up to 6 minutes)

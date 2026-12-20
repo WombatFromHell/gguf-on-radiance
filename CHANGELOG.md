@@ -15,15 +15,16 @@ second model. The plugin code is v0.1.1's.
   ([docs/PACK.md](docs/PACK.md#3-pack)).
 - `tools/pack.sh` stops if the converter copies anything else from the donor, or if a weight of the finished pack is
   all zeros (`tools/check_pack.py`, which also checks an existing pack).
-- The unpruned Flash-Next, IQ3_S: `tools/pack.sh` packs it, `tools/serve_default.sh flash-next` serves it, one request at
-  a time with up to 256K tokens on a 40 GB machine ([docs/UNPRUNED.md](docs/UNPRUNED.md)).
+- Flash-Next, the unpruned model, as IQ3_S: `tools/pack.sh` packs it, `tools/serve_default.sh flash-next` serves it,
+  one request at a time with up to 256K tokens on a 40 GB machine ([docs/UNPRUNED.md](docs/UNPRUNED.md)).
 - [docs/SERVE.md](docs/SERVE.md#how-much-ram): how much RAM each model needs, by context and KV format.
 - `tools/pack.sh` runs the converter in 4 GB of RAM instead of 24, and without its error report.
 
 ## v0.1.2 (20 Dec 2026)
 
-For Radiance 2.10.1 (plugin ABI 51), gfx1201. [Release notes](docs/releases/v0.1.2.md). A QA release: fixes to the default
-config, the pack tools and the documentation. The plugin code is v0.1.1's, and a short request decodes at the same speed.
+For Radiance 2.10.1 (plugin ABI 51), gfx1201. [Release notes](docs/releases/v0.1.2.md). A QA release: fixes to the
+default config, the pack tools and the documentation. The plugin code is v0.1.1's, and a short request decodes at the
+same speed.
 
 - The four prefill scheduling keys are out of the default config: with them a stream decoded at about half the rate
   while another request's long prompt was read (16.8 against 31.9 chunks/s).
@@ -36,7 +37,8 @@ config, the pack tools and the documentation. The plugin code is v0.1.1's, and a
 - Documentation reviewed: corrected disk space, download and benchmark instructions, measured
   figures for long contexts and for three and four requests, and old run sheets marked as records.
 - [docs/attempts/README.md](docs/attempts/README.md): the 19-20 Dec round of speed ideas, none kept.
-- `tools/attn/` and the last unmerged experiments' code moved into the repository from their branches, which are retired.
+- `tools/attn/` and the last unmerged experiments' code moved into the repository from their branches, which are
+  retired.
 
 ## v0.1.1 (18 Dec 2026)
 
