@@ -3,7 +3,10 @@
 One entry per release. Each release's notes (what is in it, what was checked, the known limits) are in
 `docs/releases/`; what was tried and dropped along the way is in [docs/attempts/README.md](docs/attempts/README.md).
 
-## Unreleased
+## v0.1.3 (20 Dec 2026)
+
+For Radiance 2.10.1 (plugin ABI 51), gfx1201. [Release notes](docs/releases/v0.1.3.md). Fixes the pack script and adds a
+second model. The plugin code is v0.1.1's.
 
 - **`tools/pack.sh` built a broken pack from the donor `tools/fetch_mtp_head.py` makes.** The converter copied every
   matching weight from the donor, not only the draft head; outside the head that file is empty, so part of the
@@ -12,7 +15,10 @@ One entry per release. Each release's notes (what is in it, what was checked, th
   ([docs/PACK.md](docs/PACK.md#3-pack)).
 - `tools/pack.sh` stops if the converter copies anything else from the donor, or if a weight of the finished pack is
   all zeros (`tools/check_pack.py`, which also checks an existing pack).
-- `tools/pack.sh` takes any two-shard GGUF of the model, not only the one named IQ1_M.
+- The unpruned Flash-Next, IQ3_S: `tools/pack.sh` packs it, `tools/serve_default.sh flash-next` serves it, one request at
+  a time with up to 256K tokens on a 40 GB machine ([docs/UNPRUNED.md](docs/UNPRUNED.md)).
+- [docs/SERVE.md](docs/SERVE.md#how-much-ram): how much RAM each model needs, by context and KV format.
+- `tools/pack.sh` runs the converter in 4 GB of RAM instead of 24, and without its error report.
 
 ## v0.1.2 (20 Dec 2026)
 

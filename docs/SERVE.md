@@ -6,8 +6,11 @@ tools/serve_default.sh --bg       # background; returns once /health answers, lo
 tools/serve_default.sh --check    # the engine checks the config and the pack, then exits
 ```
 
-The server listens on `127.0.0.1:5810` only and serves the model as `qwen3.8-flash-next-coder` through
-Radiance's OpenAI-compatible API. Nothing else may use the card while it runs.
+`tools/serve_default.sh flash-next` serves the unpruned model's IQ3_S pack instead, with the same options; its config is
+`serve/flash-next-iq3s.yaml` ([UNPRUNED.md](UNPRUNED.md)).
+
+The server listens on `127.0.0.1:5810` only and serves the model as `qwen3.8-flash-next-coder` (or `qwen3.8-flash-next`)
+through Radiance's OpenAI-compatible API. Nothing else may use the card while it runs.
 
 `MODEL=PATH` serves another pack, `Q4G_HOME=DIR` another plugin build (`tools/build.sh` makes
 `build/release/radiance_home`). `Q4G_ENV` adds `podman` flags.
@@ -63,6 +66,47 @@ passed to the container with `podman --env-file`.
   snapshots, the 857 MiB vision tower and the 322 MiB token embedding), and the page cache that holds as much of the
   26.8 GiB n-gram table as fits. Pinning more leaves less page cache: with a 20 GiB expert pool, prompts ran 10-20 %
   slower. On a host with less RAM, lower `prefix-cache-mib` first (3563 holds one full session).
+
+## How much RAM
+
+Approximate figures for one 32 GB R9700. Each cell is the GiB of experts that have to sit in host RAM (`host-pool-mib`
+must be at least that, times 1024), and in brackets the GiB of RAM the whole machine should have.
+
+| model | `kv-cache-dtype` | 32K | 64K | 128K | 256K | two at 256K |
+|---|---|---|---|---|---|---|
+| Coder IQ1_M | `i8` | 0.5 (9) | 0.5 (9) | 1.0 (9) | 3.2 (11) | 7.3 (15) |
+| Coder IQ1_M | `i6r` | 0.5 (9) | 0.5 (9) | 0.6 (9) | 2.4 (10) | 5.5 (14) |
+| Coder IQ1_M | `i4r` | 0.5 (9) | 0.5 (9) | 0.5 (9) | 1.5 (10) | 3.7 (12) |
+| unpruned IQ3_S | `i8` | 24.1 (32) | 24.7 (33) | 25.7 (34) | 27.9 (36) | 31.6* (40) |
+| unpruned IQ3_S | `i6r` | 24.0 (32) | 24.5 (33) | 25.3 (33) | 27.0 (35) | 30.0* (38) |
+| unpruned IQ3_S | `i4r` | 23.9 (32) | 24.2 (32) | 24.9 (33) | 26.2 (34) | 28.3 (36) |
+
+- The expert figures are what Radiance itself worked out at startup for that config on the test host (20 Dec 2026). The
+  machine figures add 2.7 GiB of other pinned memory (vision tower, token embedding, a 1 GiB prefix cache, 4
+  snapshots), the 4 GiB Radiance wants left over (`host-headroom-mib`), and 1.4 GiB for the system. Bigger caches add
+  their own size. The two marked * are extrapolated: they need more RAM than the test host has.
+- A "32 GB" machine shows about 31 GiB, a "16 GB" one about 15.3, so IQ3_S doesn't fit a 32 GB machine with Radiance's
+  usual margin, even at 32K. The smallest machine the Coder was run on is 16 GB.
+- More RAM than this isn't wasted: what is free caches the n-gram table.
+
+**Context per token.** The KV cache takes 13.9 KiB a token as `i8`, 10.7 as `i6r` and 7.4 as `i4r`, for both models. A
+smaller format leaves more of the card to the experts. On the Coder, with two requests of 216K and 245K tokens, all
+three formats found a code hidden in each prompt, and short requests ran at 76-89 tok/s with no clear order between
+them. The effect on quality has not been measured; the configs ship with `i8`.
+
+Configs that were run, the smaller machines simulated by locking part of the test host's RAM:
+
+| machine | model and config | result |
+|---|---|---|
+| 32 GB | Coder, the default config | works; 9 GiB left over with both requests near full context |
+| 24 GB | Coder, the default config | Radiance refuses to start and says why |
+| 24 GB | Coder, `prefix-cache-mib: 1024`, `checkpoint-slots: 6` | works, same two long requests |
+| 16 GB | Coder, `prefix-cache-mib: 256`, `checkpoint-slots: 2`, `host-pool-mib: 8704`, `vision-tower-placement: vram` | works, same two long requests; short requests 15-25 % slower |
+| 40 GB | IQ3_S, two requests sharing about 390K tokens of `i8` KV | works; about 4 GiB left over |
+| 32 GB | IQ3_S, one request at 256K, `i4r`, `host-pool-mib: 26880`, the two small caches above, `host-headroom-mib: 1024` under `memory:` | Radiance accepts the config; not run further, and it leaves almost nothing free |
+
+With `i4r` and `host-pool-mib: 29184`, IQ3_S has room for two requests at 256K on a 40 GB machine (accepted by Radiance,
+not run further).
 
 ## Other switches
 

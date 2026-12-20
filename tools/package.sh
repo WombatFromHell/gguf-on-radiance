@@ -13,7 +13,7 @@ rm -rf dist; t=dist/$name; mkdir -p "$t/convert/build/cmake" "$t/serve"
 cp -r build/release/radiance_home "$t/"
 cp -r build/cmake/radiance_home "$t/convert/build/cmake/"
 cp -r build/stub_home "$t/convert/build/"
-cp serve/coder-default.yaml serve/coder-default.env "$t/serve/"
+cp serve/coder-default.yaml serve/flash-next-iq3s.yaml serve/coder-default.env "$t/serve/"
 cp LICENSE LICENSE.llama-cpp NOTICE NOTICE.radiance THIRD_PARTY.md "$t/"
 cp "docs/releases/$ver.md" "$t/RELEASE-NOTES.md"
 python3 -I - "$t" "$ver" "$commit" "$rad" "$radcommit" "$abi" <<'PY'

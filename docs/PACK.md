@@ -1,7 +1,13 @@
 # Building the model pack
 
-The pack is the Radiance container the server reads:
-`build/model/qwen3.8-flash-next-coder-iq1_m.rad`, about 61 GB (57 GiB). It holds the GGUF's own blocks (nothing is
+The pack is the Radiance container the server reads. One script makes either model's:
+
+| model | GGUF | pack, in `build/model/` |
+|---|---|---|
+| Coder, IQ1_M | 59 GB | `qwen3.8-flash-next-coder-iq1_m.rad`, 61 GB |
+| unpruned Flash-Next, IQ3_S | 84 GB | `qwen3.8-flash-next-iq3_s.rad`, 87 GB |
+
+It holds the GGUF's own blocks (nothing is
 requantised), the tokenizer and chat template from the GGUF's metadata, the vision tower from the mmproj,
 a 26.8 GiB n-gram table that the server reads from disk, and the MTP draft head.
 
@@ -22,6 +28,15 @@ hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF --include 'IQ1_M/*
 mv MODELDIR/IQ1_M/*.gguf MODELDIR/
 ```
 
+For the unpruned model, from <https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF>, into a folder of its own:
+
+```
+hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF --include 'IQ3_S/*.gguf' 'mmproj-*BF16*' --local-dir MODELDIR
+mv MODELDIR/IQ3_S/*.gguf MODELDIR/
+```
+
+The n-gram shard (28.8 GB) and the mmproj are the same files in both repositories.
+
 ## 2. The MTP head donor
 
 The GGUF has no MTP head. The default config drafts with the head from StillDeadcode's Flash-Next IQR-V4
@@ -40,7 +55,8 @@ earlier, also works as the donor. It can be deleted afterwards.
 ## 3. Pack
 
 Needs `tools/build.sh` first, or the prebuilt tarball's `convert/build` copied into the clone as `build`. CPU only,
-in the stock runtime image: about 40 minutes, 24 GB of RAM for the container.
+in the stock runtime image. The converter runs in a 4 GB container and needs well under 1 GB of its own; on the test host
+the Coder's conversion took 18 minutes, reading an SSD and writing a hard disk.
 
 ```
 tools/pack.sh MODELDIR DONOR.rad

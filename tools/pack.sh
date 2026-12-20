@@ -1,17 +1,20 @@
 #!/bin/bash
 # tools/pack.sh: build the model pack, the Radiance container the server reads, from the GGUF.
-# CPU only, in the stock runtime image: about 40 minutes, 24 GB of RAM for the container, about 61 GB written.
+# CPU only, in the stock runtime image: about 20-40 minutes for the Coder on an SSD, more on a hard disk. The container is
+# limited to 4 GB of RAM (PACK_MEMORY). About 61 GB written for the Coder IQ1_M and 87 GB for the unpruned IQ3_S.
 #
 #   tools/pack.sh MODELDIR DONOR.rad [OUT.rad]
 #   tools/pack.sh MODELDIR --no-mtp  [OUT.rad]
 #
-# MODELDIR holds the two IQ1_M shards and mmproj-Qwen3.8-Flash-Next-BF16.gguf (docs/PACK.md says where from).
-# DONOR.rad is a Radiance container that already holds the Flash-Next MTP draft head: tools/fetch_mtp_head.py
-# downloads one (1.6 GB), or a pack this script made before. Only the head comes from it: its quantised weights are reused by
-# rad-convert --reuse (tools/changed.py keeps it from taking anything else), its plain bf16 weights are copied into the skeleton (norm gains +1, tools/drafter.py;
-# a pack of ours already stores them so, and they are then copied as they are).
+# MODELDIR holds the GGUF's two shards (the Coder IQ1_M or the unpruned IQ3_S) and
+# mmproj-Qwen3.8-Flash-Next-BF16.gguf (docs/PACK.md says where from). DONOR.rad is a Radiance container that already
+# holds the Flash-Next MTP draft head: tools/fetch_mtp_head.py downloads one (1.6 GB), or a pack this script made
+# before. Only the head comes from it: its quantised weights are reused by rad-convert --reuse (tools/changed.py
+# keeps it from taking anything else), its plain bf16 weights are copied into the skeleton (norm gains +1,
+# tools/drafter.py; a pack of ours already stores them so, and they are then copied as they are).
 # --no-mtp packs without the head; the default config (MTP depth 1) then can't draft.
-# OUT.rad defaults to build/model/qwen3.8-flash-next-coder-iq1_m.rad, the path every serve script reads.
+# OUT.rad defaults to build/model/qwen3.8-flash-next-coder-iq1_m.rad or qwen3.8-flash-next-iq3_s.rad, the paths the
+# serve scripts read.
 #
 # Needs tools/build.sh first (build/cmake and build/stub_home). Writes build/pack/: skel/, the logs, and
 # donor.list. A plan-only pass runs first, so a rule the plugins refuse stops before anything is written. The
@@ -30,7 +33,12 @@ mm=$mdir/mmproj-Qwen3.8-Flash-Next-BF16.gguf
 [ -f "$mm" ] || die "no mmproj-Qwen3.8-Flash-Next-BF16.gguf in $mdir"
 donor=""; [ "$2" = --no-mtp ] || donor=$(realpath "$2")
 [ -z "$donor" ] || [ -f "$donor" ] || die "no donor container at $2"
-out=${3:-$here/build/model/qwen3.8-flash-next-coder-iq1_m.rad}
+case $(basename "$gguf") in          # the names the serve configs read
+  *IQ1_M*) name=qwen3.8-flash-next-coder-iq1_m ;;
+  *IQ3_S*) name=qwen3.8-flash-next-iq3_s ;;
+  *) name=$(basename "$gguf" -00001-of-00002.gguf) ;;
+esac
+out=${3:-$here/build/model/$name.rad}
 mkdir -p "$(dirname "$out")"; out=$(realpath "$out")
 [ ! -e "$out" ] || die "$out exists; move it aside first (nothing is overwritten)"
 [ -d "$here/build/cmake/radiance_home" ] && [ -d "$here/build/stub_home" ] || die "run tools/build.sh first"
@@ -53,12 +61,12 @@ fi
 echo "== skeleton"
 python3 -I "$here/tools/skeleton.py" "$gguf" "$work/skel" --mmproj "$mm" --src-path "/m/$(basename "$gguf")" "${mtp[@]}"
 
-convert() {  # convert LOG [extra rad-convert options]
+convert() {  # convert LOG [extra rad-convert options]. --no-error: nothing is requantised, so there is no error to report
   local log=$1; shift
-  podman run --rm --network none --memory 24g --name q4g-pack --entrypoint /opt/radiance/bin/rad-convert \
+  podman run --rm --network none --memory "${PACK_MEMORY:-4g}" --name q4g-pack --entrypoint /opt/radiance/bin/rad-convert \
       -v "$here/build:/b:ro" -v "$work:/w" -v "$mdir:/m:ro" -v "$(dirname "$out"):/o" "${dmount[@]}" \
       -e RADIANCE_HOME=$HOMES $IMAGE \
-      /w/skel --recipe /w/skel/recipe.txt --cpu "${reuse[@]}" -o "/o/$(basename "$out")" "$@" > "$log" 2>&1
+      /w/skel --recipe /w/skel/recipe.txt --cpu --no-error "${reuse[@]}" -o "/o/$(basename "$out")" "$@" > "$log" 2>&1
 }
 echo "== plan (no writes)"
 reused=("${reuse[@]}"); reuse=()      # the plan maps every weight to what it reads; only the real run needs the donor
@@ -67,7 +75,7 @@ if [ -n "$donor" ]; then
   python3 -I "$here/tools/changed.py" "$work/sources.jsonl" "$work/donor.list" "$work/changed.txt" > "$work/reused"
   reuse=("${reused[@]}")
 fi
-echo "== convert (about 40 minutes)"
+echo "== convert (progress in $work/convert.log)"
 convert "$work/convert.log" || die "conversion failed; see $work/convert.log"
 
 if [ -n "$donor" ]; then   # the head's quantised weights and nothing else (--changed, above)

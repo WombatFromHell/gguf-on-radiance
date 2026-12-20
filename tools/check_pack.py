@@ -42,7 +42,8 @@ def main():
     if not weights:
         sys.exit(f"{sys.argv[1]}: no weights listed (it wants rad-info -v)")
     with open(sys.argv[2], "rb", buffering=0) as f:
-        bad = [name for name, (offset, size) in weights.items() if empty(f, offset, size)]
+        order = sorted(weights.items(), key=lambda w: w[1])     # in file order, for a hard disk
+        bad = [name for name, (offset, size) in order if empty(f, offset, size)]
     if bad:
         sys.exit(f"{sys.argv[2]}: {len(bad)} of {len(weights)} weights are all zeros, such as {', '.join(bad[:5])}")
     print(f"{len(weights)} weights, none of them empty")
