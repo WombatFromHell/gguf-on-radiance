@@ -70,15 +70,19 @@ passed to the container with `podman --env-file`.
 
 ## How much RAM
 
-How many requests fit at once, each with a full 256K-token context, on one 32 GB R9700:
+What fits at once on one 32 GB R9700, as requests x context:
 
 | model | KV cache format | 16 GB RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
 |---|---|---|---|---|---|---|---|
-| Flash-Next Coder | `i8` (default) | 2 | 3 | 4 | 4 | 4 | 4 |
-| Flash-Next Coder | `i6r`, `i4r` | 2 | 4 | 4 | 4 | 4 | 4 |
-| Flash-Next | `i8` (default) | - | - | - | 1 | 3 | 4 |
-| Flash-Next | `i6r` | - | - | - | 1 | 4 | 4 |
-| Flash-Next | `i4r` | - | - | - | 2 | 4 | 4 |
+| Flash-Next Coder | `i8` (default) | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | `i6r`, `i4r` | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | `i8` (default) | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
+| Flash-Next | `i6r` | - | - | - | 1 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | `i4r` | - | - | - | 2 x 256K | 4 x 256K | 4 x 256K |
+
+That includes each request's GDN state (219 MiB, in the KV pool), 4 GDN snapshots in RAM (`checkpoint-slots`, 111 MiB
+each) and a 1 GiB prefix cache. Flash-Next Coder's shipped config has bigger caches, 30 snapshots and 7 GiB, about 9 GiB
+more. They fit from 32 GB up, except with 4 x 256K in `i8` on 32 GB; on less, use the smaller caches below.
 
 The table stops at 4; more was never tried. The released plugins' fast kernels cover two requests at once. Three or four
 need the 16-row build to keep their speed: on Flash-Next Coder, four gave 158-160 tok/s in total against 128-142 for two
