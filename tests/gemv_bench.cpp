@@ -2,7 +2,7 @@
  * own entry point (q4g_gemm_nt_ggml), outside the server, and check that B6's load placements (Q4G_GV_EARLY,
  * Q4G_GV_NEXT) give the same bits as the kernel as it was.
  *   gemv_bench TYPE N K M [PF...]        e.g. q4_K 6144 2560 1        (PF list default: 0 1 2 3)
- * TYPE: q4_K iq4_xs iq4_nl. Random blocks of the real shape with small f16 scales; enough copies of the weight that
+ * TYPE: any dense type of tests/block_scales.h. Random blocks of the real shape with small f16 scales; enough copies of the weight that
  * a launch reads one the Infinity Cache does not hold (>= 256 MB in all, a fresh copy a launch); four activation
  * sets of gaussian bf16. For each PF (gg_gemv_kernel's bit set, 0 = the kernel before B6) it prints
  *   checksum PF=p HASH  (FNV-1a over the bf16 outputs of the four activation sets on two weight copies)
@@ -17,6 +17,7 @@
 #include <random>
 #include <vector>
 #include "q4g_wmma.h"
+#include "block_scales.h"
 
 extern "C" int q4g_gemm_nt_ggml(const RadArgs* a, RadStream s);
 extern int q4g_gv_pf;      /* B6's bit set, as Q4G_GV_EARLY / Q4G_GV_NEXT set it at load */
@@ -29,14 +30,9 @@ int main(int argc, char** argv) {
     if (argc < 5) { std::fprintf(stderr, "usage: gemv_bench TYPE N K M [PF... | env]\n"); return 1; }
     const char* ty = argv[1];
     const int N = std::atoi(argv[2]), K = std::atoi(argv[3]), M = std::atoi(argv[4]);
-    int qk = 256, bb = 0, nscale = 1;           /* nscale: f16 scales at the head of a block (q4_K: d, dmin) */
-    if (!std::strcmp(ty, "q4_K")) { bb = 144; nscale = 2; }
-    else if (!std::strcmp(ty, "iq4_xs")) bb = 136;
-    else if (!std::strcmp(ty, "iq4_nl")) { qk = 32; bb = 18; }
-    else if (!std::strcmp(ty, "q5_K")) { bb = 176; nscale = 2; }      /* K56 */
-    else if (!std::strcmp(ty, "q6_K")) { bb = 210; nscale = 1; }      /* K56: its f16 d is at byte 208 (doff) */
-    else { std::fprintf(stderr, "type? (q4_K iq4_xs iq4_nl q5_K q6_K)\n"); return 1; }
-    const int doff = !std::strcmp(ty, "q6_K") ? 208 : 0;
+    const BlockType* bt = block_type(ty);
+    if (!bt) { std::fprintf(stderr, "type?\n"); return 1; }
+    const int qk = bt->qk, bb = bt->bb;
     if (N <= 0 || K <= 0 || K % qk || M < 1 || M > 48) { std::fprintf(stderr, "shape? (K a multiple of %d, M 1..48)\n", qk); return 1; }
     /* "env": the one setting Q4G_GV_EARLY / NEXT / TYPES gave at load, with one plain "checksum HASH" line, so a run
      * with the switches off and one with them on can be compared from outside (g9_sitting's dense: lines). */
@@ -59,7 +55,7 @@ int main(int argc, char** argv) {
     for (int c = 0; c < C; ++c) {
         for (size_t i = 0; i < w.size(); i += 8) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; std::memcpy(&w[i], &s, std::min<size_t>(8, w.size() - i)); }
         for (size_t b = 0; b + bb <= w.size(); b += (size_t)bb)
-            for (int j = 0; j < nscale; ++j) { const uint16_t d = 0x2400 + (uint16_t)((b / bb + 7 * j + c) % 0x800); std::memcpy(&w[b + doff + 2 * j], &d, 2); }
+            set_scale(*bt, &w[b], (uint16_t)(0x2400 + (b / bb + c) % 0x800), (uint16_t)(0x2400 + (b / bb + 7 + c) % 0x800));
         HIP(hipMemcpy(dw + (size_t)c * wsz, w.data(), w.size(), hipMemcpyHostToDevice));
     }
     const int XS = 4;

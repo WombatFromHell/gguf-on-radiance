@@ -13,7 +13,8 @@ case $M in 16) MS="1 2 4 8 12 16" ;; *) MS=$(seq -s ' ' 1 "$M") ;; esac
 "$here/tests/rows_check.sh" $D --                 # build once
 st=0
 for rows in $M 2; do
-  for cfg in "iq2_s 1280 2560 3" "iq3_s 1280 2560 3" "iq3_xxs 1280 2560 3" "iq4_nl 2560 640 0" "q2_0 2560 640 0"; do
+  for cfg in "iq2_s 1280 2560 3" "iq3_s 1280 2560 3" "iq3_xxs 1280 2560 3" "iq2_xxs 1280 2560 3" "iq2_xs 1280 2560 3" "iq1_m 1280 2560 3" "q2_0 1280 2560 3" \
+           "iq4_nl 2560 640 0" "q2_0 2560 640 0"; do
     set -- $cfg
     echo "== Q4G_I8_ROWS=$rows $1"
     Q4G_I8=1 Q4G_I8_ROWS=$rows Q4G_I8_HOLD=$4 Q4G_I8_WIDE=1 Q4G_I8_TRI=1 \

@@ -8,7 +8,8 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 D="-DQ4G_I8 -DQ4G_I8_MAXM=4"
 "$here/tests/moe_bench.sh" $D                     # build once
-for cfg in "iq2_s 1280 2560 3" "iq3_s 1280 2560 3" "iq3_xxs 1280 2560 3" "iq4_nl 2560 640 0" "q2_0 2560 640 0"; do
+for cfg in "iq2_s 1280 2560 3" "iq3_s 1280 2560 3" "iq3_xxs 1280 2560 3" "iq2_xxs 1280 2560 3" "iq2_xs 1280 2560 3" "iq1_m 1280 2560 3" "q2_0 1280 2560 3" \
+           "iq4_nl 2560 640 0" "q2_0 2560 640 0"; do
     set -- $cfg; hold=$4
     for m in 1 2 3 4; do
         for q in 0 1; do

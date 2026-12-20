@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
     if (std::fread(h, 8, 6, f) != 6) return 2;
     const int ty = (int)h[0], R = (int)h[3], M = (int)h[4];
     const long long K = h[1], V = h[2], voff = h[5];
-    const long long rb = ty == 0 ? K / 256 * 210 : K / 32 * 34;
+    const long long rb = ty == 1 ? K / 32 * 34 : K / 256 * (ty == 2 ? 176 : ty == 3 ? 136 : 210);   /* q4g_rr::Type */
     std::vector<uint16_t> x((size_t)(M * K));
     std::vector<uint8_t> w((size_t)(V * rb));
     std::vector<int32_t> idx((size_t)M * R);
@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
     const RadTensor ops[6] = { tensor(dx, RAD_BF16, M, K), tensor(dw, RAD_U8, V, rb), tensor(di, RAD_I32, M, R),
                                tensor(di, RAD_I32, M, R), tensor(dv, RAD_F32, M, R), RadTensor{} };
     const RadParam par[] = {
-        { "type", RAD_P_STR, 0, 0, ty == 0 ? "q6_K" : "q8_0", 0 }, { "M", RAD_P_INT, M, 0, nullptr, 0 },
+        { "type", RAD_P_STR, 0, 0, ty == 0 ? "q6_K" : ty == 1 ? "q8_0" : ty == 2 ? "q5_K" : "iq4_xs", 0 }, { "M", RAD_P_INT, M, 0, nullptr, 0 },
         { "R", RAD_P_INT, R, 0, nullptr, 0 }, { "n_vocab", RAD_P_INT, V, 0, nullptr, 0 },
         { "n_embd", RAD_P_INT, K, 0, nullptr, 0 }, { "vocab_off", RAD_P_INT, voff, 0, nullptr, 0 },
         { "dtype", RAD_P_STR, 0, 0, "bf16", 0 } };

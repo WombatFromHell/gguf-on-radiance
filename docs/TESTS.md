@@ -22,7 +22,7 @@ kernels. Several need references you supply: a Radiance v2.9.0 checkout (`RADIAN
 
 | script | needs | checks |
 |---|---|---|
-| `tests/run.sh GGUF`, `tests/decoder_check.sh`, `tests/plan_check.sh`, `tests/tokenizer_check.sh` | CPU, `LLAMA_CPP_DIR`, `RADIANCE_SRC` | import, the block decoders (bit-exact against llama.cpp), the conversion plan, the tokenizer |
+| `tests/run.sh GGUF`, `tests/decoder_check.sh`, `tests/host_check.sh`, `tests/plan_check.sh`, `tests/tokenizer_check.sh` | CPU, `LLAMA_CPP_DIR`, `RADIANCE_SRC` | import, the block decoders (bit-exact against llama.cpp), the int8 dots, prompt fragments and packers, the conversion plan, the tokenizer |
 | `tests/rerank_ref_test.py` (`tests/rerank_ref_test.cpp`) | CPU, a C++ compiler, numpy | the `logit_rerank` rows over q6_K and q8_0 heads: the kernel's order run on the host against a float64 dot product, ties, pads and rescoring in place |
 | `tests/rerank_ref_test.py --gpu tests/rerank_gpu_check.sh` | the card, the SDK image | the same cases on the GPU, which must match the host's run bit for bit, with the head given both as `[rows, row bytes]` and as declared (`[rows, n_embd]`); it must end `all passed` |
 | `tests/wmma_check.sh TYPE...` | the card, `LLAMA_CPP_DIR` | the matrix-core kernels against llama.cpp's dequantiser, plain and expert-routed |
@@ -35,6 +35,7 @@ kernels. Several need references you supply: a Radiance v2.9.0 checkout (`RADIAN
 | script | needs | measures |
 |---|---|---|
 | `tests/moe_bench.sh [i8]`, `tests/moe_bench_ab.sh` | the card | the expert decode kernel outside the server. It passes `Q4G_I8`, `Q4G_I8_HOLD`, `Q4G_I8_TRI`, `Q4G_I8_WIDE` and `Q4G_I8_QUAD` through; without `Q4G_I8=1` an int8 build still times libr4d's exact expert kernels |
+| `SO=PLUGIN.so tests/so_tests.sh TEST ARGS...` (`tests/so_shim.cpp`) | the card, the SDK image | `wmma_check`, `rows_check`, `moe_bench` or `gemv_bench` against a finished plugin, as the engine loads it; no arguments builds them, in half a minute instead of the 40 the kernel files take. `wmma_check` needs `LLAMA_CPP_DIR`. `python3 tests/rerank_ref_test.py --gpu tests/rerank_so_check.sh` does the same for the rescoring rows. The matrix-core cases that call a kernel directly are skipped; the entry-point cases reach the same kernels |
 | `tests/quad_check.sh` | the card | `Q4G_I8_QUAD` (int8 expert passes of 4 token rows, i8m4 build) against passes of 2, every int8 type at 1-4 tokens, with the release forms; each pair must print the same checksum |
 | `tests/rows_check.sh [-D...] -- TYPE N K [TOP_K] [M...]` (`tests/rows_check.cpp`) | the card, the SDK image | whether a token's expert output depends on how many tokens share the step: a routing like the model's, every row of an M-token launch against the same token alone, bit for bit, at M = 1-16, with the experts touched and the time; exit 1 on a difference. `tools/concurrency/rows_checks.sh OUT [MAXM]` runs it on every int8 type with the release forms, at 1-4 rows by default (the two-slot build) |
 | `tests/conc_bench.py ref OUT` / `conc N OUT REF [--stagger S]` | a running server | N requests at once (or S seconds apart, so prompts prefill beside decode in mixed steps): each one's tok/s and text against the same request alone, the total tok/s, drafts accepted, mixed steps ([tools/concurrency/RUNBOOK.md](../tools/concurrency/RUNBOOK.md)) |

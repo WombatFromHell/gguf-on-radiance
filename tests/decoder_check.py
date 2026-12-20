@@ -12,10 +12,13 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TYPES = {  # name: (our enum, ggml type, values a block, bytes a block)
     "q4_K": (0, 12, 256, 144), "iq4_xs": (1, 23, 256, 136), "iq2_s": (2, 22, 256, 82),
     "iq3_s": (3, 21, 256, 110), "q2_0": (4, 42, 64, 18), "iq3_xxs": (5, 18, 256, 98),
+    "iq2_xxs": (6, 16, 256, 66), "iq2_xs": (7, 17, 256, 74), "iq1_m": (8, 29, 256, 56), "q3_K": (9, 11, 256, 110),
+    "q4_0": (10, 2, 32, 18), "q5_0": (11, 6, 32, 22), "iq4_nl": (12, 20, 32, 18), "q5_K": (13, 13, 256, 176),
+    "q6_K": (14, 14, 256, 210),
 }
 
 def build():
-    src = open(f"{root}/plugins/q4g_kernels/q4g_dev.h").read() + open(f"{root}/plugins/q4g_kernels/q4g_kernels.hip").read()
+    src = open(f"{root}/plugins/q4g_kernels/q4g_dev.h").read().replace('#include "q4g_grids.h"', open(f"{root}/plugins/q4g_kernels/q4g_grids.h").read().replace("#pragma once", "")) + open(f"{root}/plugins/q4g_kernels/q4g_kernels.hip").read()
     def cut(a, b):
         i = src.index(a)
         return src[i:src.index(b, i)]
@@ -34,7 +37,13 @@ static inline uint32_t gg_d32a2(const uint8_t* p) { uint32_t v; std::memcpy(&v, 
 static inline uint32_t gg_byte(uint32_t w, int i) { return (w >> (8 * i)) & 0xffu; }
 static inline float __uint_as_float(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }
 static inline uint32_t __float_as_uint(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
-enum : int { GG_Q4_K = 0, GG_IQ4_XS, GG_IQ2_S, GG_IQ3_S, GG_Q2_0, GG_IQ4_NL, GG_IQ3_XXS };
+template <bool NT> static inline uint32_t gg_u16(const uint8_t* p) { return gg_u16(p); }
+template <bool NT> static inline uint32_t gg_u8(const uint8_t* p) { return gg_u8(p); }
+template <bool NT> static inline uint32_t gg_d32a2(const uint8_t* p) { return gg_d32a2(p); }
+template <bool NT> static inline uint32_t gg_d32(const uint8_t* p) { return gg_d32a2(p); }
+static inline int gg_sbyte(uint32_t w, int i) { return (int)(int8_t)(w >> (8 * i)); }
+enum : int { GG_Q4_K = 0, GG_IQ4_XS, GG_IQ2_S, GG_IQ3_S, GG_Q2_0, GG_IQ4_NL, GG_IQ3_XXS, GG_IQ2_S2, GG_Q5_K, GG_Q6_K,
+             GG_IQ2_XXS, GG_IQ2_XS, GG_IQ1_M, GG_Q3_K, GG_Q4_0, GG_Q5_0, GG_Q2_0U };
 """ + tables + h2f + "template <int T> struct Gg;\n" + types + """
 template <int T, int G> static void group(const uint32_t* r, int u, const void* tab, float* y) {
     float w[8];
@@ -43,7 +52,9 @@ template <int T, int G> static void group(const uint32_t* r, int u, const void* 
 }
 template <int T> static void blocks(const uint8_t* b, long n, float* y) {
     const void* tab = T == GG_IQ2_S ? (const void*)kGgIq2sGrid : T == GG_IQ3_S ? (const void*)kGgIq3sGrid
-                                                                              : T == GG_IQ3_XXS ? (const void*)kQgIq3xxsGrid : (const void*)kGgIq4nlValues;
+                                                                              : T == GG_IQ3_XXS ? (const void*)kQgIq3xxsGrid
+        : T == GG_IQ2_XXS ? (const void*)kQgIq2xxsGrid : T == GG_IQ2_XS ? (const void*)kQgIq2xsGrid : T == GG_IQ1_M ? (const void*)kQgIq1GridP1
+        : (const void*)kGgIq4nlValues;
     for (long i = 0; i < n; ++i, b += Gg<T>::BB, y += Gg<T>::QK)
         for (int u = 0; u < Gg<T>::UPB; ++u) {
             uint32_t r[Gg<T>::NR];
@@ -60,6 +71,15 @@ extern "C" void q4g_decode(int t, const uint8_t* b, long n, float* y) {
     case 3: blocks<GG_IQ3_S>(b, n, y); break;
     case 4: blocks<GG_Q2_0>(b, n, y); break;
     case 5: blocks<GG_IQ3_XXS>(b, n, y); break;
+    case 6: blocks<GG_IQ2_XXS>(b, n, y); break;
+    case 7: blocks<GG_IQ2_XS>(b, n, y); break;
+    case 8: blocks<GG_IQ1_M>(b, n, y); break;
+    case 9: blocks<GG_Q3_K>(b, n, y); break;
+    case 10: blocks<GG_Q4_0>(b, n, y); break;
+    case 11: blocks<GG_Q5_0>(b, n, y); break;
+    case 12: blocks<GG_IQ4_NL>(b, n, y); break;
+    case 13: blocks<GG_Q5_K>(b, n, y); break;
+    case 14: blocks<GG_Q6_K>(b, n, y); break;
     }
 }
 """
@@ -155,8 +175,16 @@ def run(libdir, shards):
             if what == "random":
                 b = bytearray(raw)
                 for i in range(n):
-                    b[i * bb:i * bb + 2] = struct.pack("<e", random.uniform(0.001, 2.0))
-                    if name == "q4_K":
+                    d = struct.pack("<e", random.uniform(0.001, 2.0))
+                    if name == "iq1_m":          # d is the top nibbles of the four scale words
+                        v = struct.unpack("<H", d)[0]
+                        for k in range(4):
+                            o = i * bb + 48 + 2 * k + 1
+                            b[o] = (b[o] & 15) | (((v >> (4 * k)) & 15) << 4)
+                        continue
+                    at = i * bb + {"q3_K": 108, "q6_K": 208}.get(name, 0)
+                    b[at:at + 2] = d
+                    if name in ("q4_K", "q5_K"):
                         b[i * bb + 2:i * bb + 4] = struct.pack("<e", random.uniform(0.001, 2.0))
                 raw = bytes(b)
             gg.ggml_quantize_init(gt)

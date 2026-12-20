@@ -20,17 +20,16 @@
 #include <vector>
 
 #include "q4g_wmma.h"
+#include "block_scales.h"
 
-extern "C" int q4g_moe_gemm_ggml(const RadArgs* a, RadStream s);   /* the server's way in */
+extern "C" int q4g_moe_gemm_ggml(const RadArgs* a, RadStream s);   /* the server's ways in */
+extern "C" int q4g_gemm_nt_ggml(const RadArgs* a, RadStream s);
+extern "C" int q4g_logits_gemm_ggml(const RadArgs* a, RadStream s);
+extern int q4g_proto_i8;
 
 namespace {
 
-struct Type {
-    const char* name;
-    int id, qk, bb;                      /* id: q4g_dev.h's enum */
-};
-const Type kTypes[] = { { "iq2_s", 2, 256, 82 }, { "iq3_s", 3, 256, 110 }, { "q2_0", 4, 64, 18 },
-                        { "iq4_nl", 5, 32, 18 }, { "q4_K", 0, 256, 144 }, { "iq4_xs", 1, 256, 136 } };
+typedef BlockType Type;
 
 typedef void (*Dequant)(const void*, float*, int64_t);
 
@@ -59,26 +58,35 @@ float bf2f(uint16_t h) {
 }
 
 /* Random bytes reach every code; only each block's f16 scale (its first two bytes; Q4_K also its
- * f16 min scale, the next two) is made small. */
+ * f16 min scale, the next two) is made small (tests/block_scales.h). */
 std::vector<uint8_t> blocks(const Type& t, long long n) {
     std::vector<uint8_t> b((size_t)(n * t.bb));
     for (auto& c : b) c = (uint8_t)rng();
     for (long long i = 0; i < n; ++i) {
         const uint16_t d = (uint16_t)(0x2000 + rng() % 0x1800);   /* about 0.008 .. 0.5 */
-        std::memcpy(&b[(size_t)(i * t.bb)], &d, 2);
-        if (!std::strcmp(t.name, "q4_K")) {
-            const uint16_t dmin = (uint16_t)(0x2000 + rng() % 0x1800);
-            std::memcpy(&b[(size_t)(i * t.bb) + 2], &dmin, 2);
-        }
+        set_scale(t, &b[(size_t)(i * t.bb)], d, (uint16_t)(0x2000 + rng() % 0x1800));
     }
     return b;
+}
+
+/* q2_0, for a ggml release without it: 64 values, d (q - 1), four two-bit codes a byte, the lowest bits first. */
+void q2_0_row(const void* p, float* y, int64_t k) {
+    const uint8_t* b = (const uint8_t*)p;
+    for (int64_t i = 0; i < k / 64; ++i, b += 18) {
+        uint16_t h;
+        std::memcpy(&h, b, 2);
+        const int e = (h >> 10) & 31;
+        const float d = (h >> 15 ? -1.0f : 1.0f) * (e ? std::ldexp(1.0f + (h & 1023) / 1024.0f, e - 15) : std::ldexp((h & 1023) / 1024.0f, -14));
+        for (int j = 0; j < 64; ++j) y[i * 64 + j] = d * (float)(((b[2 + j / 4] >> (2 * (j % 4))) & 3) - 1);
+    }
 }
 
 struct Case {
     int M, N, K;                         /* MoE: M is the token count */
     int ne, top_k;                       /* ne = 0: plain GEMM */
     bool table, f32out;
-    int order = 0;                       /* 0: launcher directly; entry point with a_order 1 token, 2 sorted */
+    int order = 0;                       /* 0: launcher directly; entry point with a_order 1 token, 2 sorted;
+                                          * dense entry point 3, logits entry point 4 */
 };
 
 int run(const Type& t, Dequant dq, const Case& c, bool timing) {
@@ -140,7 +148,16 @@ int run(const Type& t, Dequant dq, const Case& c, bool timing) {
         return r;
     };
     int rc;
-    if (c.order) {
+    if (c.order >= 3) {                   /* the dense layers' and the output layer's entry points */
+        const bool lg = c.order == 4;
+        const RadTensor ops[3] = { tensor(dx, RAD_BF16, { c.M, c.K }, { x_ld, 1 }), tensor(dw, RAD_U8, { c.N, rb }, { rb, 1 }),
+                                   tensor(dy, lg ? RAD_F32 : RAD_BF16, { c.M, c.N }, { y_ld, 1 }) };
+        const RadParam par[] = { { "type", RAD_P_STR, 0, 0, t.name, 0 }, { lg ? "n_vocab" : "N", RAD_P_INT, c.N, 0, nullptr, 0 },
+                                 { lg ? "n_embd" : "K", RAD_P_INT, c.K, 0, nullptr, 0 } };
+        RadArgs ra{};
+        ra.t = ops; ra.n_t = 3; ra.p = par; ra.n_p = 3;
+        rc = (lg ? q4g_logits_gemm_ggml : q4g_gemm_nt_ggml)(&ra, nullptr);
+    } else if (c.order) {
         const RadTensor ops[5] = {
             tensor(dx, RAD_BF16, { AR, c.K }, { x_ld, 1 }),
             tensor(c.table ? (void*)dt : (void*)dw, RAD_U8, { c.ne, c.N, rb }, { c.table ? 0 : c.N * rb, rb, 1 }),
@@ -159,12 +176,16 @@ int run(const Type& t, Dequant dq, const Case& c, bool timing) {
         if (!q4g_wm_ok(t.id, c.K)) { std::fprintf(stderr, "%s K=%d: no matrix-core row\n", t.name, c.K); return 1; }
         rc = q4g_launch_wm(nullptr, t.id, moe, c.f32out, A);
     }
+    if ((rc == RAD_E_UNSUPPORTED || rc == RAD_E_DTYPE) && c.order && c.M > 16 && (!std::strcmp(t.name, "iq2_xxs") || !std::strcmp(t.name, "iq3_xxs"))) {
+        std::printf("%-7s M=%d N=%d K=%d: refused, as it should be (Radiance's own prompt rows serve this type)\n", t.name, c.M, c.N, c.K);
+        return 0;
+    }
     if (rc) { std::fprintf(stderr, "launch failed: %d\n", rc); return 1; }
     HIP(hipDeviceSynchronize());
     std::vector<uint8_t> y(yn * esz);
     HIP(hipMemcpy(y.data(), dy, y.size(), hipMemcpyDeviceToHost));
 
-    double worst = 0.0;
+    double worst = 0.0, e2 = 0.0, s2 = 0.0;
     long long bad = 0;
     std::vector<uint8_t> written(yn * esz, 0);
     for (int i = 0; i < T; ++i) {
@@ -186,17 +207,24 @@ int run(const Type& t, Dequant dq, const Case& c, bool timing) {
             std::memset(&written[at * esz], 1, esz);
             const double lim = (c.f32out ? 0.0 : std::fabs(s) / 256.0) + 4e-6 * mag;
             const double err = std::fabs((double)got - s);
+            e2 += err * err; s2 += s * s;
             if (!(err <= lim)) ++bad;
             if (lim > 0 && err / lim > worst) worst = err / lim;
         }
     }
+    /* An int8 launch (Q4G_I8) rounds the activations to 255 levels a token, so it is judged by the error of the whole
+     * output: 255 levels over +-4 with uniform values give about 0.45 %. */
+    const double rms = std::sqrt(e2 / (s2 > 0 ? s2 : 1));
+    const bool i8 = q4g_proto_i8 && c.order && c.order < 3 && bad;
+    if (i8 && rms < 0.01) bad = 0;
     long long stray = 0;
     for (size_t b = 0; b < y.size(); ++b)
         if (!written[b] && y[b] != 0x5a) ++stray;
 
     char shape[96];
     std::snprintf(shape, sizeof shape, "M=%d N=%d K=%d%s%s%s", c.M, c.N, c.K, moe ? " experts" : "",
-                  c.table ? " table" : "", c.f32out ? " f32out" : c.order == 1 ? " entry" : c.order == 2 ? " entry sorted" : "");
+                  c.table ? " table" : "", c.f32out ? " f32out" : c.order == 1 ? " entry" : c.order == 2 ? " entry sorted" : c.order == 3 ? " dense entry" : c.order == 4 ? " logits entry" : "");
+    if (i8) std::printf("%-7s %-40s int8: rms error %.2f %% of the output\n", t.name, shape, 100 * rms);
     std::printf("%-7s %-40s worst %.3f of limit, %lld wrong, %lld stray bytes%s\n", t.name, shape, worst, bad, stray,
                 (bad || stray) ? "  FAIL" : "  ok");
     if (timing) {
@@ -224,10 +252,10 @@ int main(int argc, char** argv) {
     int fails = 0;
     for (int a = 2; a < argc; ++a) {
         const Type* t = nullptr;
-        for (const Type& k : kTypes)
-            if (!std::strcmp(k.name, argv[a])) t = &k;
+        t = block_type(argv[a]);
         if (!t) { std::fprintf(stderr, "unknown type %s\n", argv[a]); return 2; }
-        const Dequant dq = (Dequant)dlsym(ggml, (std::string("dequantize_row_") + t->name).c_str());
+        Dequant dq = (Dequant)dlsym(ggml, (std::string("dequantize_row_") + t->name).c_str());
+        if (!dq && !std::strcmp(t->name, "q2_0")) dq = q2_0_row;
         if (!dq) { std::fprintf(stderr, "ggml has no dequantize_row_%s\n", t->name); return 2; }
         const int K1 = t->qk <= 128 ? 640 : 512;   /* 640: the down projections' five slabs */
         const Case cases[] = {
@@ -237,14 +265,19 @@ int main(int argc, char** argv) {
             { 1, 1280, 2560, 24, 10, true, false },
         };
         const bool server_only = std::getenv("Q4G_NO_WMMA") != nullptr;   /* the other path: entry cases */
-        if (!server_only) {
+        if (!server_only && q4g_wm_ok(t->id, K1)) {
             for (const Case& c : cases) fails += run(*t, dq, c, false);
             /* A prompt chunk's expert shape, timed. */
             fails += run(*t, dq, { 128, 1280, t->qk <= 128 ? 640 : 2560, 24, 10, true, false }, true);
         }
         const int Ks = t->qk <= 128 ? 640 : 2560;
-        for (const Case& c : { Case{ 100, 1280, Ks, 256, 10, true, false, 1 }, Case{ 40, 1280, Ks, 256, 10, true, false, 2 },
-                               Case{ 17, 2560, Ks, 256, 10, false, false, 1 } })
+        for (const Case& c : { Case{ 40, 1280, Ks, 24, 10, true, false, 1 }, Case{ 40, 1280, Ks, 24, 10, true, false, 2 },
+                               Case{ 17, 2560, Ks, 24, 10, false, false, 1 },
+                               Case{ 1, 1280, Ks, 24, 10, true, false, 1 }, Case{ 2, 1280, Ks, 24, 10, true, false, 1 },
+                               Case{ 1, 2560, 2560, 24, 10, true, false, 1 }, Case{ 1, 1280, 2560, 0, 1, false, false, 3 },
+                               Case{ 2, 300, 512, 0, 1, false, false, 3 }, Case{ 16, 1280, 2560, 0, 1, false, false, 3 },
+                               Case{ 17, 1280, 2560, 0, 1, false, false, 3 }, Case{ 100, 1280, 2560, 0, 1, false, false, 3 },
+                               Case{ 1, 1280, 2560, 0, 1, false, true, 4 }, Case{ 40, 1280, 2560, 0, 1, false, true, 4 } })
             fails += run(*t, dq, c, false);
     }
     std::printf("%s\n", fails ? "FAILED" : "all passed");

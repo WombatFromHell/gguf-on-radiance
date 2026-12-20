@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
     if (std::fread(h, 8, 6, f) != 6) return 2;
     const int ty = (int)h[0], R = (int)h[3], M = (int)h[4];
     const long long K = h[1], V = h[2], voff = h[5];
-    const long long rb = ty == Q6_K ? K / 256 * 210 : K / 32 * 34;
+    const long long rb = ty == Q8_0 ? K / 32 * 34 : K / 256 * (ty == Q5_K ? 176 : ty == IQ4_XS ? 136 : 210);
     std::vector<uint16_t> x((size_t)(M * K));
     std::vector<uint8_t> w((size_t)(V * rb));
     std::vector<int32_t> idx((size_t)M * R);
@@ -79,6 +79,8 @@ int main(int argc, char** argv) {
         return 2;
     std::fclose(f);
     if (ty == Q6_K) run<Q6_K>(x, w, idx, val, K, V, R, M, voff);
+    else if (ty == Q5_K) run<Q5_K>(x, w, idx, val, K, V, R, M, voff);
+    else if (ty == IQ4_XS) run<IQ4_XS>(x, w, idx, val, K, V, R, M, voff);
     else run<Q8_0>(x, w, idx, val, K, V, R, M, voff);
     FILE* o = std::fopen(argv[2], "wb");
     std::fwrite(idx.data(), 4, idx.size(), o);

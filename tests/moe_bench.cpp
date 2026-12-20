@@ -15,6 +15,7 @@
 #include <random>
 #include <vector>
 #include "q4g_wmma.h"
+#include "block_scales.h"
 #include "q4g_sb2.h"
 
 extern "C" int q4g_moe_gemm_ggml(const RadArgs* a, RadStream s);
@@ -28,18 +29,16 @@ int main(int argc, char** argv) {
     const char* ty = argv[1];
     const int N = std::atoi(argv[2]), K = std::atoi(argv[3]), M = std::atoi(argv[4]), used = std::atoi(argv[5]);
     const bool table = argc < 7 || std::strcmp(argv[6], "stacked") != 0;
-    int qk = 256, bb = 82;
-    if (!std::strcmp(ty, "iq3_s")) bb = 110; else if (!std::strcmp(ty, "q2_0")) { qk = 64; bb = 18; }
-    else if (!std::strcmp(ty, "iq4_nl")) { qk = 32; bb = 18; }
-    else if (!std::strcmp(ty, "iq3_xxs")) { qk = 256; bb = 98; }
-    else if (std::strcmp(ty, "iq2_s")) { std::fprintf(stderr, "type?\n"); return 1; }
+    const BlockType* bt = block_type(ty);
+    if (!bt) { std::fprintf(stderr, "type?\n"); return 1; }
+    const int qk = bt->qk, bb = bt->bb;
     const int E = 256, top_k = used / M > 0 ? used / M : 1, T = M * top_k;   /* T output rows: used experts, 1 row each */
     const long long rb = (long long)(K / qk) * bb, es = (long long)N * rb, x_ld = K + 8, y_ld = N + 16;
     /* random weights, small f16 scales */
     std::vector<uint8_t> w((size_t)(es * E));
     uint64_t s = 88172645463325252ull;
     for (size_t i = 0; i < w.size(); i += 8) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; std::memcpy(&w[i], &s, std::min<size_t>(8, w.size() - i)); }
-    for (size_t b = 0; b + 2 <= w.size(); b += (size_t)bb) { const uint16_t d = 0x2800 + (uint16_t)(b % 0x1000); std::memcpy(&w[b], &d, 2); }
+    for (size_t b = 0; b + bb <= w.size(); b += (size_t)bb) { const uint16_t d = 0x2800 + (uint16_t)(b % 0x1000); set_scale(*bt, &w[b], d, 0x2000); }
     if (q4g_sb2::applies(true, ty, K)) { q4g_sb2::pack_rows(w.data(), (long long)w.size()); std::printf("iq2_s experts as sb2 super-blocks (Q4G_IQ2S_SB2)\n"); }
     uint8_t* dw; HIP(hipMalloc(&dw, w.size())); HIP(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
     std::vector<const uint8_t*> tab(E); for (int e = 0; e < E; ++e) tab[e] = dw + e * es;

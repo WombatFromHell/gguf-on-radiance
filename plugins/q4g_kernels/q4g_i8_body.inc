@@ -2,7 +2,7 @@
  * source built with the compute-unit mode. Kept in the kernel itself, as q4g_gemv_body.inc is, so the base kernel
  * compiles to the instructions it had. */
     using Q = Gg<TY>;
-    constexpr bool kUp = TY == GG_IQ2_S || TY == GG_IQ2_S2 || TY == GG_IQ3_S || TY == GG_IQ3_XXS;
+    constexpr bool kUp = gg_i8_up(TY);
     constexpr bool kEarly = kUp && (OPT & kI8Early) != 0, kPipe = kUp && (OPT & kI8Pipe) != 0;
     constexpr bool kWide = kUp && (OPT & kI8Wide) != 0, kHold = kEarly || kPipe;
     constexpr bool kTri = (TY == GG_Q2_0 || TY == GG_IQ4_NL) && (OPT & kI8Tri) != 0;
@@ -205,6 +205,15 @@
             constexpr int KF = kKeep >= 3 ? 3 : kKeep >= 2 ? 1 : 0;   /* units whose activations are held */
             float hsx[3][RM];
             uint32_t hx[KF > 0 ? KF : 1][RM][8];
+            int hsq[3][RM];                           /* q2_0 (PERM): the activation sums, held as the scales are */
+            if constexpr (kKeep > 0 && I8U<TY>::PERM) {
+#pragma unroll
+                for (int F = 0; F < 3; ++F) {
+                    const int V = lane + 32 * F;
+#pragma unroll
+                    for (int m = 0; m < RM; ++m) hsq[F][m] = V < UK && m < mc ? sq[m * ng + V] : 0;
+                }
+            }
             if constexpr (kKeep > 0) {
 #pragma unroll
                 for (int F = 0; F < 3; ++F) {
@@ -256,6 +265,10 @@
                     int isum[RM];
 #pragma unroll
                     for (int m = 0; m < RM; ++m) { xp[m] = (const uint32_t*)(xq + m * A.K + 32 * V); isum[m] = sq[m * ng + V]; }
+                    if constexpr (kKeep > 0 && I8U<TY>::PERM) {
+#pragma unroll
+                        for (int m = 0; m < RM; ++m) isum[m] = hsq[F][m];
+                    }
                     if constexpr (KF > 0) {
                         if (F < KF) {
 #pragma unroll

@@ -5,7 +5,7 @@
     python3 tests/rerank_ref_test.py --gpu tests/rerank_gpu_check.sh     (on the R9700 box: every case
         also run on the GPU, which must match the host's run of the same order bit for bit)
 
-Random q6_K and q8_0 heads, decoded by tools/dflash_gguf_common.py (the numpy dequantisers
+Random q6_K, q8_0, q5_K and iq4_xs heads, decoded by tools/dflash_gguf_common.py (the numpy dequantisers
 tools/lm_head_shard.py uses), against the kernel's own order run on the host: every rescored value
 within 5e-5 (relative, f32 accumulation) of the float64 dot product, the order descending, a tie broken on the lower id, an id
 outside this rank's rows (or negative) a pad at the end, and the same answer when idx_in is the
@@ -59,6 +59,38 @@ def q80_rows(V, K):
     return raw, (blocks[:, 2:].view(numpy.int8).astype("f4") * d).reshape(V, K)
 
 
+def q5k_rows(V, K):
+    """dequantize_row_q5_K in numpy: y = (d sc) q - dmin m, eight sub-blocks of 32."""
+    nb = V * K // 256
+    b = rng.integers(0, 256, size=(nb, 176), dtype=numpy.uint8)
+    b[:, 0:4] = (rng.uniform(0.0005, 0.004, size=(nb, 2)).astype("<f2")).view(numpy.uint8)
+    f = b[:, 0:4].copy().view("<f2").astype("f4")
+    s, ql, hi = b[:, 4:16], b[:, 48:176].reshape(nb, 4, 32), b[:, 16:48]
+    sc = numpy.concatenate([s[:, 0:4] & 63, (s[:, 8:12] & 15) | ((s[:, 0:4] >> 6) << 4)], 1).astype("f4")
+    mn = numpy.concatenate([s[:, 4:8] & 63, (s[:, 8:12] >> 4) | ((s[:, 4:8] >> 6) << 4)], 1).astype("f4")
+    out = numpy.empty((nb, 8, 32), "f4")
+    for j in range(8):
+        q = ((ql[:, j // 2] >> (4 * (j & 1))) & 15) | (((hi >> j) & 1) << 4)
+        out[:, j] = (f[:, 0] * sc[:, j])[:, None] * q.astype("f4") - (f[:, 1] * mn[:, j])[:, None]
+    return b.tobytes(), out.reshape(V, K)
+
+
+def iq4xs_rows(V, K):
+    """dequantize_row_iq4_xs in numpy: d (ls - 32) kvalues[nibble], one six-bit ls a sub-block of 32."""
+    nb = V * K // 256
+    b = rng.integers(0, 256, size=(nb, 136), dtype=numpy.uint8)
+    b[:, 0:2] = (rng.uniform(0.00002, 0.0002, size=(nb, 1)).astype("<f2")).view(numpy.uint8)
+    d = b[:, 0:2].copy().view("<f2").astype("f4")[:, 0]
+    sh = b[:, 2:4].copy().view("<u2")[:, 0]
+    lv = numpy.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], "f4")
+    out = numpy.empty((nb, 8, 32), "f4")
+    for j in range(8):
+        q = b[:, 8 + 16 * j:24 + 16 * j]
+        ls = (((b[:, 4 + j // 2] >> (4 * (j & 1))) & 15) | (((sh >> (2 * j)) & 3) << 4).astype("u1")).astype("i4") - 32
+        out[:, j] = (d * ls.astype("f4"))[:, None] * lv[numpy.concatenate([q & 15, q >> 4], 1)]
+    return b.tobytes(), out.reshape(V, K)
+
+
 def bf16_round(a):
     u = numpy.frombuffer(dq.bf16(a), "<u2")
     return u, (u.astype("<u4") << 16).view("<f4").reshape(a.shape)
@@ -93,7 +125,8 @@ def expect(xr, wf, ids, voff, V):
     return rows
 
 
-for ty, name, K, gen in ((0, "q6_K", 2560, q6k_rows), (1, "q8_0", 2560, q80_rows), (0, "q6_K", 512, q6k_rows)):
+for ty, name, K, gen in ((0, "q6_K", 2560, q6k_rows), (1, "q8_0", 2560, q80_rows), (0, "q6_K", 512, q6k_rows),
+                         (2, "q5_K", 2560, q5k_rows), (3, "iq4_xs", 2560, iq4xs_rows)):
     V = 300
     raw, wf = gen(V, K)
     for R, M in ((8, 1), (8, 3), (5, 2), (1, 1), (32, 1)):
