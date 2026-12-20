@@ -5,8 +5,8 @@ their llama.cpp **GGUF** files, on a single 32 GB **Radeon AI PRO R9700** (gfx12
 
 | model | GGUF | requests at once | RAM |
 |---|---|---|---|
-| [Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M | 2 | 32 GB; 16 GB with smaller caches |
-| [unpruned](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (512 experts a layer) | IQ3_S | 1 | 40 GB |
+| [Qwen3.8-Flash-Next GSQ-RCO Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M | 2 | 32 GB; 16 GB with smaller caches |
+| [Qwen3.8-Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (unpruned, 512 experts a layer) | IQ3_S | 1 | 40 GB |
 
 The Coder is the main target: one request decodes at about 96 tok/s. The unpruned model is new and less tested
 ([docs/UNPRUNED.md](docs/UNPRUNED.md)); both want their pack on an SSD.
