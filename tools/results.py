@@ -6,7 +6,7 @@
     results.py sizes PACK GGUF                what the pack's first GGUF shard (a path or a URL) holds, for the system RAM column
     results.py kl PACK OUTDIR REFDIR          add a kld-ref report
     results.py table                          benchmark/results/*.json -> docs/RESULTS.md
-    results.py ram                            the system RAM tables of README.md, from the same files"""
+    results.py ram                            the system RAM tables of README.md and docs/SERVE.md, from the same files"""
 import datetime
 import glob
 import json
@@ -134,13 +134,18 @@ def ram():
     cost = ["| KV cache | 100,000 tokens | tokens a GiB | against `i8` |", "|---|---|---|---|"]
     cost += [f"| `{f}`{' (default)' * (f == 'i8')} | {1e5 * k / 2**20:.2f} GiB | {round(2**20 / k, -2):,.0f} | "
              + ("-" if f == "i8" else f"{KV[0][1] / k - 1:+.0%} tokens") + " |" for f, k in KV]
-    p = os.path.join(HERE, "README.md")
-    t = open(p).read()
-    for tag, L in (("ram-fit", fit), ("ram-base", base), ("ram-cost", cost)):
-        a, b = f"<!-- {tag}: tools/results.py ram -->\n", f"<!-- end {tag} -->"
-        i, j = t.index(a) + len(a), t.index(b)
-        t = t[:i] + "\n".join(L) + "\n" + t[j:]
-    open(p, "w").write(t)
+    i8 = KV[0][1] / 2**20                                # GiB a token
+    top = ["| model | GGUF quant | 1 x 128K | 1 x 256K | 2 x 256K |", "|---|---|---|---|---|"]
+    top += [f"| {name} | {quant} | " + " | ".join(f"{system_ram(s, c, kv=n * i8 + STATE):.1f} GiB" for c, n in ((1, 2**17), (1, 2**18), (2, 2**18))) + " |"
+            for name, quant, s in z]
+    for f, tags in (("README.md", (("ram-top", top),)), (os.path.join("docs", "SERVE.md"), (("ram-fit", fit), ("ram-base", base), ("ram-cost", cost)))):
+        p = os.path.join(HERE, f)
+        t = open(p).read()
+        for tag, L in tags:
+            a, b = f"<!-- {tag}: tools/results.py ram -->\n", f"<!-- end {tag} -->"
+            i, j = t.index(a) + len(a), t.index(b)
+            t = t[:i] + "\n".join(L) + "\n" + t[j:]
+        open(p, "w").write(t)
 
 
 def table():

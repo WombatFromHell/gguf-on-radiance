@@ -70,8 +70,69 @@ passed to the container with `podman --env-file`.
 
 ## How much system RAM
 
-[The table in the README](../README.md#what-fits-in-your-system-ram) says how many 256K contexts fit, by model, KV cache
-format and the machine's system RAM. This section is what it counts, and what to set.
+The README gives the system RAM for one and two contexts with the default `i8` KV cache. Here is the rest.
+
+### What fits
+
+Requests at once x context of each, by the machine's **system RAM** (not the card's memory: the card is one 32 GB R9700
+throughout):
+
+<!-- ram-fit: tools/results.py ram -->
+| model | GGUF quant | KV cache | 16 GB system RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
+|---|---|---|---|---|---|---|---|---|
+| Flash-Next Coder | IQ1_M | `i8` (default) | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | IQ1_M | `i6r` | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | IQ1_M | `i4r` | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | Q2_0 | `i8` (default) | - | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | Q2_0 | `i6r` | - | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | Q2_0 | `i4r` | - | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ2_XS | `i8` (default) | - | - | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ2_XS | `i6r` | - | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ2_XS | `i4r` | - | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ3_XXS | `i8` (default) | - | - | - | 2 x 256K | 3 x 256K | 4 x 256K |
+| Flash-Next | IQ3_XXS | `i6r` | - | - | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ3_XXS | `i4r` | - | - | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ3_S | `i8` (default) | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
+| Flash-Next | IQ3_S | `i6r` | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
+| Flash-Next | IQ3_S | `i4r` | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
+<!-- end ram-fit -->
+
+Each context comes with its GDN state and 20 GDN snapshots, and 6 GiB is left for the rest of the system. The released
+plugins' fast kernels cover two requests at once; three or four need another build to keep their speed. The 16 to 40 GB
+columns were checked by starting Radiance with each config for Flash-Next Coder IQ1_M and Flash-Next IQ3_S; the rest is
+worked out the same way. What to set for each machine is below.
+
+### Other context sizes
+
+System RAM for **one request with a 128K context**, by KV cache, with its 20 snapshots and 6 GiB for the rest of the system:
+
+<!-- ram-base: tools/results.py ram -->
+| model | GGUF quant | `i8` (default) | `i6r` | `i4r` |
+|---|---|---|---|---|
+| Flash-Next Coder | IQ1_M | 14.1 GiB | 13.6 GiB | 13.2 GiB |
+| Flash-Next | Q2_0 | 21.5 GiB | 21.1 GiB | 20.7 GiB |
+| Flash-Next | IQ2_XS | 23.0 GiB | 22.6 GiB | 22.2 GiB |
+| Flash-Next | IQ3_XXS | 30.3 GiB | 29.9 GiB | 29.5 GiB |
+| Flash-Next | IQ3_S | 37.5 GiB | 37.1 GiB | 36.7 GiB |
+<!-- end ram-base -->
+
+Add or take away for more or fewer tokens, up to 256K a request. The card holds the KV cache, and every GiB of it pushes a GiB
+of experts out to system RAM:
+
+<!-- ram-cost: tools/results.py ram -->
+| KV cache | 100,000 tokens | tokens a GiB | against `i8` |
+|---|---|---|---|
+| `i8` (default) | 1.33 GiB | 75,400 | - |
+| `i6r` | 1.02 GiB | 98,000 | +30% tokens |
+| `i4r` | 0.71 GiB | 141,700 | +88% tokens |
+<!-- end ram-cost -->
+
+Each further request adds 2.8 GiB for its state and snapshots, and then its tokens. For example, Flash-Next Q2_0 (`i8`) with
+two requests of 128K: 21.5 + 2.8 + 1.31 x 1.33 = 26 GiB.
+The formats' effect on quality hasn't been measured.
+
+### What it counts
+
 
 The table counts, for each context, its GDN state (219 MiB, in the KV pool) and 20 GDN snapshots in system RAM (111 MiB
 each, 2.2 GiB), and a 1 GiB prefix cache for all of them. A bigger prefix cache comes on top. Fewer snapshots
