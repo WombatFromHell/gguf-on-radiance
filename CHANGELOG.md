@@ -16,6 +16,7 @@ One entry per release. Each release's notes (what is in it, what was checked, th
 - `tests/so_tests.sh`: the card tests run against a finished plugin, so they build in half a minute and test the build
   that ships (`tests/so_shim.cpp`).
 - `tests/host_check.sh`: the int8 dots, prompt fragments, packers and rescoring formulas on the CPU.
+- README: the system RAM table covers all five builds, with what tokens cost in each KV format (`tools/results.py ram`).
 - [docs/RESULTS.md](docs/RESULTS.md): one table row per pack, quality and speed measured the same way for each
   (`tools/measure.sh`, `tools/results.py`).
 - `tools/package.sh` accepts a build made from the same plugin sources (`tools/source_id.sh`), so a commit that touches

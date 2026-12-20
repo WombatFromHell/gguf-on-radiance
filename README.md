@@ -3,29 +3,69 @@
 Plugins that let the **Radiance 2.10.1** inference server run ISTA-DASLab's **Qwen3.8-Flash-Next GSQ-RCO** models from
 their llama.cpp **GGUF** files, on a single 32 GB **Radeon AI PRO R9700** (gfx1201), with up to 256K tokens of context:
 
-| name here | model | GGUF quant |
+| name here | model | GGUF quants |
 |---|---|---|
 | **Flash-Next Coder** | [Qwen3.8-Flash-Next GSQ-RCO Coder](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF) (256 experts a layer) | IQ1_M |
-| **Flash-Next** | [Qwen3.8-Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (unpruned, 512 experts a layer) | IQ3_S |
+| **Flash-Next** | [Qwen3.8-Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (unpruned, 512 experts a layer) | Q2_0, IQ2_XS, IQ3_XXS, IQ3_S |
 
 ## What fits in your system RAM
 
 Requests at once x context of each, by the machine's **system RAM** (not the card's memory: the card is one 32 GB R9700
 throughout):
 
+<!-- ram-fit: tools/results.py ram -->
 | model | GGUF quant | KV cache | 16 GB system RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
 |---|---|---|---|---|---|---|---|---|
 | Flash-Next Coder | IQ1_M | `i8` (default) | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
 | Flash-Next Coder | IQ1_M | `i6r` | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
 | Flash-Next Coder | IQ1_M | `i4r` | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | Q2_0 | `i8` (default) | - | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | Q2_0 | `i6r` | - | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | Q2_0 | `i4r` | - | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ2_XS | `i8` (default) | - | - | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ2_XS | `i6r` | - | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ2_XS | `i4r` | - | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ3_XXS | `i8` (default) | - | - | - | 2 x 256K | 3 x 256K | 4 x 256K |
+| Flash-Next | IQ3_XXS | `i6r` | - | - | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next | IQ3_XXS | `i4r` | - | - | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K |
 | Flash-Next | IQ3_S | `i8` (default) | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
 | Flash-Next | IQ3_S | `i6r` | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
 | Flash-Next | IQ3_S | `i4r` | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
+<!-- end ram-fit -->
 
-Each context comes with its GDN state and 20 GDN snapshots. At least 4 GiB stays free for the rest of the system. The
-released plugins' fast kernels cover two requests at once; three or four need another build to keep their speed. The 16 to
-40 GB columns were checked by starting Radiance with each config; 48 and 64 GB are worked out the same way.
-[docs/SERVE.md](docs/SERVE.md#how-much-system-ram) has what to set for each machine.
+Each context comes with its GDN state and 20 GDN snapshots, and 6 GiB is left for the rest of the system. The released
+plugins' fast kernels cover two requests at once; three or four need another build to keep their speed. The 16 to 40 GB
+columns were checked by starting Radiance with each config for Flash-Next Coder IQ1_M and Flash-Next IQ3_S; the rest is
+worked out the same way. [docs/SERVE.md](docs/SERVE.md#how-much-system-ram) has what to set for each machine.
+
+### Other context sizes
+
+The card holds the KV cache, and every GiB of it pushes a GiB of experts out to system RAM. So tokens cost system RAM, and
+these two tables add up to what any context needs:
+
+<!-- ram-base: tools/results.py ram -->
+| model | GGUF quant | system RAM before any tokens |
+|---|---|---|
+| Flash-Next Coder | IQ1_M | 12.3 GiB |
+| Flash-Next | Q2_0 | 19.8 GiB |
+| Flash-Next | IQ2_XS | 21.3 GiB |
+| Flash-Next | IQ3_XXS | 28.6 GiB |
+| Flash-Next | IQ3_S | 35.8 GiB |
+<!-- end ram-base -->
+
+That is for one request, with its 20 snapshots and the 6 GiB for the system. Each further request adds 2.8 GiB. Then add the
+tokens of all requests together, up to 256K each:
+
+<!-- ram-cost: tools/results.py ram -->
+| KV cache | 100,000 tokens | tokens a GiB | against `i8` |
+|---|---|---|---|
+| `i8` (default) | 1.33 GiB | 75,400 | - |
+| `i6r` | 1.02 GiB | 98,000 | +30% tokens |
+| `i4r` | 0.71 GiB | 141,700 | +88% tokens |
+<!-- end ram-cost -->
+
+For example, Flash-Next Q2_0 with two requests of 100,000 tokens and an `i8` cache: 19.8 + 2.8 + 2 x 1.33, about 25 GiB.
+The formats' effect on quality hasn't been measured.
 
 ## About the models
 

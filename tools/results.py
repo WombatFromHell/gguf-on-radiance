@@ -5,7 +5,8 @@
     results.py speed PACK OUTDIR MODEL.rad    add a BetterBench run to benchmark/results/PACK.json
     results.py sizes PACK GGUF                what the pack's first GGUF shard (a path or a URL) holds, for the system RAM column
     results.py kl PACK OUTDIR REFDIR          add a kld-ref report
-    results.py table                          benchmark/results/*.json -> docs/RESULTS.md"""
+    results.py table                          benchmark/results/*.json -> docs/RESULTS.md
+    results.py ram                            the system RAM tables of README.md, from the same files"""
 import datetime
 import glob
 import json
@@ -111,6 +112,36 @@ def machine(gib):
     return next(m for m in (16, 24, 32, 40, 48, 64, 96, 128) if m >= gib)
 
 
+KV = (("i8", 13.91), ("i6r", 10.7), ("i4r", 7.4))        # KiB a token, from Radiance's startup log
+STATE = 0.214                                           # GiB of GDN state a request, in the KV pool
+MACHINES = (16, 24, 32, 40, 48, 64)
+
+
+def ram():
+    rows = [json.load(open(p)) for p in glob.glob(os.path.join(ROWS, "*.json"))]
+    rows = [d for d in rows if d.get("cards") == 1 and "sizes" in d]
+    z = [(d["model"].replace("Qwen3.8-", ""), d["quant"].replace("GSQ-RCO ", ""), d["sizes"]) for d in rows]
+    z.sort(key=lambda m: system_ram(m[2], 1))
+    fit = ["| model | GGUF quant | KV cache | " + " | ".join(f"{m} GB" + " system RAM" * (m == 16) for m in MACHINES) + " |", "|" + "---|" * 9]
+    for name, quant, s in z:
+        for f, kib in KV:
+            need = [system_ram(s, c, kv=2**18 * kib / 2**20 + STATE) for c in (1, 2, 3, 4)]
+            n = [sum(x <= m for x in need) for m in MACHINES]
+            fit.append(f"| {name} | {quant} | `{f}`{' (default)' * (f == 'i8')} | " + " | ".join(f"{c} x 256K" if c else "-" for c in n) + " |")
+    base = ["| model | GGUF quant | system RAM before any tokens |", "|---|---|---|"]
+    base += [f"| {name} | {quant} | {system_ram(s, 1, kv=STATE):.1f} GiB |" for name, quant, s in z]
+    cost = ["| KV cache | 100,000 tokens | tokens a GiB | against `i8` |", "|---|---|---|---|"]
+    cost += [f"| `{f}`{' (default)' * (f == 'i8')} | {1e5 * k / 2**20:.2f} GiB | {round(2**20 / k, -2):,.0f} | "
+             + ("-" if f == "i8" else f"{KV[0][1] / k - 1:+.0%} tokens") + " |" for f, k in KV]
+    p = os.path.join(HERE, "README.md")
+    t = open(p).read()
+    for tag, L in (("ram-fit", fit), ("ram-base", base), ("ram-cost", cost)):
+        a, b = f"<!-- {tag}: tools/results.py ram -->\n", f"<!-- end {tag} -->"
+        i, j = t.index(a) + len(a), t.index(b)
+        t = t[:i] + "\n".join(L) + "\n" + t[j:]
+    open(p, "w").write(t)
+
+
 def table():
     def cell(f):
         try:
@@ -142,4 +173,4 @@ def table():
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    {"config": config, "speed": speed, "kl": kl, "sizes": sizes, "table": table}[a[0]](*a[1:])
+    {"config": config, "speed": speed, "kl": kl, "sizes": sizes, "ram": ram, "table": table}[a[0]](*a[1:])
