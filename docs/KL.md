@@ -106,4 +106,8 @@ g++ -O3 -march=native -std=c++20 -I LLAMA_HEADERS llama_kld.cpp -o llama_kld -L 
 python3 mergerep.py golden/public scored.json report.json      # the score over the model's own text
 ```
 
+On llama.cpp's Vulkan backend, apply `tools/llama_kld-vulkan.patch` first (`patch -p1` in the dataset's folder): without it the
+scorer's threads all synchronize the context at once, and it hangs or crashes. The scores don't change. `-ffast-math
+-fno-math-errno` makes it faster, with the same mean to nine digits.
+
 The leaderboard uses a private text drawn the same way, so a score on the public set should be close to a leaderboard one, but not equal.

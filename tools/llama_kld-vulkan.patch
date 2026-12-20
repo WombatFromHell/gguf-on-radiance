@@ -1,0 +1,22 @@
+--- a/tools/llama_kld.cpp
++++ b/tools/llama_kld.cpp
+@@ -266,6 +266,10 @@
+                 return 1;
+             }
+             // The scored rows of this batch, split over threads.
++            // Fetched here, by one thread: each call synchronizes the context, which llama.cpp's Vulkan backend doesn't
++            // allow from several threads at once (it hangs or crashes).
++            std::vector<const float*> row_of(scored.size());
++            for (size_t k = 0; k < scored.size(); ++k) row_of[k] = llama_get_logits_ith(ctx, (int32_t)scored[k]);
+             std::atomic<size_t> next{0};
+             auto work = [&] {
+                 std::vector<TopEntry> head((size_t)top);
+@@ -273,7 +277,7 @@
+                 float rr[3];
+                 for (size_t k; (k = next.fetch_add(1)) < scored.size();) {
+                     const int64_t j = scored[k], p = p0 + j, r = d.row0 + p - d.score_from;
+-                    const float* l = llama_get_logits_ith(ctx, (int32_t)j);
++                    const float* l = row_of[k];
+                     if (!l || !pread_all(fd_top, head.data(), (size_t)top * sizeof(TopEntry), r * (int64_t)top * (int64_t)sizeof(TopEntry)) ||
+                         !pread_all(fd_rows, rr, sizeof rr, r * (int64_t)sizeof rr)) { io_err = 1; continue; }
+                     float mx = -std::numeric_limits<float>::infinity();
