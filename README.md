@@ -45,6 +45,26 @@ model (354 GB) at xhigh reasoning effort, not measured here:
 Flash-Next Coder is the main target here (about 96 tok/s); Flash-Next is newer ([docs/UNPRUNED.md](docs/UNPRUNED.md)).
 The weights are served as published and Radiance is not patched. Text, tool calls and images work.
 
+## Results
+
+Flash-Next Coder IQ1_M on one R9700, Radiance 2.10.1, the default config (BetterBench, 18 Dec 2026, `reasoning-effort: low`,
+temperature 0.7):
+
+| | value |
+|---|---|
+| weighted single-stream decode, tok/s | 96.0 |
+| time to first token, p50 | 124 ms |
+| update gap, p99 | 30.1 ms |
+| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 2,675 / 2,969 / 3,003 / 3,124 / 3,215 |
+
+| requests at once | total tok/s | decode per request, tok/s (median) | TTFT p50 |
+|---|---|---|---|
+| 1 | 93.3 | 99.9 | 123 ms |
+| 2 | 127.1 | 67.7 | 143 ms |
+
+The method, draft coupling, greedy speeds, how decode slows with context, and every pack's KL are in
+[docs/RESULTS.md](docs/RESULTS.md).
+
 ## What's in it
 
 | plugin | does |
@@ -136,26 +156,6 @@ tools/bench_default.sh my-run          # optional: BetterBench, no concurrency p
 | every release, one entry each | [CHANGELOG.md](CHANGELOG.md) |
 | this release: what is new, what was checked, the known limits | [docs/releases/v0.1.4.md](docs/releases/v0.1.4.md) |
 | everything tried and dropped, with the numbers, and the earlier write-ups | [docs/attempts/README.md](docs/attempts/README.md) |
-
-## Results
-
-Flash-Next Coder IQ1_M on one R9700, Radiance 2.10.1, the default config (BetterBench, 18 Dec 2026, `reasoning-effort: low`,
-temperature 0.7):
-
-| | value |
-|---|---|
-| weighted single-stream decode, tok/s | 96.0 |
-| time to first token, p50 | 124 ms |
-| update gap, p99 | 30.1 ms |
-| prefill 2K / 8K / 16K / 32K / 64K, tok/s | 2,675 / 2,969 / 3,003 / 3,124 / 3,215 |
-
-| requests at once | total tok/s | decode per request, tok/s (median) | TTFT p50 |
-|---|---|---|---|
-| 1 | 93.3 | 99.9 | 123 ms |
-| 2 | 127.1 | 67.7 | 143 ms |
-
-The method, draft coupling, greedy speeds, how decode slows with context, and every pack's KL are in
-[docs/RESULTS.md](docs/RESULTS.md).
 
 ## Licences
 
