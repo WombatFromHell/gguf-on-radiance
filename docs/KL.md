@@ -5,7 +5,9 @@ better. Two scores compare only if they come from the same text and the same ref
 behind the figures on StillDeadcode's Radiance packs. Then a pack made from a GGUF can stand beside them in
 [RESULTS.md](RESULTS.md).
 
-You don't need the BF16 model (about 335 GB for Flash-Next), only a recording of what it predicted.
+It works the same way for every model Radiance runs. Only the reference changes: each model has its own, recorded once from
+its BF16 weights, and every quant of that model is scored against it. You don't need the BF16 model yourself, only the
+recording.
 
 ## What you need
 
@@ -23,21 +25,37 @@ You don't need the BF16 model (about 335 GB for Flash-Next), only a recording of
 
    A fine-tune needs its own reference. Flash-Next Coder is scored against the unpruned Flash-Next.
 
-## Getting the Flash-Next reference
+## Getting the reference
 
-We know of no public copy yet. The one to have is StillDeadcode's, behind the KL table on
-[qwen3.8-next-flash-iqr-v4](https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4): 83,053 positions, 66,187 of
-them written by the model. If you ask for it, or make one, these details decide whether the scores compare:
+Look on the model's Radiance packs first: a card with a KL table was measured against a recording, and its author has it.
+The ones we know of:
 
-- **The form.** That table is full-vocabulary KL; such a recording takes about 41 GB at this length. With `kld-top: 512` it
-  takes about 0.34 GB: the 512 most likely tokens and the rest as one sum, which reads slightly lower. Don't mix the two in
-  one table. With the short form, one of StillDeadcode's packs scored on the same recording (its `kld-out` report) shows how
-  the two line up.
-- **The mask.** Without `gen.u8` only the all-positions score can be worked out. That is mostly the cost of predicting prompts
-  and tool output: for the same pack it is 0.0680, against 0.0224 for the model's own text.
-- **The settings.** Which Radiance version, the KV cache format, and `tp-wire: exact` if it ran on more than one card.
+| model | reference | public |
+|---|---|---|
+| Qwen3.8-27B | [StillDeadcode's challenge dataset](https://huggingface.co/datasets/StillDeadcode/qwen3.8-27b-quant-challenge), `golden/public`: 1,694,025 positions, 1,167,650 written by the model, `kld-top: 512` | yes |
+| Qwen3.8-Flash-Next (and the Coder) | StillDeadcode's, behind the table on [qwen3.8-next-flash-iqr-v4](https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4): 83,053 positions, 66,187 written by the model, full vocabulary | not that we know of |
+| Qwen4-35B-A3B | [eidonix's bundle](https://huggingface.co/datasets/eidonix/Qwen4-35B-A3B-KLD-Reference): another format and another text, so `kld-ref` can't read it and its scores don't compare with the Radiance packs' | yes |
 
-To record one, on a machine that can run the BF16 model, add this to the model's config. The corpus is a file with one
+If there is none to download, ask the author of the packs you want to compare with. What to ask for:
+
+- the `kld-record` folder behind the KL table on their card: `kld.json`, `tokens.i32`, `top.bin`, `rows.f32`, and `logp.f16` if it
+  is full-vocabulary;
+- the mask, `gen.u8`;
+- the Radiance version and the settings it was recorded with;
+- the `kld-out` report of one of their packs against it, to check your setup with.
+
+These details decide whether two scores compare:
+
+- **The form.** A full-vocabulary recording takes about 0.5 MB a position (41 GB for Flash-Next's). With `kld-top: 512` it takes 4
+  KB (0.34 GB): the 512 most likely tokens and the rest as one sum, which reads slightly lower. Don't mix the two in one
+  table. If the published figures are full-vocabulary and you have the short form, the author's report on that short form
+  shows how they line up.
+- **The mask.** Without `gen.u8` only the all-positions score can be worked out, and prompts and tool output dominate it: for
+  the same Flash-Next pack it is 0.0680, against 0.0224 for the model's own text.
+- **The settings.** A BF16 KV cache, and `tp-wire: exact` if it ran on more than one card.
+
+**Recording one yourself** takes a machine that can run the BF16 model (about 335 GB for Flash-Next). Add this to the model's
+config. The corpus is a file with one
 `{"source": ..., "prompt": ...}` a line:
 
 ```yaml
@@ -50,10 +68,8 @@ To record one, on a machine that can run the BF16 model, add this to the model's
     kld-top: 512                     # leave out for the full vocabulary
 ```
 
-The public set of StillDeadcode's
-[27B challenge](https://huggingface.co/datasets/StillDeadcode/qwen3.8-27b-quant-challenge) would make a good shared corpus
-(`corpus/public.jsonl`, 1.69M tokens, about 7 GB recorded with `kld-top: 512`). Nobody has published a Flash-Next recording
-of it that we know of.
+For a Qwen3.8 model, the challenge dataset's `corpus/public.jsonl` (1.69M tokens) is a good text to record: it is public and
+already has a mask, made for the Qwen3.8 tokenizer and chat template. If you publish a recording, open an issue and we'll add it to the list.
 
 ## Scoring a pack
 
