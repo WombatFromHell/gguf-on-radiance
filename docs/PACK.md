@@ -6,9 +6,9 @@ The pack is the Radiance container the server reads. One script makes every one:
 |---|---|---|
 | Flash-Next Coder, IQ1_M | 59 GB | `qwen3.8-flash-next-coder-iq1_m.rad`, 61 GB |
 | Flash-Next, IQ3_S | 84 GB | `qwen3.8-flash-next-iq3_s.rad`, 87 GB |
-| Flash-Next, IQ3_XXS | 76 GB | `qwen3.8-flash-next-iq3_xxs.rad` |
-| Flash-Next, IQ2_XS | 68 GB | `qwen3.8-flash-next-iq2_xs.rad` |
-| Flash-Next, Q2_0 | 66 GB | `qwen3.8-flash-next-q2_0.rad`, about 69 GB |
+| Flash-Next, IQ3_XXS | 76 GB | `qwen3.8-flash-next-iq3_xxs.rad`, 80 GB |
+| Flash-Next, IQ2_XS | 68 GB | `qwen3.8-flash-next-iq2_xs.rad`, 73 GB |
+| Flash-Next, Q2_0 | 66 GB | `qwen3.8-flash-next-q2_0.rad`, 69 GB |
 
 It holds the GGUF's own blocks (nothing is
 requantised), the tokenizer and chat template from the GGUF's metadata, the vision tower from the mmproj,

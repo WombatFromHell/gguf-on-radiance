@@ -172,12 +172,13 @@ tools/bench_default.sh my-run          # optional: BetterBench, no concurrency p
 | quality and speed of each pack | [docs/RESULTS.md](docs/RESULTS.md) |
 | scoring a pack's KL yourself | [docs/KL.md](docs/KL.md) |
 | every release, one entry each | [CHANGELOG.md](CHANGELOG.md) |
-| this release: what is new, what was checked, the known limits | [docs/releases/v0.1.3.md](docs/releases/v0.1.3.md) |
+| this release: what is new, what was checked, the known limits | [docs/releases/v0.1.4.md](docs/releases/v0.1.4.md) |
 | everything tried and dropped, with the numbers, and the earlier write-ups | [docs/attempts/README.md](docs/attempts/README.md) |
 
 ## Results
 
-Measured on one R9700 with Radiance 2.10.1 and v0.1.1's default config. v0.1.2 and v0.1.3 have the same plugin code,
+Measured on one R9700 with Radiance 2.10.1 and v0.1.1's default config. v0.1.2 and v0.1.3 have the same plugin code, v0.1.4's
+kernels time the same,
 and the config changes were measured separately ([docs/releases/v0.1.2.md](docs/releases/v0.1.2.md)). Earlier figures,
 on Radiance 2.9.0, are in `benchmark/archive/` and [docs/attempts/history/](docs/attempts/history/).
 
