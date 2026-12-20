@@ -76,7 +76,8 @@ how many requests fit at once x the context of each.
 | model | KV cache format | 16 GB system RAM | 24 GB | 32 GB | 40 GB | 48 GB | 64 GB |
 |---|---|---|---|---|---|---|---|
 | Flash-Next Coder | `i8` (default) | 1 x 256K | 2 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
-| Flash-Next Coder | `i6r`, `i4r` | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | `i6r` | 1 x 256K | 2 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
+| Flash-Next Coder | `i4r` | 1 x 256K | 3 x 256K | 4 x 256K | 4 x 256K | 4 x 256K | 4 x 256K |
 | Flash-Next | `i8` (default), `i6r` | - | - | - | 1 x 256K | 2 x 256K | 4 x 256K |
 | Flash-Next | `i4r` | - | - | - | 1 x 256K | 3 x 256K | 4 x 256K |
 
@@ -88,9 +89,9 @@ The table stops at 4; more was never tried. The released plugins' fast kernels c
 need the 16-row build to keep their speed: on Flash-Next Coder, four gave 158-160 tok/s in total against 128-142 for two
 ([CONCURRENCY.md](CONCURRENCY.md#three-and-four-requests-19-dec-2026)).
 
-Run with long prompts, the machines under 40 GB simulated and with 2 to 30 snapshots in all: Flash-Next Coder with two
-requests on 16, 24 and 32 GB, and Flash-Next on 40 GB, all with `i8`. The rest is worked out from the memory plan Radiance
-prints at startup.
+Run with long prompts, the machines under 40 GB simulated: Flash-Next Coder with two requests on 16, 24 and 32 GB (with 2,
+6 and 30 snapshots in all), and Flash-Next on 40 GB (with 4), all with `i8`. The table is worked out from the memory plan
+Radiance prints at startup, and the same sum agrees with every config it accepted or refused in those tests.
 
 A shorter context saves Flash-Next little RAM: even at 32K it doesn't fit a machine with 32 GB.
 
