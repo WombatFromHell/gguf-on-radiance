@@ -22,7 +22,7 @@ namespace ggufimp {
 enum : uint32_t {
     T_F32 = 0, T_F16 = 1, T_Q4_0 = 2, T_Q5_0 = 6, T_Q8_0 = 8, T_Q3_K = 11, T_Q4_K = 12, T_Q5_K = 13, T_Q6_K = 14,
     T_IQ2_XXS = 16, T_IQ2_XS = 17, T_IQ3_XXS = 18, T_IQ4_NL = 20, T_IQ3_S = 21, T_IQ2_S = 22, T_IQ4_XS = 23, T_BF16 = 30,
-    T_IQ1_M = 29, T_Q2_0 = 42, T_Q2_K = 10, T_IQ1_S = 19,
+    T_IQ1_M = 29, T_Q2_0 = 42, T_Q2_K = 10, T_IQ1_S = 19, T_TQK6 = 145, T_TQK7 = 146,
 };
 
 struct TypeInfo { uint32_t id; int64_t block; int64_t bytes; const char* name; };
@@ -38,6 +38,7 @@ inline const TypeInfo* type_info(uint32_t id) {
         { T_Q5_0, 32, 22, "q5_0" },      { T_Q3_K, 256, 110, "q3_K" },   { T_IQ2_XXS, 256, 66, "iq2_xxs" },
         { T_IQ2_XS, 256, 74, "iq2_xs" }, { T_IQ1_M, 256, 56, "iq1_m" },
         { T_Q2_K, 256, 84, "q2_K" },    { T_IQ1_S, 256, 50, "iq1_s" },
+        { T_TQK6, 128, 26, "tqk6" },    { T_TQK7, 128, 30, "tqk7" },
     };
     for (const TypeInfo& t : k)
         if (t.id == id) return &t;
