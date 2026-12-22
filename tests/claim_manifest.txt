@@ -1,0 +1,17 @@
+# Rows the plugin publishes only with Q4G_GGML_ROWS=1, and why each cannot be published always.
+#
+# Both ops these rows serve are radiance's own and their param schemas carry no `type`, so the engine
+# selects on geometry alone and cannot tell a GGUF-block weight from a plain one. Published by
+# default they hijack stock models: the plain embed rows were selected for a bf16 token embedding and
+# the step aborted, and arch/common/rad_draft_head.h declares logit_rerank for every draft head.
+# They are the only way a GGUF-block table is read through those two ops, so a model whose tables are
+# GGUF blocks sets Q4G_GGML_ROWS=1. Format: name<TAB>reason.
+q4g_embed_plain_q4_K	embed_lookup has no `type` param; reads a GGUF-block token embedding, opt-in only
+q4g_embed_plain_iq4_xs	embed_lookup has no `type` param; reads a GGUF-block token embedding, opt-in only
+q4g_embed_plain_iq2_s	embed_lookup has no `type` param; reads a GGUF-block token embedding, opt-in only
+q4g_embed_plain_iq3_s	embed_lookup has no `type` param; reads a GGUF-block token embedding, opt-in only
+q4g_embed_plain_q3_K	embed_lookup has no `type` param; reads a GGUF-block token embedding, opt-in only
+q4g_logit_rerank_q6_K	logit_rerank has no `type` param; reads a GGUF-block draft head, opt-in only
+q4g_logit_rerank_q8_0	logit_rerank has no `type` param; reads a GGUF-block draft head, opt-in only
+q4g_logit_rerank_q5_K	logit_rerank has no `type` param; reads a GGUF-block draft head, opt-in only
+q4g_logit_rerank_iq4_xs	logit_rerank has no `type` param; reads a GGUF-block draft head, opt-in only
