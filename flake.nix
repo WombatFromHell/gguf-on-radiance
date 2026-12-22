@@ -181,6 +181,48 @@
           platforms = lib.platforms.linux;
         };
       };
+      # T3 device check: compiles tests/tqk_device_check.cpp through the SAME TheRock hipcc,
+      # ccache bucket and env as the plugin build, so consumers reproduce the check exactly
+      # (nix build .#tqkDeviceCheck) and reruns hit ccache. The run needs the card, which the
+      # sandbox lacks, so tests/tqk_device_check.sh only samples blocks and execs the binary.
+      tqkDeviceCheck = pkgs.stdenv.mkDerivation {
+        pname = "tqk-device-check";
+        version = "0.1.4";
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            ./plugins/q4g_kernels ./plugins/q4g_ref/tqk_ref.h
+            ./tests/tqk_device_check.cpp ./tests/wmma_shim.h
+          ];
+        };
+
+        nativeBuildInputs = [ rock.sdk pkgs.ccache ];
+        env = therockLib.hipEnv // ccacheLib.env "gguf-on-radiance";
+        dontUseCmakeConfigure = true;
+
+        buildPhase = ''
+          runHook preBuild
+          ${ccacheLib.cacheDir "gguf-on-radiance"}
+          mkdir -p $out/bin
+          # -O1: correctness check, not perf; ccache makes reruns free anyway.
+          ccache -s
+          # -c so the compile is cacheable (ccache skips compile+link invocations); link is trivial.
+          ccache hipcc --offload-arch=${builtins.concatStringsSep " --offload-arch=" gpuTargets} \
+            -O1 -std=c++20 -DQ4G_I8 \
+            -Iplugins/q4g_kernels -Iplugins/q4g_ref -I${radianceSdk}/include/radiance \
+            -include tests/wmma_shim.h -x hip -c tests/tqk_device_check.cpp -o tqk_device_check.o
+          hipcc tqk_device_check.o -o $out/bin/tqk_device_check
+          ccache -s
+          runHook postBuild
+        '';
+
+        meta = {
+          description = "Gg<T> trellis-decode device check vs the T1 host oracle (needs a GPU to run)";
+          license = lib.licenses.asl20;
+          platforms = lib.platforms.linux;
+        };
+      };
+
     in
     {
       packages.${system} = {
@@ -190,6 +232,7 @@
         pluginKernels = mkPlugins { buildTarget = "q4g_kernels"; };
         pluginArch = mkPlugins { buildTarget = "qwen4exp_gguf"; };
         pluginQuant = mkPlugins { buildTarget = "ggufimport"; };
+        tqkDeviceCheck = tqkDeviceCheck;
       };
 
       devShells.${system}.default = pkgs.mkShell {
