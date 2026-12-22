@@ -60,7 +60,7 @@ set(Q4G_LIBQUANT ${CMAKE_CURRENT_SOURCE_DIR}/vendor/libquant)
 rad_add_plugin(q4g_kernels kernels
   SOURCES plugins/q4g_kernels/q4g_plugin.cpp plugins/q4g_kernels/q4g_layout.cpp
           ${Q4G_LIBQUANT}/lq_ggml_planes.cpp ${Q4G_LIBQUANT}/lq_ggml_tables.cpp
-  HIP_SOURCES plugins/q4g_kernels/q4g_kernels.hip plugins/q4g_kernels/q4g_wmma.hip
+  HIP_SOURCES plugins/q4g_kernels/q4g_kernels.hip plugins/q4g_kernels/q4g_fam_i8.hip plugins/q4g_kernels/q4g_wmma.hip
               plugins/q4g_kernels/q4g_hc.hip
   INCLUDES ${Q4G_LIBQUANT} ${CMAKE_CURRENT_SOURCE_DIR}/plugins/q4g_kernels
   GPU_TARGETS gfx1201)

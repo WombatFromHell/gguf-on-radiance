@@ -16,7 +16,7 @@ exec podman run --rm --network none --name q4g-rowscheck --memory 8g \
     k=/p/plugins/q4g_kernels; b=/p/build/rows_check'"${defs:+_$(echo $defs | tr -dc 'A-Za-z0-9=')}"'
     if [ ! -x $b ] || [ -n "$(find $k /p/tests/rows_check.cpp /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then
       hipcc --offload-arch=gfx1201 -O3 -std=c++20 -ffp-contract=off '"$defs"' -I $k -I /opt/radiance/include/radiance \
-        -include /p/tests/wmma_shim.h -x hip $k/q4g_wmma.hip -x hip $k/q4g_kernels.hip -x hip /p/tests/rows_check.cpp -o $b -ldl
+        -include /p/tests/wmma_shim.h -x hip $k/q4g_wmma.hip -x hip $k/q4g_kernels.hip -x hip $k/q4g_fam_i8.hip -x hip /p/tests/rows_check.cpp -o $b -ldl
     fi
     [ $# -eq 0 ] && exit 0
     $b "$@"' sh "$@"
