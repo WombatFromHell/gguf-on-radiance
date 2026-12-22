@@ -14,7 +14,7 @@ exec podman run --rm --network none --name q4g-gemvbench --memory 8g \
     k=/p/plugins/q4g_kernels; b=/p/build/gemv_bench'"$(echo $defs | tr -dc 'A-Za-z0-9=' | sed 's/^/_/')"'
     if [ ! -x $b ] || [ -n "$(find $k /p/tests/gemv_bench.cpp /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then
       hipcc --offload-arch=gfx1201 -O3 -std=c++20 -ffp-contract=off '"$defs"' -I $k -I /opt/radiance/include/radiance \
-        -include /p/tests/wmma_shim.h -x hip $k/q4g_wmma.hip -x hip $k/q4g_kernels.hip -x hip $k/q4g_fam_i8.hip -x hip /p/tests/gemv_bench.cpp -o $b -ldl
+        -include /p/tests/wmma_shim.h -x hip $k/q4g_wmma.hip -x hip $k/q4g_kernels.hip -x hip $k/q4g_fam_i8.hip -x hip $k/q4g_fam_gemv.hip -x hip $k/q4g_fam_gemvx.hip -x hip /p/tests/gemv_bench.cpp -o $b -ldl
     fi
     [ $# -eq 0 ] && exit 0
     $b "$@"' sh "$@"

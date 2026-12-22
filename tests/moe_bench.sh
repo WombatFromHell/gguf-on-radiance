@@ -16,7 +16,7 @@ exec podman run --rm --network none --name q4g-moebench --memory 8g ${Q4G_IQ2S_S
     k=/p/plugins/q4g_kernels; b=/p/build/moe_bench'"${defs:+_$(echo $defs | tr -dc 'A-Za-z0-9=')}"'
     if [ ! -x $b ] || [ -n "$(find $k /p/tests/moe_bench.cpp /p/tests/wmma_shim.h -newer $b -print -quit)" ]; then
       hipcc --offload-arch=gfx1201 -O3 -std=c++20 -ffp-contract=off '"$defs"' -I $k -I /opt/radiance/include/radiance \
-        -include /p/tests/wmma_shim.h -x hip $k/q4g_wmma.hip -x hip $k/q4g_kernels.hip -x hip $k/q4g_fam_i8.hip -x hip /p/tests/moe_bench.cpp -o $b -ldl
+        -include /p/tests/wmma_shim.h -x hip $k/q4g_wmma.hip -x hip $k/q4g_kernels.hip -x hip $k/q4g_fam_i8.hip -x hip $k/q4g_fam_gemv.hip -x hip $k/q4g_fam_gemvx.hip -x hip /p/tests/moe_bench.cpp -o $b -ldl
     fi
     [ $# -eq 0 ] && exit 0
     $b "$@"' sh "$@"

@@ -14,7 +14,9 @@ exec podman run --rm --network none --name q4g-moebench-build --memory 12g -v "$
     hipcc $f $x -x hip -c $k/q4g_kernels.hip -o $o/kern$w.o
     # wave64 defines apply here too: the shim's ballot changes with Q4G_W64_BENCH
     hipcc $f $x -x hip -c $k/q4g_fam_i8.hip -o $o/fam$w.o
+    hipcc $f $x -x hip -c $k/q4g_fam_gemv.hip -o $o/fam_gemv$w.o
+    hipcc $f $x -x hip -c $k/q4g_fam_gemvx.hip -o $o/fam_gemvx$w.o
     hipcc $f $x -x hip -c /p/tests/moe_bench.cpp -o $o/bench$w.o
-    hipcc --offload-arch=gfx1201 $o/wmma.o $o/kern$w.o $o/fam$w.o $o/bench$w.o -o /p/build/moe_bench_g10_w$w -ldl
+    hipcc --offload-arch=gfx1201 $o/wmma.o $o/kern$w.o $o/fam$w.o $o/fam_gemv$w.o $o/fam_gemvx$w.o $o/bench$w.o -o /p/build/moe_bench_g10_w$w -ldl
   done
   ls -la /p/build/moe_bench_g10_w32 /p/build/moe_bench_g10_w64'
