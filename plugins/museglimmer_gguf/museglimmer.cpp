@@ -257,7 +257,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     m.softcap  = (float)meta_text_getf(meta, "final_logit_softcapping", 20.0);
     m.window   = meta_text_geti(meta, "sliding_window", 2048);
     const double theta_rope = meta_text_getf(meta, "rope_parameters.rope_theta",
-                                    meta_text_getf(meta, "rope_theta", 0.0));
+                                    meta_text_getf(meta, "rope_theta",
+                                        meta_text_getf(meta, "muse-glimmer.rope.freq_base", 0.0)));
     if (!(m.qk_mult > 0.0f) || !(m.out_mult > 0.0f) || !(m.post_eps > 0.0f) || m.window <= 0 ||
         !(theta_rope > 0.0)) {
         fprintf(stderr, "radiance: museglimmer: qk_scale_factor %g output_multiplier %g "
