@@ -122,11 +122,12 @@
         # packTools: the pack-side python chain (skeleton -> drafter/gguflib/tokenizer/vision),
         # stdlib only, so a consumer can skeleton a GGUF beside rad-convert with no clone.
         outputs = [ "out" "packTools" ];
-        # Only what cmake reads: README/.pi edits must not re-trigger the derivation.
+        # Only what cmake and packTools read: README/.pi edits must not re-trigger the derivation.
         src = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [
             ./CMakeLists.txt ./exports.map ./plugins ./vendor
+            ./tools/skeleton.py ./tools/drafter.py ./tools/gguflib.py ./tools/tokenizer.py ./tools/vision.py
           ];
         };
 
