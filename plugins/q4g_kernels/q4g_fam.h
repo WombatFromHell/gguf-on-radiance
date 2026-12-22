@@ -62,4 +62,12 @@ bool q4g_i8_has(int ty);
 int gg_i8_moe(RadStream s, int ty, int lt, bool chain, int xf, bool force_dec,
               long long K, long long tokens, long long L, int ipe, GgGemvArgs& A, bool* taken);
 
+/* Dense decode GEMV (defined in q4g_fam_gemv.hip): ty-keyed launch of gg_gemv_kernel. */
+int gg_launch_gemv(RadStream s, int ty, int rpw, bool moe, bool f32out, const GgGemvArgs& A,
+                   unsigned grid, unsigned lds, bool chain, int pf = 0);
+
+/* Folded dense GEMV (defined in q4g_fam_gemvx.hip): xf-keyed launch of gg_gemv_x_kernel. */
+int gg_launch_xw(RadStream s, int ty, int xf, int rpw, bool moe, const GgFoldArgs& A,
+                 unsigned grid, unsigned lds, bool chain, int pf);
+
 
