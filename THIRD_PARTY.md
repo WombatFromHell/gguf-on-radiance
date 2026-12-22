@@ -19,6 +19,9 @@ Texts kept in this repository:
 
 ## Files copied unchanged from Radiance 2.10.0
 
+Re-synced to 2.12.0 for the ABI-52 port (2026-12-21): `r4d.h`, `r4d_plugin.h`, `r4d_ggml_wmma.hip`
+(pure re-sync); `r4d_chain.h` (2.12.0 plus the plugin's two adaptation hunks re-applied).
+
 | here | Radiance path | notes |
 |---|---|---|
 | `plugins/qwen4exp_gguf/rad_qsa.h` | `arch/qwen4exp_fp8/rad_qsa.h` | |

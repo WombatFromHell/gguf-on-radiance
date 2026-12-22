@@ -138,6 +138,7 @@
           cmake -G Ninja -B build \
             ${therockLib.hipFlags} ${ccacheLib.hipLaunchers} \
             -DCMAKE_HIP_FLAGS_RELEASE="-flto-partitions=8" \
+            '-DCMAKE_CXX_FLAGS=-DQ4G_I8' '-DCMAKE_HIP_FLAGS=-DQ4G_I8' \
             -DCMAKE_PREFIX_PATH="${rock.sdk};${radianceSdk}"
           runHook postConfigure
         '';
@@ -166,6 +167,7 @@
 
         meta = {
           description = "qwen4exp_gguf/q4g_kernels/ggufimport plugins for radiance, TheRock ROCm 10.2";
+          license = lib.licenses.asl20;
           platforms = lib.platforms.linux;
         };
       };
