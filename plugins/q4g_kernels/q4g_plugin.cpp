@@ -40,7 +40,7 @@ namespace {
 #define T256 "q4_K iq4_xs iq2_s iq3_s"
 #define T64  "q2_0"
 /* The plain rows' 256-value types: the folded forms (G3, off by default) stay with T256's four. */
-#define T256P T256 " iq2_xs iq1_m q3_K"
+#define T256P T256 " iq2_xs iq1_m q3_K q2_K"
 #define T32  "q4_0 q5_0"
 #define GEMM_C(types, blk, ...)                                                            \
     { RAD_CGE("M", 1), __VA_ARGS__ RAD_CGE("N", 1), RAD_CGE("K", blk), RAD_CDIV("K", blk), \

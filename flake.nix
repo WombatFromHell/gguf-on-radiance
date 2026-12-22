@@ -113,10 +113,15 @@
       mkPlugins = { buildTarget ? null }: let
         # Which radiance_home kind a single-plugin build lands in (installCheck scope).
         checkKinds = if buildTarget == null then "kernels architectures quantizers"
-          else { q4g_kernels = "kernels"; qwen4exp_gguf = "architectures"; ggufimport = "quantizers"; }.${buildTarget};
+          else { q4g_kernels = "kernels"; qwen4exp_gguf = "architectures"; ggufimport = "quantizers";
+               museglimmer_gguf = "architectures"; }.${buildTarget};
       in pkgs.stdenv.mkDerivation {
         pname = "gguf-on-radiance-plugins";
         version = "0.1.4-abi52";
+
+        # packTools: the pack-side python chain (skeleton -> drafter/gguflib/tokenizer/vision),
+        # stdlib only, so a consumer can skeleton a GGUF beside rad-convert with no clone.
+        outputs = [ "out" "packTools" ];
         # Only what cmake reads: README/.pi edits must not re-trigger the derivation.
         src = lib.fileset.toSource {
           root = ./.;
@@ -125,7 +130,7 @@
           ];
         };
 
-        nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.ccache ];
+        nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.ccache pkgs.python3 ];
         env = therockLib.hipEnv // ccacheLib.env "gguf-on-radiance";
         dontUseCmakeConfigure = true;
 
@@ -152,6 +157,10 @@
           runHook preInstall
           mkdir -p $out
           cp -r build/radiance_home $out/radiance_home
+
+        mkdir -p "$packTools/bin"
+        install -m755 tools/skeleton.py tools/drafter.py tools/gguflib.py tools/tokenizer.py tools/vision.py "$packTools/bin/"
+        patchShebangs "$packTools/bin"
           runHook postInstall
         '';
 
@@ -166,7 +175,7 @@
         '';
 
         meta = {
-          description = "qwen4exp_gguf/q4g_kernels/ggufimport plugins for radiance, TheRock ROCm 10.2";
+          description = "qwen4exp_gguf/museglimmer_gguf/q4g_kernels/ggufimport plugins for radiance, TheRock ROCm 10.2";
           license = lib.licenses.asl20;
           platforms = lib.platforms.linux;
         };

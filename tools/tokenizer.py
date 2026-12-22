@@ -14,14 +14,22 @@ import gguflib  # noqa: E402
 QWEN35_SPLIT = (r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])"
                 r"|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*"
                 r"|\s*[\r\n]+|\s+(?!\S)|\s+")
+# llama4's pre-tokeniser, copied from the engine's own table (tokenizer_json.cpp kGpt4o).
+LLAMA4_SPLIT = (r"[^\r\n\p{L}\p{N}]?((?=[\p{L}])([^a-z]))*((?=[\p{L}])([^A-Z]))+"
+                r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?"
+                r"|[^\r\n\p{L}\p{N}]?((?=[\p{L}])([^a-z]))+((?=[\p{L}])([^A-Z]))*"
+                r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?"
+                r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+SPLITS = {"qwen35": QWEN35_SPLIT, "llama4": LLAMA4_SPLIT}
 NORMAL, CONTROL, USER_DEFINED, UNUSED = 1, 3, 4, 5
 
 
 def build(g):
     """(tokenizer.json, tokenizer_config.json, chat template or None) as Python objects."""
     model, pre = g.get("tokenizer.ggml.model"), g.get("tokenizer.ggml.pre")
-    if model != "gpt2" or pre != "qwen35":
-        raise ValueError(f"only gpt2/qwen35 is handled, this GGUF says {model}/{pre}")
+    if model != "gpt2" or pre not in SPLITS:
+        raise ValueError(f"only gpt2 with a handled pre-tokeniser is supported, this GGUF "
+                         f"says {model}/{pre}")
     tokens = g.get("tokenizer.ggml.tokens")
     types = g.get("tokenizer.ggml.token_type")
     merges = g.get("tokenizer.ggml.merges")
@@ -44,7 +52,7 @@ def build(g):
         "version": "1.0", "truncation": None, "padding": None, "added_tokens": added,
         "normalizer": None,
         "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
-            {"type": "Split", "pattern": {"Regex": QWEN35_SPLIT}, "behavior": "Isolated",
+            {"type": "Split", "pattern": {"Regex": SPLITS[pre]}, "behavior": "Isolated",
              "invert": False},
             byte_level]},
         "post_processor": dict(byte_level),

@@ -37,6 +37,7 @@ ENGINE_PATTERNS = (
     "*ffn_gate_up_exps*", "*ffn_down_exps*", "*attn_qkv*",
     "*attn_gate*", "*ssm_out*", "*attn_q.*", "*attn_k.*", "*attn_v.*", "*attn_output*",
     "*shexp*", "*attn_qg*", "*ple_ngram*", "*token_embd*", "output.weight",
+    "*ffn_gate*", "*ffn_up*", "*ffn_down*",  # dense FFN (muse-glimmer); inert for MoE qwen4exp
 )
 
 
@@ -67,9 +68,9 @@ def stringify(kind, value):
 
 
 def config_from(g):
-    a = "qwen4exp"
-    if g.get("general.architecture") != a:
-        raise ValueError("this skeleton generator only knows qwen4exp")
+    a = g.get("general.architecture")
+    if a not in ("qwen4exp", "muse-glimmer"):
+        raise ValueError("this skeleton generator knows qwen4exp and muse-glimmer")
 
     def gi(key, default=0):
         return int(g.get(f"{a}.{key}", default))
@@ -109,6 +110,8 @@ def config_from(g):
     })
     if token is not None:
         cfg["vocab_size"] = token.shape[0]
+    if a != "qwen4exp":
+        return cfg  # muse-glimmer is dense: no ssm/ple/indexer/ngram aliases to declare
 
     put("qwen4exp.gguf_source", "1")
     for alias, key in (("hc_count", "hyper_connection.count"),

@@ -112,6 +112,11 @@ bool add_expert(const Source& s, const std::string& name, int64_t e, Plan* p) {
 int make_plan(const Source& s, const RadQuantWeight* w, Plan* p) {
     static const std::regex experts(R"(^(blk\.\d+\.)ffn_(gate_up|down)_exps\.(\d+)\.weight$)");
     static const std::regex joined(R"(^(blk\.\d+\.)(ffn_gate_up_shexp|ssm_inz)\.weight$)");
+    /* The engine fuses dense gate+up into one weight; the GGUF stores them apart. */
+    static const std::regex fused(R"(^(blk\.\d+\.)ffn_gate_up\.weight$)");
+    /* The engine's fused dense gate+up splits into per-part weights when the halves carry
+     * different block types (G4Linear's mixed-parts path); each part imports apart. */
+    static const std::regex part(R"(^(blk\.\d+\.)ffn_gate_up\.part(\d+)\.weight$)");
     static const std::regex gated_q(R"(^(blk\.\d+\.)attn_qg\.weight$)");
     static const std::regex ple(R"(^blk\.\d+\.ple_ngram\.weight$)");
     static const std::regex shexp_gate(R"(^(blk\.\d+\.)ffn_(swiglu_)?gate_shexp\.weight$)");
@@ -129,6 +134,11 @@ int make_plan(const Source& s, const RadQuantWeight* w, Plan* p) {
         const bool sh = m[2] == "ffn_gate_up_shexp";
         found = add_whole(s, m[1].str() + (sh ? "ffn_gate_shexp.weight" : "attn_qkv.weight"), p) &&
                 add_whole(s, m[1].str() + (sh ? "ffn_up_shexp.weight" : "attn_gate.weight"), p);
+    } else if (std::regex_match(name, m, fused)) {
+        found = add_whole(s, m[1].str() + "ffn_gate.weight", p) &&
+                add_whole(s, m[1].str() + "ffn_up.weight", p);
+    } else if (std::regex_match(name, m, part)) {
+        found = add_whole(s, m[1].str() + (m[2] == "0" ? "ffn_gate.weight" : "ffn_up.weight"), p);
     } else if (std::regex_match(name, m, gated_q)) {
         found = add_whole(s, m[1].str() + "attn_q.weight", p);
     } else if (std::regex_match(name, m, shexp_gate)) {
@@ -191,6 +201,8 @@ int q_encoding(const RadParam* o, int n_o, const RadQuantWeight* w, RadEncoding*
     const int rc = make_plan(*s, w, &p);
     if (rc != RAD_OK) return rc;
     *out = lq::ggml::encoding_of((lq::ggml::ggml_type)p.type);
+    std::fprintf(stderr, "ggufimport: enc '%s' type=%u rows=%lld cols=%lld\n", w->name,
+                 p.type, (long long)p.rows, (long long)p.cols);
     return RAD_OK;
 }
 

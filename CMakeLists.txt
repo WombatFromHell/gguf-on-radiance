@@ -41,6 +41,21 @@ target_include_directories(qwen4exp_gguf BEFORE PRIVATE
 q4g_local_symbols(ggufimport)
 q4g_local_symbols(qwen4exp_gguf)
 
+
+# P6: stock museglimmer (dense, bf16/compressed-tensors) serving a GGUF's own blocks. Same mirror
+# as qwen4exp_gguf: local arch/rad_gemma_linear.h first for the ggml branch in G4Linear.
+rad_add_plugin(museglimmer_gguf architectures
+  SOURCES
+    plugins/museglimmer_gguf/museglimmer.cpp
+    vendor/libquant/lq_ggml_planes.cpp
+    vendor/libquant/lq_ggml_tables.cpp
+  INCLUDES
+    vendor/libquant)
+target_compile_definitions(museglimmer_gguf PRIVATE RAD_ARCH_HAVE_GGML=1)
+target_include_directories(museglimmer_gguf BEFORE PRIVATE
+  plugins/museglimmer_gguf
+  ${RADIANCE_INCLUDE_DIR}/arch)
+q4g_local_symbols(museglimmer_gguf)
 set(Q4G_LIBQUANT ${CMAKE_CURRENT_SOURCE_DIR}/vendor/libquant)
 rad_add_plugin(q4g_kernels kernels
   SOURCES plugins/q4g_kernels/q4g_plugin.cpp plugins/q4g_kernels/q4g_layout.cpp

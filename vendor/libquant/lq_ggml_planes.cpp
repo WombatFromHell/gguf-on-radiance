@@ -780,6 +780,23 @@ void pack_q5_0(const uint8_t* const* row, int64_t nb, void* v) {
     }
 }
 
+void pack_q2_K(const uint8_t* const* row, int64_t nb, void* v) {
+    block_q2_K* b = (block_q2_K*)v;
+    BitsIn c(row[0]), s(row[1]), m(row[3]);
+    for (int64_t i = 0; i < nb; ++i) {
+        block_q2_K& x = b[i];
+        std::memset(x.scales, 0, sizeof x.scales);
+        std::memset(x.qs, 0, sizeof x.qs);
+        for (int k = 0; k < QK_K; ++k) {
+            const uint32_t q = c.get(2);
+            x.qs[32 * (k / 128) + k % 32] |= (uint8_t)(q << (2 * ((k % 128) / 32)));
+        }
+        for (int j = 0; j < QK_K / 16; ++j)
+            x.scales[j] = (uint8_t)((m.get(4) << 4) | s.get(4));
+        x.d = get16(row[2], i);
+        x.dmin = get16(row[4], i);
+    }
+}
 void pack_q3_K(const uint8_t* const* row, int64_t nb, void* v) {
     block_q3_K* b = (block_q3_K*)v;
     BitsIn c(row[0]), s(row[1]);
@@ -860,6 +877,7 @@ const PackEntry kPacks[] = {
     { kTypeQ2_0,         pack_q2_0 },
     { GGML_TYPE_Q4_0,    pack_q4_0 },
     { GGML_TYPE_Q5_0,    pack_q5_0 },
+    { GGML_TYPE_Q2_K,    pack_q2_K },
     { GGML_TYPE_Q3_K,    pack_q3_K },
     { GGML_TYPE_IQ2_XS,  pack_iq2_xs },
     { GGML_TYPE_IQ1_M,   pack_iq1_m },
