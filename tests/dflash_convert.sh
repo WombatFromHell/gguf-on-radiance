@@ -15,8 +15,9 @@
 #     the header at the start of the file is rewritten. --max-spec 7 is required: the block must be a power of two.
 # DRY=1 stops before the conversion. BEFORE: keep `head -c 256 MODEL.rad > before.first256` and `stat -c %s MODEL.rad`. UNDO: truncate -s <old length> MODEL.rad
 # and dd the saved 256 bytes back (conv=notrunc). While the drafter is in the file it REPLACES the MTP head for every
-# config that reads it, and the server needs a build with the plain embed_lookup rows (q4g_embed_plain_*, commit
-# "plain embed_lookup rows"); an older build stops at startup with "embed_lookup ... does not read 'token_embd.weight'".
+# config that reads it, and the server needs `Q4G_GGML_ROWS=1`, which publishes the plain embed_lookup
+# rows (q4g_embed_plain_*); without it the plugin publishes no row on that op and an older build stops
+# at startup with "embed_lookup ... does not read 'token_embd.weight'".
 # Serve with serve/coder-dflash2-3.yaml or -7.yaml. Measured: slower than MTP depth 1 (README, "DFlash2 drafter").
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)

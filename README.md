@@ -96,6 +96,7 @@ The method, draft coupling, greedy speeds, how decode slows with context, and ev
 | hc mixes | the plugin's rows, with the prologue loaded up front (HC1) | `Q4G_HC=2` |
 | draft candidates | rescored against the q6_K output layer (G7) | `Q4G_DRAFT_RERANK=1` |
 | int8 expert kernels | wave-uniform values in scalar registers (G10) | on in the build; `Q4G_I8_UNI=0` turns it off |
+| GGUF-block tables | the plain `embed_lookup` / `logit_rerank` rows, which read a GGUF-block table (only a GGUF-sourced model can have one) | `Q4G_GGML_ROWS=1` |
 
 [docs/SERVE.md](docs/SERVE.md) explains each setting and the memory it takes.
 

@@ -330,11 +330,41 @@ static int nk() {
     }();
     return v;
 }
-extern "C" int rad_kernel_count(void) { return kN + 1 + kNF + nh() + nk(); }
+/* embed_lookup and logit_rerank are radiance's own ops and their param schemas carry no `type`, so
+ * the engine cannot tell a GGUF-block table from a plain one and selects on geometry alone: the
+ * plain rows were picked for a bf16 wte and the step aborted (a launch refusal is fatal), and the
+ * stock draft head declares logit_rerank for every head, bf16 included. Those nine rows are the
+ * only way a GGUF-block table is read through those two ops, so they are published only when the
+ * model's tables are GGUF blocks: Q4G_GGML_ROWS=1.
+ * shortcut: an env switch, because the ABI carries no per-weight operand type to select on. */
+static bool ggml_rows() {
+    static const bool on = [] {
+        const char* e = std::getenv("Q4G_GGML_ROWS");
+        const bool on = e && *e && std::strcmp(e, "0") != 0;
+        if (on) std::fprintf(stderr, "q4g_kernels: Q4G_GGML_ROWS: the plain embed_lookup and logit_rerank rows are published\n");
+        return on;
+    }();
+    return on;
+}
+static bool published(const RadKernelInfo& k) {
+    return ggml_rows() || (std::strcmp(k.op, "embed_lookup") != 0 && std::strcmp(k.op, "logit_rerank") != 0);
+}
+static const std::vector<const RadKernelInfo*>& rows() {
+    static const std::vector<const RadKernelInfo*> v = [] {
+        std::vector<const RadKernelInfo*> v;
+        for (int i = 0; i < kN; ++i) if (published(kStandard[i])) v.push_back(&kStandard[i]);
+        v.push_back(&kRegroup);
+        for (int i = 0; i < kNF; ++i) v.push_back(&kFold[i]);
+        for (int i = 0; i < nh(); ++i) v.push_back(&kHc[i]);
+        for (int i = 0; i < nk(); ++i) v.push_back(&kK56[i]);
+        return v;
+    }();
+    return v;
+}
+extern "C" int rad_kernel_count(void) { return (int)rows().size(); }
 extern "C" const RadKernelInfo* rad_kernel_at(int i) {
-    if (i < 0 || i >= kN + 1 + kNF + nh() + nk()) return nullptr;
-    if (i >= kN + 1 + kNF + nh()) return &kK56[i - kN - 1 - kNF - nh()];
-    return i < kN ? &kStandard[i] : i == kN ? &kRegroup : i <= kN + kNF ? &kFold[i - kN - 1] : &kHc[i - kN - 1 - kNF];
+    const std::vector<const RadKernelInfo*>& v = rows();
+    return (i >= 0 && i < (int)v.size()) ? v[i] : nullptr;
 }
 static const RadKernelSchemaSubset& subset() {
     static const RadKernelSchemaSubset s = rad_build_kernel_schema_subset(kStandard, kN);
