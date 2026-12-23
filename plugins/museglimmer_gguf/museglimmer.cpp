@@ -57,13 +57,17 @@ static bool muse_draft_is_dflash2(const RadModelMeta* meta) {
 #include <arch/rad_gemma_linear.h>
 using MlLinear = G4Linear;
 
-/* A layer's seven trunk linears, in declaration order; bit i of Layer::rot is kTrunkLinear[i]. */
-constexpr const char* kTrunkLinear[7] = { "attn_q",      "attn_gate",   "attn_k",  "attn_v",
-                                          "attn_output", "ffn_gate_up", "ffn_down" };
+/* A layer's trunk linears, in declaration order; bit i of Layer::rot is kTrunkLinear[i]. Gate and
+ * up are two linears, not one fused weight: a GGUF stores the halves in different block types and
+ * one container weight carries one encoding, so a fused weight cannot be imported. */
+constexpr const char* kTrunkLinear[8] = { "attn_q",      "attn_gate",   "attn_k",  "attn_v",
+                                          "attn_output", "ffn_gate",    "ffn_up",  "ffn_down" };
 enum : uint8_t {
-    kRotQ = 1, kRotGate = 2, kRotK = 4, kRotV = 8, kRotO = 16, kRotGU = 32, kRotDown = 64,
-    kRotIn = kRotQ | kRotGate | kRotK | kRotV,
+    kRotQ = 1, kRotGate = 2, kRotK = 4, kRotV = 8, kRotO = 16, kRotGFF = 32, kRotUFF = 64,
+    kRotDown = 128, kRotIn = kRotQ | kRotGate | kRotK | kRotV,
 };
+/* A rotated gate or up takes the fused rotated arm, which packs the two halves into one plane. */
+constexpr uint8_t kRotGU = kRotGFF | kRotUFF;
 
 /* Fused exact-wire sandwich + IQ8R (256-group) rotated int8 quantisation junction:
  *   all_reduce(x) -> rmsnorm(w_post, post_eps, wadd=1) -> res += pv ->
@@ -135,7 +139,7 @@ struct Layer {
 
     rad_weight w_norm = 0, w_post = 0;
     rad_weight w_fnorm = 0, w_fpost = 0;
-    MlLinear lq, lgate, lk, lv, lo, lgu, ldown;
+    MlLinear lq, lgate, lk, lv, lo, lgg, lup, ldown;
 
     /* The seven rotated linears in an IQ8R or IQR trunk, at gemm_nt_q i8a8h. The pre-norms
      * write their int8 pair as rmsnorm_had_quant_i8g when available; the gated product writes the
@@ -185,7 +189,7 @@ struct Model {
     /* the residual stream and the two vocabulary edges */
     rad_buf b_x = 0, b_h = 0, b_hout = 0, b_logits = 0;
     rad_buf b_q = 0, b_gate = 0, b_k = 0, b_v = 0, b_attn = 0;
-    rad_buf b_gu = 0, b_ffn = 0;
+    rad_buf b_gu = 0, b_g = 0, b_u = 0, b_ffn = 0;
 
     /* A rotated-int8 trunk, its family read from the first rotated trunk linear (layer 0's q in a
      * whole rotated trunk). `iq8r` is the wide-group (256) case; IQR-V4 is computed trellis/MAD
@@ -384,24 +388,22 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         Layer& ly = m.layers[(size_t)l];
         const uint8_t bit = (uint8_t)(1u << i);
         if (ly.premap & bit) return RAD_OK;
-        static const char* const kSrc[7] = { "self_attn.q_proj.weight", "self_attn.gate_proj.weight",
+        static const char* const kSrc[8] = { "self_attn.q_proj.weight", "self_attn.gate_proj.weight",
                                              "self_attn.k_proj.weight", "self_attn.v_proj.weight",
-                                             "self_attn.o_proj.weight", nullptr, "mlp.down_proj.weight" };
-        static const char* const kGg[7]  = { "attn_q.weight", "attn_gate.weight",
+                                             "self_attn.o_proj.weight", "mlp.gate_proj.weight",
+                                             "mlp.up_proj.weight",      "mlp.down_proj.weight" };
+        static const char* const kGg[8]  = { "attn_q.weight", "attn_gate.weight",
                                              "attn_k.weight", "attn_v.weight",
-                                             "attn_output.weight", nullptr, "ffn_down.weight" };
+                                             "attn_output.weight", "ffn_gate.weight",
+                                             "ffn_up.weight", "ffn_down.weight" };
         const char* wn = nm.f("blk.%d.%s.weight", l, kTrunkLinear[i]);
-        if (i == 5)
-            RAD_ARCH_TRY(map_linear(b, wn, { src_l(nm, m.gguf, pre, (long long)l, "mlp.gate_proj.weight", "ffn_gate.weight"),
-                                             src_l(nm, m.gguf, pre, (long long)l, "mlp.up_proj.weight", "ffn_up.weight") }));
-        else
-            RAD_ARCH_TRY(map_linear(b, wn, { src_l(nm, m.gguf, pre, (long long)l,
+        RAD_ARCH_TRY(map_linear(b, wn, { src_l(nm, m.gguf, pre, (long long)l,
                                                      kSrc[i], kGg[i]) }));
         ly.premap |= bit;
         return RAD_OK;
     };
     for (int l = 0; l < g.n_layer && !m.rotated_i8; ++l)
-        for (int ti = 0; ti < 7; ++ti) {
+        for (int ti = 0; ti < 8; ++ti) {
             const char* t = kTrunkLinear[ti];
             RAD_ARCH_TRY(premap(l, ti));
             RadEncoding e{};
@@ -447,6 +449,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     m.b_v    = decl_b(b, nm.f("attn_v"),   g.act_dtype, {g.max_tok, kv_dim});
     m.b_attn = decl_b(b, nm.f("attn_out"), g.act_dtype, {g.max_tok, q_dim});
     m.b_gu   = decl_b(b, nm.f("gate_up"),  g.act_dtype, {g.max_tok, 2 * g.n_ff});
+    m.b_g    = decl_b(b, nm.f("gate"),     g.act_dtype, {g.max_tok, g.n_ff});
+    m.b_u    = decl_b(b, nm.f("up"),       g.act_dtype, {g.max_tok, g.n_ff});
     m.b_ffn  = decl_b(b, nm.f("ffn"),      g.act_dtype, {g.max_tok, g.n_ff});
     /* Rotated int8 pairs, one scale per row and `rot_group` columns. The two centered pre-norms
      * can fuse normalization and quantisation; the gated product can fuse its quantiser. The
@@ -567,7 +571,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         *out = 0;
         if (!m.rotated_i8) return RAD_OK;
         uint8_t mask = 0;
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 8; ++i) {
             RAD_ARCH_TRY(premap(l, i));
             RadEncoding e{};
             const bool known = weight_enc(b, nm.f("blk.%d.%s.weight", l, kTrunkLinear[i]), &e);
@@ -602,13 +606,14 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         lay.rope     = theta[(size_t)l] > 0.0f;
         RAD_ARCH_TRY(rot_mask(l, &lay.rot));
         {   /* a rotated linear premap mapped: its probe does not map it again */
-            LinearQ* const rl[7] = { &lay.rq, &lay.rgate, &lay.rk, &lay.rv,
-                                     &lay.ro, &lay.rgu,   &lay.rdown };
-            for (int i = 0; i < 7; ++i)
-                if (lay.premap & (1u << i)) rl[i]->mapped = true;
+            /* gate and up have no rotated linear of their own: the fused arm packs both. */
+            LinearQ* const rl[8] = { &lay.rq, &lay.rgate, &lay.rk, &lay.rv,
+                                     &lay.ro, nullptr,    nullptr,  &lay.rdown };
+            for (int i = 0; i < 8; ++i)
+                if (rl[i] && (lay.premap & (1u << i))) rl[i]->mapped = true;
         }
         if (m.rotated_i8)
-            for (int i = 0; i < 7; ++i) n_plain += !(lay.rot & (1u << i));
+            for (int i = 0; i < 8; ++i) n_plain += !(lay.rot & (1u << i));
         const bool   glob = lay.full;
         rad_kvgroup  kg   = glob ? m.kv_full : m.kv_win;
         const Geom&  gr   = lay.rope ? m.g_rope : m.g;
@@ -839,31 +844,39 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
             RAD_ARCH_TRY(rot_linear(l, lay.rgu, nm.f("blk.%d.ffn_gate_up", (int)l),
                                     {src_gate_ff, src_up}, 2 * g.n_ff, g.n_embd, RAD_SHARD_ROW,
                                     m.a_h, m.b_gu, {g.n_ff, g.n_ff}, ff_lo, ff_hi));
+            if ((lay.rot & kRotDown) && m.a_ffn.q8_fed)
+                RAD_ARCH_TRY(lay.gq_ffn.declare(b, g, m.b_gu, m.a_ffn, g.n_ff, "silu", 0,
+                                                m.calib.records(l)));
+            else
+                lay.op_act = rw(b, RAD_OP(b, "silu_mul",
+                                  RAD_PARAMS(RAD_RANGE("M", 1, g.max_tok), RAD_INT("n", g.n_ff),
+                                             RAD_STR("dtype", g.dtype)),
+                                  RAD_NOWEIGHTS),
+                              {m.b_gu}, {m.b_ffn});
         } else {
-            RAD_ARCH_TRY(plain_linear(lay, 5, lay.lgu, nm.f("blk.%d.ffn_gate_up", l),
-                                      {src_gate_ff, src_up}, 2 * g.n_ff, g.n_embd, RAD_SHARD_ROW,
-                                      l, m.b_h, m.b_gu, {g.n_ff, g.n_ff}));
+            /* Gate and up apart, not fused: a GGUF stores the two halves in different block
+             * types and one container weight carries one encoding, so a fused weight cannot be
+             * imported. act_mul is the unfused pair silu_mul fuses. */
+            RAD_ARCH_TRY(plain_linear(lay, 5, lay.lgg, nm.f("blk.%d.ffn_gate", l), {src_gate_ff},
+                                      g.n_ff, g.n_embd, RAD_SHARD_ROW, l, m.b_h, m.b_g));
+            RAD_ARCH_TRY(plain_linear(lay, 6, lay.lup, nm.f("blk.%d.ffn_up", l), {src_up},
+                                      g.n_ff, g.n_embd, RAD_SHARD_ROW, l, m.b_h, m.b_u));
             if (ff_hi > 0) {
-                const int64_t lo2[2] = { ff_lo, ff_lo }, hi2[2] = { ff_hi, ff_hi },
-                              tot2[2] = { g.n_ff_all, g.n_ff_all };
-                RAD_ARCH_TRY(lay.lgu.span_parts(b, lo2, hi2, tot2, 2));
+                RAD_ARCH_TRY(lay.lgg.span_parts(b, &ff_lo, &ff_hi, &g.n_ff_all, 1));
+                RAD_ARCH_TRY(lay.lup.span_parts(b, &ff_lo, &ff_hi, &g.n_ff_all, 1));
             }
-        }
-        if ((lay.rot & kRotDown) && m.a_ffn.q8_fed)
-            RAD_ARCH_TRY(lay.gq_ffn.declare(b, g, m.b_gu, m.a_ffn, g.n_ff, "silu", 0,
-                                            m.calib.records(l)));
-        else
-            lay.op_act = rw(b, RAD_OP(b, "silu_mul",
+            lay.op_act = rw(b, RAD_OP(b, "act_mul",
                               RAD_PARAMS(RAD_RANGE("M", 1, g.max_tok), RAD_INT("n", g.n_ff),
-                                         RAD_STR("dtype", g.dtype)),
+                                         RAD_STR("act", "silu"), RAD_STR("dtype", g.dtype)),
                               RAD_NOWEIGHTS),
-                          {m.b_gu}, {m.b_ffn});
+                          {m.b_g, m.b_u}, {m.b_ffn});
+        }
         if (lay.rot & kRotDown) {
             RAD_ARCH_TRY(rot_linear(l, lay.rdown, nm.f("blk.%d.ffn_down", (int)l), {src_down},
                                     g.n_embd, g.n_ff, RAD_SHARD_COL, m.a_ffn, m.b_h, {}, ff_lo,
                                     ff_hi));
         } else {
-            RAD_ARCH_TRY(plain_linear(lay, 6, lay.ldown, nm.f("blk.%d.ffn_down", l), {src_down},
+            RAD_ARCH_TRY(plain_linear(lay, 7, lay.ldown, nm.f("blk.%d.ffn_down", l), {src_down},
                                       g.n_embd, g.n_ff, RAD_SHARD_COL, l, m.b_ffn, m.b_h));
             if (ff_hi > 0) RAD_ARCH_TRY(rad_weight_shard_span(b, lay.ldown.w, ff_lo, ff_hi));
         }
@@ -1193,10 +1206,15 @@ static void step(RadCtx* c, const RadBatch* batch) {
             else RAD_ISSUE(c, l.op_fnorm, brows(m.b_x, T), RAD_W(l.w_fnorm), brows(m.b_h, T));
         }
         if (l.cs_mlp >= 0) m.calib.tap(c, (size_t)l.cs_mlp, T);
-        if (l.rot & kRotGU) l.rgu.step(c, m.a_h, m.b_gu, T);
-        else                l.lgu.step(c, m.b_h, m.b_gu, T);
-        if (l.gq_ffn.op) l.gq_ffn.step(c, m.b_gu, T);
-        else RAD_ISSUE(c, l.op_act, brows(m.b_gu, T), brows(m.b_ffn, T));
+        if (l.rot & kRotGU) {
+            l.rgu.step(c, m.a_h, m.b_gu, T);
+            if (l.gq_ffn.op) l.gq_ffn.step(c, m.b_gu, T);
+            else RAD_ISSUE(c, l.op_act, brows(m.b_gu, T), brows(m.b_ffn, T));
+        } else {
+            l.lgg.step(c, m.b_h, m.b_g, T);
+            l.lup.step(c, m.b_h, m.b_u, T);
+            RAD_ISSUE(c, l.op_act, brows(m.b_g, T), brows(m.b_u, T), brows(m.b_ffn, T));
+        }
         if (l.rot & kRotDown) l.rdown.step(c, m.a_ffn, m.b_h, T);
         else                  l.ldown.step(c, m.b_ffn, m.b_h, T);
         if (l.cs_down >= 0) m.calib.tap(c, (size_t)l.cs_down, T);
