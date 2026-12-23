@@ -408,6 +408,30 @@ template <> struct Gg<GG_IQ1_M> {
     }
 };
 
+/* IQ1_S: d (f16), qs (2-bit codes), qh (sign + scale). The shared iq1 grid (kQgIq1GridP1, identical
+ * to IQ1_M's) decodes the byte pairs; y = dl * (grid byte + c). */
+template <> struct Gg<GG_IQ1_S> {
+    static constexpr int QK = 256, BB = 50, UPB = 8, NR = 3, TB = 16384;
+    template <bool NT = false>
+    __device__ static __forceinline__ void load(const uint8_t* b, int u, uint32_t* r) {
+        r[0] = gg_u16<NT>(b);
+        r[1] = gg_d32a2<NT>(b + 2 + 4 * u);
+        r[2] = gg_u16<NT>(b + 34 + 2 * u);
+    }
+    __device__ static __forceinline__ int goff(int u, int g) { return 32 * u + 8 * g; }
+    template <int G>
+    __device__ static __forceinline__ void dec(const uint32_t* r, int, const void* tab, float* w) {
+        const uint32_t* grid = (const uint32_t*)tab;
+        const uint32_t qh = r[2];
+        const float dl = gg_h2f(r[0]) * (float)(int)(2 * ((qh >> 12) & 7u) + 1);
+        const float c = (qh & 0x8000u) ? -1.125f : -0.875f;
+        const uint32_t gi = gg_byte(r[1], G) | (((qh >> (3 * G)) & 7u) << 8);
+        const uint32_t lo = grid[2 * gi], hi = grid[2 * gi + 1];
+#pragma unroll
+        for (int t = 0; t < 8; ++t) w[t] = dl * ((float)gg_byte(t < 4 ? lo : hi, t % 4) + c);
+    }
+};
+
 /* Q3_K: hmask[32], qs[64], scales[12], d. Value l of 32-value run s (of 4) of half j: two bits of qs[32 j + l] at 2 s, the
  * third bit 4 j + s of hmask[l]; y = d (sc - 32) (q - 4), a six-bit sc each 16 values. A unit is one l-range of 8
  * (l0 = 8 (u & 3)) over the four runs of half j = u >> 2, as the other K-quants' units here. */
@@ -517,6 +541,24 @@ template <> struct Gg<GG_Q5_0> {
         }
     }
 };
+/* Q8_0: d (f16), qs[32] (int8). y = qs * d. */
+template <> struct Gg<GG_Q8_0> {
+    static constexpr int QK = 32, BB = 34, UPB = 1, NR = 9, TB = 0;
+    template <bool NT = false>
+    __device__ static __forceinline__ void load(const uint8_t* b, int, uint32_t* r) {
+        r[0] = gg_u16<false>(b);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) r[1 + i] = gg_d32a2<NT>(b + 2 + 4 * i);
+    }
+    __device__ static __forceinline__ int goff(int, int g) { return 8 * g; }
+    template <int G>
+    __device__ static __forceinline__ void dec(const uint32_t* r, int, const void*, float* w) {
+        const float d = gg_h2f(r[0]);
+#pragma unroll
+        for (int t = 0; t < 8; ++t) w[t] = (float)gg_sbyte(r[1 + 2 * G + t / 4], t % 4) * d;
+    }
+};
+
 template <> struct Gg<GG_Q2_0U> : Gg<GG_Q2_0> {};
 
 /* The float logical form: 32 values a unit, read as they are. */
@@ -584,7 +626,7 @@ __device__ __forceinline__ void gg_load_table(uint8_t* lds) {
                              : (T == GG_IQ3_S)   ? (const r4d_u32x4*)(const void*)kGgIq3sGrid
                              : (T == GG_IQ2_XXS) ? (const r4d_u32x4*)(const void*)kQgIq2xxsGrid
                              : (T == GG_IQ2_XS)  ? (const r4d_u32x4*)(const void*)kQgIq2xsGrid
-                             : (T == GG_IQ1_M)   ? (const r4d_u32x4*)(const void*)kQgIq1GridP1
+                             : (T == GG_IQ1_M || T == GG_IQ1_S) ? (const r4d_u32x4*)(const void*)kQgIq1GridP1
 #ifdef Q4G_I8
                              : (T == GG_IQ3_XXS) ? (const r4d_u32x4*)(const void*)kQgIq3xxsGrid
 #endif

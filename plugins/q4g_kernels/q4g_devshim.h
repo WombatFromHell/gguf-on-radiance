@@ -381,7 +381,7 @@ __device__ __forceinline__ r4d_u32x4 gg_table_ld() {
                              : (T == GG_IQ3_S)   ? (const r4d_u32x4*)(const void*)kGgIq3sGrid
                              : (T == GG_IQ2_XXS) ? (const r4d_u32x4*)(const void*)kQgIq2xxsGrid
                              : (T == GG_IQ2_XS)  ? (const r4d_u32x4*)(const void*)kQgIq2xsGrid
-                             : (T == GG_IQ1_M)   ? (const r4d_u32x4*)(const void*)kQgIq1GridP1
+                             : (T == GG_IQ1_M || T == GG_IQ1_S) ? (const r4d_u32x4*)(const void*)kQgIq1GridP1
 #ifdef Q4G_I8
                              : (T == GG_IQ3_XXS) ? (const r4d_u32x4*)(const void*)kQgIq3xxsGrid
 #endif

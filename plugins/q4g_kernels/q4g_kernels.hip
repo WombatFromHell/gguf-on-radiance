@@ -275,6 +275,7 @@ constexpr GgType kGgTypes[] = {
     { "q2_K", GG_Q2_K, 256, 84, 0 },
     { "q4_0", GG_Q4_0, 32, 18, 0 },      { "q5_0", GG_Q5_0, 32, 22, 0 },
     { "tqk6", GG_TQK6, 128, 26, 8192 },  { "tqk7", GG_TQK7, 128, 30, 8192 },
+    { "q8_0", GG_Q8_0, 32, 34, 0 },      { "iq1_s", GG_IQ1_S, 256, 50, 16384 },
 };
 const GgType* gg_type(const char* s) {
     if (!s) return nullptr;
@@ -292,6 +293,7 @@ int gg_tab_bytes(int t) {
     case GG_IQ2_XXS: return Gg<GG_IQ2_XXS>::TB;
     case GG_IQ2_XS: return Gg<GG_IQ2_XS>::TB;
     case GG_IQ1_M: return Gg<GG_IQ1_M>::TB;
+    case GG_IQ1_S: return Gg<GG_IQ1_S>::TB;
 #ifdef Q4G_I8
     case GG_IQ3_XXS: return Gg<GG_IQ3_XXS>::TB;
 #endif
@@ -360,6 +362,8 @@ int gg_launch_tiled(RadStream s, int ty, int bm, bool moe, bool f32out, const Gg
     case GG_Q4_0: return GG_CALL_TILED(GG_Q4_0);
     case GG_Q5_0: return GG_CALL_TILED(GG_Q5_0);
     case GG_F32: return GG_CALL_TILED(GG_F32);
+    case GG_Q8_0: return GG_CALL_TILED(GG_Q8_0);
+    case GG_IQ1_S: return GG_CALL_TILED(GG_IQ1_S);
     default: return R4D_NO(RAD_E_DTYPE);
     }
 #undef GG_CALL_TILED

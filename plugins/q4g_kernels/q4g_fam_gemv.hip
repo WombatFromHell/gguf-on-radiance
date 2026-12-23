@@ -92,6 +92,8 @@ int gg_launch_gemv(RadStream s, int ty, int rpw, bool moe, bool f32out, const Gg
     case GG_IQ3_XXS: return GG_CALL_GEMV(GG_IQ3_XXS);
 #endif
     case GG_F32: return GG_CALL_GEMV(GG_F32);
+    case GG_Q8_0: return GG_CALL_GEMV(GG_Q8_0);
+    case GG_IQ1_S: return GG_CALL_GEMV(GG_IQ1_S);
     default: return R4D_NO(RAD_E_DTYPE);
     }
 #undef GG_CALL_GEMV
