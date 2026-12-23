@@ -24,7 +24,7 @@
 # finished pack is checked for empty weights (tools/check_pack.py).
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-IMAGE=docker.io/stilldeadcode/radiance:2.10.1
+IMAGE=${RAD_IMAGE:-docker.io/stilldeadcode/radiance:2.10.1}   # RAD_IMAGE: an image whose plugins match this tree's ABI
 HOMES=/b/cmake/radiance_home:/b/stub_home:/opt/radiance/share/radiance
 die() { echo "pack: $*" >&2; exit 1; }
 [ $# -ge 2 ] || die "usage: tools/pack.sh MODELDIR DONOR.rad|--no-mtp [OUT.rad]"
@@ -72,6 +72,14 @@ python3 -I "$here/tools/skeleton.py" "$gguf" "$work/skel" --mmproj "$mm" --src-p
 
 convert() {  # convert LOG [extra rad-convert options]. --no-error: nothing is requantised, so there is no error to report
   local log=$1; shift
+  # RAD_CONVERT: a host rad-convert (the SDK image is ABI 51 and cannot load ABI-52 plugins). Same
+  # arguments, host paths, no throttle, no donor mount.
+  if [ -n "${RAD_CONVERT:-}" ]; then
+    env RADIANCE_HOME=${RAD_HOME:-$here/build/cmake/radiance_home:$here/build/stub_home} \
+      "$RAD_CONVERT" "$work/skel" --recipe "$work/skel/recipe.txt" --cpu --no-error "${reuse[@]}" \
+      -o "$out" "$@" > "$log" 2>&1
+    return $?
+  fi
   podman run --rm --network none --memory "${PACK_MEMORY:-4g}" --name q4g-pack --entrypoint /opt/radiance/bin/rad-convert \
       -v "$here/build:/b:ro" -v "$work:/w" -v "$mdir:/m:ro" -v "$(dirname "$out"):/o" "${dmount[@]}" \
       -e RADIANCE_HOME=$HOMES $IMAGE \

@@ -656,6 +656,14 @@ void pack_iq1_s(const uint8_t* const* row, int64_t nb, void* v) {
 /* Not in this ggml snapshot's enum; the number llama.cpp gives it. */
 constexpr ggml_type kTypeQ2_0 = (ggml_type)42;
 
+/* The Agention fork's trellis experts (its ggml.h: TQK6 = 145, TQK7 = 146), likewise not in this
+ * snapshot's enum. A block is { f16 d; u8 qs[4K]; } over QK_TQK weights, K = 6 / 7 bits per step. */
+constexpr ggml_type kTypeTqk6 = (ggml_type)145;
+constexpr ggml_type kTypeTqk7 = (ggml_type)146;
+constexpr int64_t QK_TQK = 128;
+constexpr int64_t BB_TQK6 = 2 + 4 * 6;
+constexpr int64_t BB_TQK7 = 2 + 4 * 7;
+
 /* A Q2_0 block is { f16 d; u8 qs[16]; }, element j in bits 2(j%4) of qs[j/4]: Radiance's own u2
  * order, so the codes are a byte copy. Planes: codes, the four levels (shared), scale. */
 void unpack_q2_0(const void* v, int64_t nb, uint8_t* const* row) {
@@ -674,6 +682,46 @@ void pack_q2_0(const uint8_t* const* row, int64_t nb, void* v) {
     }
 }
 
+/* An expert is served as the published block itself, so the planes are that block copied bytewise:
+ * the state bytes as as-many u8 planes as QK_TQK divides (a plane covers whole weights), then d.
+ * The order is encoding_of's; each pack is its unpack run backwards. */
+void unpack_tqk6(const void* v, int64_t nb, uint8_t* const* row) {
+    const uint8_t* b = (const uint8_t*)v;
+    for (int64_t i = 0; i < nb; ++i) {
+        std::memcpy(row[0] + 16 * i, b + BB_TQK6 * i, 16);
+        std::memcpy(row[1] +  8 * i, b + BB_TQK6 * i + 16, 8);
+        std::memcpy(row[2] +  2 * i, b + BB_TQK6 * i + 24, 2);
+    }
+}
+
+void pack_tqk6(const uint8_t* const* row, int64_t nb, void* v) {
+    uint8_t* b = (uint8_t*)v;
+    for (int64_t i = 0; i < nb; ++i) {
+        std::memcpy(b + BB_TQK6 * i, row[0] + 16 * i, 16);
+        std::memcpy(b + BB_TQK6 * i + 16, row[1] + 8 * i, 8);
+        std::memcpy(b + BB_TQK6 * i + 24, row[2] + 2 * i, 2);
+    }
+}
+
+void unpack_tqk7(const void* v, int64_t nb, uint8_t* const* row) {
+    const uint8_t* b = (const uint8_t*)v;
+    for (int64_t i = 0; i < nb; ++i) {
+        std::memcpy(row[0] + 16 * i, b + BB_TQK7 * i, 16);
+        std::memcpy(row[1] +  8 * i, b + BB_TQK7 * i + 16, 8);
+        std::memcpy(row[2] +  4 * i, b + BB_TQK7 * i + 24, 4);
+        std::memcpy(row[3] +  2 * i, b + BB_TQK7 * i + 28, 2);
+    }
+}
+
+void pack_tqk7(const uint8_t* const* row, int64_t nb, void* v) {
+    uint8_t* b = (uint8_t*)v;
+    for (int64_t i = 0; i < nb; ++i) {
+        std::memcpy(b + BB_TQK7 * i, row[0] + 16 * i, 16);
+        std::memcpy(b + BB_TQK7 * i + 16, row[1] + 8 * i, 8);
+        std::memcpy(b + BB_TQK7 * i + 24, row[2] + 4 * i, 4);
+        std::memcpy(b + BB_TQK7 * i + 28, row[3] + 2 * i, 2);
+    }
+}
 void pack_q4_K(const uint8_t* const* row, int64_t nb, void* v) {
     block_q4_K* b = (block_q4_K*)v;
     BitsIn s(row[1]), m(row[3]);
@@ -875,6 +923,8 @@ const PackEntry kPacks[] = {
     { GGML_TYPE_IQ2_S,   pack_iq2_s },
     { GGML_TYPE_IQ3_S,   pack_iq3_s },
     { kTypeQ2_0,         pack_q2_0 },
+    { kTypeTqk6,         pack_tqk6 },
+    { kTypeTqk7,         pack_tqk7 },
     { GGML_TYPE_Q4_0,    pack_q4_0 },
     { GGML_TYPE_Q5_0,    pack_q5_0 },
     { GGML_TYPE_Q2_K,    pack_q2_K },
@@ -908,6 +958,8 @@ const PlaneKind kPlaneKinds[] = {
     { "iq1_s",   GGML_TYPE_IQ1_S,   QK_K,   sizeof(block_iq1_s),   unpack_iq1_s },
     { "iq1_m",   GGML_TYPE_IQ1_M,   QK_K,   sizeof(block_iq1_m),   unpack_iq1_m },
     { "q2_0",    kTypeQ2_0,         64,     18,                    unpack_q2_0 },
+    { "tqk6",    kTypeTqk6,         QK_TQK, BB_TQK6,               unpack_tqk6 },
+    { "tqk7",    kTypeTqk7,         QK_TQK, BB_TQK7,               unpack_tqk7 },
 };
 
 PackFn pack_of(uint32_t type) {
@@ -935,6 +987,15 @@ RadEncoding encoding_of(ggml_type t) {
         plane("scale", RAD_F16, 64);
         return e;
     }
+    if (t == kTypeTqk6 || t == kTypeTqk7) {   /* the published block itself: state bytes, then d */
+        rad_enc_copy_str(e.scheme, "ggml");
+        plane("codes", RAD_U8, 8);            /* qs[0:16] */
+        plane("codes.1", RAD_U8, 16);         /* qs[16:24] */
+        if (t == kTypeTqk7) plane("codes.2", RAD_U8, 32);   /* qs[24:28] */
+        plane("scale", RAD_F16, 128);         /* d */
+        return e;
+    }
+
     switch (t) {
         case GGML_TYPE_Q8_0:
             plane("codes", RAD_I8, 1);
