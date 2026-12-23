@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Dequantise a Flash-Next ple_key/ple_value (q6_K) from a GGUF to raw bf16.
+"""Dequantise a Flash-Next ple_key/ple_value (q6_K) from a GGUF to raw bf16, and the same for the
+quantised HC mixing matrices (q6_K, q8_0, iq4_nl) that tensor_bf16() serves.
 
 radiance's skeleton.py refuses a ple_key that is not F32/F16/BF16; llama.cpp runs q6_K natively
 as a MUL_MAT weight. This reproduces ggml's dequantize_row_q6_K (ggml-quants.c) exactly, so the
@@ -30,7 +31,8 @@ def bf16(x: float) -> bytes:
 def dequant_block(blk: bytes) -> list:
     """One 256-weight q6_K block -> 256 floats, per ggml dequantize_row_q6_K."""
     d = struct.unpack("<e", blk[OFF_D:OFF_D + 2])[0]
-    ql, qh, sc = blk[OFF_QL:OFF_QL + 128], blk[OFF_QH:OFF_QH + 64], blk[OFF_SC:OFF_SC + 16]
+    ql, qh = blk[OFF_QL:OFF_QL + 128], blk[OFF_QH:OFF_QH + 64]
+    sc = struct.unpack("<16b", blk[OFF_SC:OFF_SC + 16])   # ggml's scales are signed int8
     out = [0.0] * QK_K
     for half in range(2):
         ybase = half * 128
@@ -42,6 +44,79 @@ def dequant_block(blk: bytes) -> list:
             out[ybase + l + 64] = d * sco[is_ + 4] * (((qlo[l] >> 4) | (((qhi[l] >> 4) & 3) << 4)) - 32)
             out[ybase + l + 96] = d * sco[is_ + 6] * (((qlo[l + 32] >> 4) | (((qhi[l] >> 6) & 3) << 4)) - 32)
     return out
+
+
+# The HC mixing matrices arrive quantised and rad_block_hc.h declares them bf16 (NOTES-strata-gyro
+# §2): the same ggml dequantisers serve them, so they live here beside the ple_key one.
+IQ4_NL = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)  # kvalues_iq4nl
+BLOCKS = {14: (256, 210), 8: (32, 34), 20: (32, 18), 13: (256, 176)}   # ggml type -> (weights, bytes) per block
+
+
+def dequant_q8_0_block(blk: bytes) -> list:
+    """One 32-weight q8_0 block -> 32 floats, per ggml dequantize_row_q8_0."""
+    d = struct.unpack("<e", blk[:2])[0]
+    return [d * q for q in struct.unpack("<32b", blk[2:34])]
+
+
+def dequant_iq4_nl_block(blk: bytes) -> list:
+    """One 32-weight iq4_nl block -> 32 floats, per ggml dequantize_row_iq4_nl."""
+    d = struct.unpack("<e", blk[:2])[0]
+    qs = blk[2:18]
+    return [d * IQ4_NL[qs[j] & 0xF] for j in range(16)] + [d * IQ4_NL[qs[j] >> 4] for j in range(16)]
+
+
+def dequant_q5_K_block(blk: bytes) -> list:
+    """One 256-weight q5_K block -> 256 floats, per ggml dequantize_row_q5_K.
+
+    Layout: d, dmin (two fp16), scales[12] (6-bit scale/min pairs), qh[32], qs[128]."""
+    d = struct.unpack("<e", blk[:2])[0]
+    dmin = struct.unpack("<e", blk[2:4])[0]
+    sc_bytes, qh, qs = blk[4:16], blk[16:48], blk[48:176]
+
+    def scale_min(j):
+        if j < 4:
+            return sc_bytes[j] & 63, sc_bytes[j + 4] & 63
+        return ((sc_bytes[j + 4] & 0xF) | ((sc_bytes[j - 4] >> 6) << 4),
+                (sc_bytes[j + 4] >> 4) | ((sc_bytes[j] >> 6) << 4))
+
+    out = []
+    is_, u1, u2 = 0, 1, 2
+    for j in range(0, 256, 64):
+        s1, m1 = scale_min(is_ + 0)
+        s2, m2 = scale_min(is_ + 1)
+        d1, mm1 = d * s1, dmin * m1
+        d2, mm2 = d * s2, dmin * m2
+        for l in range(32):
+            out.append(d1 * ((qs[l] & 0xF) + (16 if qh[l] & u1 else 0)) - mm1)
+        for l in range(32):
+            out.append(d2 * ((qs[l] >> 4) + (16 if qh[l] & u2 else 0)) - mm2)
+        qs = qs[32:]
+        is_ += 2
+        u1 <<= 2
+        u2 <<= 2
+    return out
+
+
+DEQUANT = {14: dequant_block, 8: dequant_q8_0_block, 20: dequant_iq4_nl_block, 13: dequant_q5_K_block}
+
+
+def tensor_bf16(g, name: str) -> bytes:
+    """A quantised tensor as raw bf16, block by block. ~2.4 Mweights/s; 633 M of HC takes ~5 min."""
+    t = g.tensors[name]
+    if t.type not in BLOCKS:
+        raise ValueError(f"{name}: ggml type {t.type} has no dequantiser here")
+    qk, bb = BLOCKS[t.type]
+    raw = g.data(name)
+    if len(raw) % bb:
+        raise ValueError(f"{name}: {len(raw)} bytes is not a whole number of {bb}-byte {t.type} blocks")
+    fn = DEQUANT[t.type]
+    out = bytearray()
+    for b in range(len(raw) // bb):
+        for v in fn(raw[b * bb:(b + 1) * bb]):
+            out += bf16(v)
+    if len(out) != t.count * 2 or (t.count % qk):
+        raise ValueError(f"{name}: wrote {len(out)} bf16 for {t.count} weights")
+    return bytes(out)
 
 
 def main():

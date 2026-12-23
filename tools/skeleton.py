@@ -22,6 +22,7 @@ import itertools
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import sys
@@ -29,6 +30,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also under python -I
 import drafter  # noqa: E402
 import gguflib  # noqa: E402
+import ple_dequant  # noqa: E402
 import tokenizer  # noqa: E402
 import vision  # noqa: E402
 
@@ -120,6 +122,9 @@ def config_from(g):
         return cfg  # muse-glimmer is dense: no ssm/ple/indexer/ngram aliases to declare
 
     put("qwen4exp.gguf_source", "1")
+    block = int(g.get("prism.hadamard.block_size") or 0)
+    if block:
+        put("apr.hadamard.block_size", block)
     for alias, key in (("hc_count", "hyper_connection.count"),
                        ("hc_lowrank", "hyper_connection.low_rank"),
                        ("ssm.key_head_dim", "ssm.state_size"),
@@ -173,17 +178,87 @@ def config_from(g):
 
 
 def ple_key(g, path):
-    """{name: bf16 bytes} of the n-gram key projection, which the Q2_0 build's GGUF holds quantised."""
-    names = [n for n, t in g.tensors.items() if n.endswith(".ple_key.weight") and t.type not in gguflib.FLOAT_TYPES]
+    """{name: bf16 bytes} of the n-gram key and value projections: the PLE block runs them as plain
+    bf16 (rad_block_ple.h), and the GGUF holds them quantised."""
+    names = [n for n, t in g.tensors.items()
+             if n.endswith((".ple_key.weight", ".ple_value.weight")) and t.type not in gguflib.FLOAT_TYPES]
     if not names:
         return {}
     if not path:
-        raise SystemExit(f"{names[0]} is quantised in this GGUF: fetch the bf16 one (tools/fetch_ple_key.py), --ple-key FILE")
+        # The GGUF's own copy, dequantised exactly (ggml-exact, tests/hc_dequant_check.py).
+        return {n: ple_dequant.tensor_bf16(g, n) for n in names}
     with open(path, "rb") as f:
         data = f.read()
-    if len(names) != 1 or len(data) != 2 * g.tensors[names[0]].count:
-        raise SystemExit(f"{path}: {len(data)} bytes, not {names[0]}'s {g.tensors[names[0]].shape} in bf16")
-    return {names[0]: data}
+    keys = [n for n in names if n.endswith(".ple_key.weight")]
+    if len(keys) != 1 or len(data) != 2 * g.tensors[keys[0]].count:
+        raise SystemExit(f"{path}: {len(data)} bytes, not {keys[0]}'s {g.tensors[keys[0]].shape} in bf16")
+    out = {keys[0]: data}
+    out.update({n: ple_dequant.tensor_bf16(g, n) for n in names if n not in out})
+    return out
+
+
+def dequant_bf16(g, match):
+    """{name: bf16 bytes} for every quantised tensor `match` selects. ggml-exact (tests/hc_dequant_check.py)."""
+    out = {}
+    for name, t in g.tensors.items():
+        base = name[:-7] if name.endswith(".weight") else name
+        if t.type in gguflib.FLOAT_TYPES or not match(base):
+            continue
+        out[name] = ple_dequant.tensor_bf16(g, name)
+    return out
+
+
+def hc_bf16(g):
+    """The HC mixing matrices: rad_block_hc.h declares them bf16 and no kernel serves a quantised HC
+    weight. Nothing else matches them in ENGINE_PATTERNS, so no recipe rule would re-read them either."""
+    return dequant_bf16(g, lambda b: "hc_" in b and b.endswith(("_down", "_up", "_inject")))
+
+
+def ssm_ab_bf16(g):
+    """rad_block_gdn_q.h:364 concatenates ssm_alpha/ssm_beta into ssm_ab and declares it bf16; the
+    GGUF holds them as q5_K and no kernel reads q5_K there, so they are dequantised here."""
+    return dequant_bf16(g, lambda b: b.endswith((".ssm_alpha", ".ssm_beta")))
+
+
+def apr_signs(g):
+    "{name: bf16 bytes} of prism.hadamard's sign vectors, one tensor per sign width."
+
+    # The export names one sign vector per width and Strata's iq_pack.py maps a folded weight to the
+    # vector whose width is that weight's K; gate and up share their input, so both read the K of the
+    # routed gate_up and the down arm its own.
+    names = g.get("prism.hadamard.weight_names") or []
+    if not names:
+        return {}
+    if (g.get("prism.hadamard.version") != 1
+            or g.get("prism.hadamard.transform") != "normalized-sylvester-walsh-hadamard"
+            or g.get("prism.hadamard.axis") != "input-last-dimension"
+            or g.get("prism.hadamard.sign_mode") != "explicit"):
+        raise ValueError("prism.hadamard is not the transform q4g_hadamard_rotate computes")
+    if g.get("prism.hadamard.inverse_weight_names"):
+        raise ValueError("prism.hadamard rotates the token embedding too; no kernel here undoes that")
+    block = int(g.get("prism.hadamard.block_size", 0))
+    widths = [int(w) for w in g.get("prism.hadamard.sign_widths") or []]
+    values = [int(v) for v in g.get("prism.hadamard.sign_values") or []]
+    if not widths or sum(widths) != len(values) or any(w <= 0 or w % block for w in widths):
+        raise ValueError("prism.hadamard sign_widths and sign_values disagree")
+    if any(v not in (1, -1) for v in values):
+        raise ValueError("prism.hadamard sign values must be +1/-1")
+    # Every layer folds all three routed projections: the arch rotates every routed expert, so a
+    # partial export would be rotated where the checkpoint did not fold it.
+    roles = set()
+    for name in names:
+        m = re.fullmatch(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight", name)
+        if not m:
+            raise ValueError(f"prism.hadamard folds {name}, which this skeleton does not rotate")
+        roles.add((int(m.group(1)), m.group(2)))
+    layers = {l for l, _ in roles}
+    if layers != set(range(len(names) // 3)) or len(roles) != 3 * len(layers):
+        raise ValueError("prism.hadamard folds only some of a layer's routed gate/up/down")
+    table, at = {}, 0
+    for w in widths:
+        table[w] = values[at:at + w]
+        at += w
+    return {f"apr.hadamard_signs.{w}": b"".join(ple_dequant.bf16(v) for v in table[w]) for w in table}
 
 
 def tensors_from(g, stub="I8", plain=None):
@@ -294,6 +369,14 @@ def main():
 
     g = gguflib.GGUF(args.gguf)
     plain = ple_key(g, args.ple_key)
+    hc = hc_bf16(g)
+    if hc:
+        print(f"skeleton: {len(hc)} HC tensors dequantised to bf16 ({sum(map(len, hc.values())) / 2**30:.2f} GiB)")
+    ssm = ssm_ab_bf16(g)
+    if ssm:
+        print(f"skeleton: {len(ssm)} ssm_ab tensors dequantised to bf16")
+    plain.update(hc)
+    plain.update(ssm)
     os.makedirs(args.out, exist_ok=True)
     if os.listdir(args.out):
         sys.exit(f"{args.out} is not empty")
@@ -308,6 +391,11 @@ def main():
             cfg.update(drafter.config(args.mtp_list))
         json.dump(cfg, f, indent=1)
     parts = tensors_from(g, args.stub_dtype, plain)
+    apr = apr_signs(g)
+    if apr:
+        parts = itertools.chain(parts, [(n, "BF16", (len(b) // 2,), len(b), b) for n, b in apr.items()])
+        print("skeleton: prism.hadamard sign tensors "
+              + ", ".join(sorted(n.rsplit(".", 1)[1] for n in apr)))
     if mm:
         parts = itertools.chain(parts, vision.tensors(mm))
         vision.write(mm, args.out)
