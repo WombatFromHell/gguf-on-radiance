@@ -127,7 +127,7 @@
           root = ./.;
           fileset = lib.fileset.unions [
             ./CMakeLists.txt ./exports.map ./plugins ./vendor
-            ./tools/skeleton.py ./tools/drafter.py ./tools/gguflib.py ./tools/tokenizer.py ./tools/vision.py ./tools/ple_dequant.py
+            ./tools/skeleton.py ./tools/drafter.py ./tools/gguflib.py ./tools/tokenizer.py ./tools/vision.py ./tools/ple_dequant.py ./tools/check_pack.py
           ];
         };
 
@@ -160,7 +160,7 @@
           cp -r build/radiance_home $out/radiance_home
 
         mkdir -p "$packTools/bin"
-        install -m755 tools/skeleton.py tools/drafter.py tools/gguflib.py tools/tokenizer.py tools/vision.py tools/ple_dequant.py "$packTools/bin/"
+        install -m755 tools/skeleton.py tools/drafter.py tools/gguflib.py tools/tokenizer.py tools/vision.py tools/ple_dequant.py tools/check_pack.py "$packTools/bin/"
         patchShebangs "$packTools/bin"
           runHook postInstall
         '';
