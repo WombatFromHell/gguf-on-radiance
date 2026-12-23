@@ -226,6 +226,8 @@ struct Model {
     /* the routed feed-forward's */
     rad_buf b_rlogits = 0, b_eids = 0, b_ew = 0, b_sorted = 0, b_eoff = 0, b_ecnt = 0;
     rad_buf b_egu = 0, b_edn = 0, b_emoe = 0, b_sgu = 0, b_sout = 0, b_sgate = 0;
+    rad_buf b_xrot = 0, b_drot = 0;   /* apr_block: H_block(s ⊙ x) for the routed arms */
+    rad_weight w_apr_gu = 0, w_apr_dn = 0;   /* apr_block: the two prism.hadamard sign vectors */
     rad_buf b_gz = 0, b_gre = 0, b_sg = 0, b_su = 0;   /* GGUF's split halves */
     rad_buf b_qgf = 0;                                 /* GGUF: AttnGatedQ::Wire::qg_flat */
     ActQ  a_eff{}, a_sff{};
@@ -570,6 +572,9 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         mc.n_expert    = meta_int2(meta, "qwen4exp.expert_count",      "num_experts", 0);
         mc.top_k       = meta_int2(meta, "qwen4exp.expert_used_count", "num_experts_per_tok", 0);
         mc.n_ff_exp    = g.n_ff;
+        /* prism.hadamard's block size: non-zero means every routed expert is stored folded, so the
+         * arch rotates each routed arm's input. tools/skeleton.py writes it from the GGUF metadata. */
+        mc.apr_block   = meta_int2(meta, "apr.hadamard.block_size", "apr_hadamard_block", 0);
         mc.n_ff_shared = meta_int2(meta, "qwen4exp.expert_shared_feed_forward_length",
                                    "shared_expert_intermediate_size", 0);
         /* The shared expert is split by whole fp8 scale blocks: evenly when possible, otherwise
@@ -1219,6 +1224,17 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         if (m.moecfg.expert_rot)
             RAD_ARCH_TRY(m.a_hr.declare_qs(b, nm, g, "moe_hr", g.n_embd));
     }
+    if (m.moecfg.apr_block > 0) {
+        m.b_xrot = decl_b(b, nm.f("apr_xrot"), RAD_BF16, {T, g.n_embd});
+        m.b_drot = decl_b(b, nm.f("apr_drot"), RAD_BF16, {ER, m.moecfg.n_ff_exp});
+    }
+        const char* ng = nm.f("apr.hadamard_signs.%lld", g.n_embd);
+        const char* nd = nm.f("apr.hadamard_signs.%lld", m.moecfg.n_ff_exp);
+        RAD_ARCH_TRY(map_copy(b, ng, ng));
+        RAD_ARCH_TRY(map_copy(b, nd, nd));
+        m.w_apr_gu = decl_w(b, ng, RAD_BF16, {g.n_embd}, RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp_model());
+        m.w_apr_dn = decl_w(b, nd, RAD_BF16, {m.moecfg.n_ff_exp}, RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp_model());
+        if (!m.w_apr_gu || !m.w_apr_dn) return RAD_E_INVAL;
     m.b_edn     = decl_b(b, nm.f("moe_edn"),    g.act_dtype, {ER, g.n_embd});
     m.b_emoe    = decl_b(b, nm.f("moe_out"),    g.act_dtype, {T, g.n_embd});
     if (m.moecfg.n_ff_shared > 0) {
@@ -1374,6 +1390,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     mw.ecnt_pitch = m.moecfg.n_expert_all;
     mw.egu = m.b_egu; mw.eff = m.a_eff; mw.edn = m.b_edn; mw.moe = m.b_emoe;
     mw.sgu = m.b_sgu; mw.sff = m.a_sff; mw.sout = m.b_sout; mw.sgate = m.b_sgate;
+    mw.xrot = m.b_xrot; mw.drot = m.b_drot;
+    mw.wsg = m.w_apr_gu; mw.wsd = m.w_apr_dn;
 
     HyperConn::Wire hw{};
     hw.h = m.b_h; hw.x = m.a_x; hw.inj = m.b_inj;

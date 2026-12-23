@@ -152,5 +152,12 @@ inline int shape_rerank(const RadParam* p, int n_p, int operand, RadOpdDesc* out
                              opd(RAD_F32, M, R), opd(RAD_F32, M, R, 2) };
     return pick(out, operand, l);
 }
+inline int shape_rotate(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
+    const int64_t M = pint(p, n_p, "M"), K = pint(p, n_p, "K");
+    if (M <= 0 || K <= 0) return RAD_E_UNSUPPORTED;
+    const RadOpdDesc l[] = { opd(RAD_BF16, M, K), opd(RAD_BF16, 1, K), opd(RAD_BF16, M, K) };
+    return pick(out, operand, l);
+}
+
 
 }  // namespace q4g

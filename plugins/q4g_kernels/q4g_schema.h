@@ -71,3 +71,17 @@ static const RadOpSchema kQ4gGemmPairSchema = {
     "q4g_gemm_nt_ggml_pair", kQ4gGemmPairP, 5, kQ4gGemmPairO, 5,
     "y = x . w^T and y2 = x . w2^T over llama.cpp blocks of one type and shape, each as gemm_nt_ggml computes it",
 };
+
+/* E2: APR's activation rotation. The expert weights were folded as W' = W*diag(s)*H_b^T, so the plan
+ * feeds H_b(s * x) instead of x; H normalised (1/sqrt(block)), the same butterflies as Strata's
+ * hadamard_rows_kernel. Signs are the model's prism.hadamard.sign_values, one per K column. */
+static const RadParamSpec kQ4gRotateP[] = {
+    { "M", RAD_P_INT, RAD_REQUIRED, 0 }, { "K", RAD_P_INT, RAD_REQUIRED, 0 },
+    { "block", RAD_P_INT, RAD_REQUIRED, 0 }, { "dtype", RAD_P_STR, RAD_REQUIRED, 0 },
+};
+static const RadOperandSpec kQ4gRotateO[] = {
+    { "x", RAD_OPD_IN, 0 }, { "signs", RAD_OPD_WEIGHT, 0 }, { "y", RAD_OPD_OUT, 0 } };
+static const RadOpSchema kQ4gRotateSchema = {
+    "q4g_hadamard_rotate", kQ4gRotateP, 4, kQ4gRotateO, 3,
+    "y[M, K] = H_block(signs * x) per block along K, H normalised: APR's folded expert weights",
+};

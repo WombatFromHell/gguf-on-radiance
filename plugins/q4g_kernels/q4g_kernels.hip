@@ -1021,3 +1021,47 @@ extern "C" int q4g_logit_rerank_ggml(const RadArgs* a, RadStream s) {
                                            w_ld, (const int32_t*)in->data, in_ld, (int32_t*)ix->data, ix_ld,
                                            (float*)vl->data, vl_ld, (int)M, (int)R, lg, (int)K, voff, V);
 }
+
+/* ================================================================== q4g_hadamard_rotate
+ * APR's activation rotation (Agention's prism.hadamard.*): y = H_b(signs * x) per b-wide block along K,
+ * H normalised (1/sqrt(b)). The weights were folded as W' = W*diag(s)*H^T, so feeding this makes the
+ * dot product the unrotated one. Transcribed from Strata's hadamard_rows_kernel
+ * (engine/src/kernels/cuda/iq_kernels.cu), whose butterflies its CPU reference reproduces.
+ * shortcut: one thread block per (b-column block, row) and a shared-memory round trip per element,
+ * which is fine at these widths; fuse into the GEMM's A load if the launch cost ever shows. */
+__global__ void q4g_rotate_kernel(const uint16_t* __restrict__ x, int64_t x_ld,
+                                  const uint16_t* __restrict__ signs, uint16_t* __restrict__ y, int64_t y_ld,
+                                  float scale) {
+    extern __shared__ float hbuf[];
+    const int n = blockDim.x, i = threadIdx.x;
+    const int64_t col = (int64_t)blockIdx.x * n + i, row = (int64_t)blockIdx.y;
+    hbuf[i] = bf16_to_f32(x[row * x_ld + col]) * bf16_to_f32(signs[col]);
+    for (int len = 1; len < n; len <<= 1) {
+        __syncthreads();
+        if ((i & len) == 0) {
+            const float b = hbuf[i], c = hbuf[i + len];
+            hbuf[i] = b + c;
+            hbuf[i + len] = b - c;
+        }
+    }
+    __syncthreads();
+    y[row * y_ld + col] = f32_to_bf16(hbuf[i] * scale);
+}
+
+extern "C" int q4g_hadamard_rotate(const RadArgs* a, RadStream s) {
+    if (!a || a->n_t < 3) return R4D_NO(RAD_E_INVAL);
+    const RadTensor *x = r4d_opt(a, 0), *sg = r4d_opt(a, 1), *y = r4d_opt(a, 2);
+    if (!x || !sg || !y || !x->data || !sg->data || !y->data) return R4D_NO(RAD_E_INVAL);
+    if (x->dtype != RAD_BF16 || sg->dtype != RAD_BF16 || y->dtype != RAD_BF16) return R4D_NO(RAD_E_DTYPE);
+    const long long K = r4d_geti_or(a, "K", 0), blk = r4d_geti_or(a, "block", 128);
+    if (K <= 0 || blk <= 0 || (blk & (blk - 1)) || K % blk) return R4D_NO(RAD_E_SHAPE);
+    long long Mx = 0, Ms = 0, My = 0;
+    const long long x_ld = r4d_rows_pitch(x, K, &Mx), y_ld = r4d_rows_pitch(y, K, &My);
+    r4d_rows_pitch(sg, K, &Ms);
+    if (x_ld < 0 || y_ld < 0 || Ms < 1) return R4D_NO(RAD_E_STRIDE);
+    const long long M = Mx < My ? Mx : My;
+    if (M <= 0 || M > 65535) return R4D_NO(RAD_E_SHAPE);
+    return R4D_EMIT(s, q4g_rotate_kernel, dim3((unsigned)(K / blk), (unsigned)M), dim3((unsigned)blk),
+                    (size_t)blk * sizeof(float), (const uint16_t*)x->data, x_ld, (const uint16_t*)sg->data,
+                    (uint16_t*)y->data, y_ld, rsqrtf((float)blk));
+}

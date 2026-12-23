@@ -17,6 +17,7 @@ int q4g_gemm_nt_ggml(const RadArgs*, RadStream);
 int q4g_moe_gemm_ggml(const RadArgs*, RadStream);
 int q4g_embed_lookup_ggml(const RadArgs*, RadStream);
 int q4g_ssm_regroup(const RadArgs*, RadStream);
+int q4g_hadamard_rotate(const RadArgs*, RadStream);
 int q4g_gemm_nt_ggml_regroup(const RadArgs*, RadStream);
 int q4g_gemm_nt_ggml_act(const RadArgs*, RadStream);
 int q4g_moe_gemm_ggml_silu(const RadArgs*, RadStream);
@@ -39,6 +40,8 @@ namespace {
 
 #define T256 "q4_K iq4_xs iq2_s iq3_s"
 #define T64  "q2_0"
+/* Agention's trellis experts (GG_TQK6/7): block 128, 26/30 B, registered in kGgTypes but named by no row. */
+#define T128 "tqk6 tqk7"
 /* The plain rows' 256-value types: the folded forms (G3, off by default) stay with T256's four. */
 #define T256P T256 " iq2_xs iq1_m q3_K q2_K"
 #define T32  "q4_0 q5_0"
@@ -61,6 +64,8 @@ const RadConstraint cMoeGemv256[] = MOE_C(T256P, 256, BAND);
 const RadConstraint cMoeGemv64[] = MOE_C(T64, 64, BAND);
 const RadConstraint cMoeTiled256[] = MOE_C(T256P, 256, );
 const RadConstraint cMoeTiled64[] = MOE_C(T64, 64, );
+const RadConstraint cMoeGemv128[] = MOE_C(T128, 128, BAND);
+const RadConstraint cMoeTiled128[] = MOE_C(T128, 128, );
 /* iq4_nl is a stock type: these rows take only its prompt side (matrix cores), above stock's tiled
  * rows (30) and below its decode rows (58). Same stored blocks and layout tag as stock. */
 const RadConstraint cTiledNl[] = GEMM_C("iq4_nl", 32, );
@@ -221,6 +226,8 @@ const RadKernelInfo kStandard[] = {
     ROW("q4g_moe64_gemv", "moe_gemm_ggml", "moe", 58, cMoeGemv64, q4g_moe_gemm_ggml, q4g::shape_moe),
     ROW("q4g_moe_tiled", "moe_gemm_ggml", "moe", 30, cMoeTiled256, q4g_moe_gemm_ggml, q4g::shape_moe),
     ROW("q4g_moe64_tiled", "moe_gemm_ggml", "moe", 30, cMoeTiled64, q4g_moe_gemm_ggml, q4g::shape_moe),
+    ROW("q4g_moe128_gemv", "moe_gemm_ggml", "moe", 58, cMoeGemv128, q4g_moe_gemm_ggml, q4g::shape_moe),
+    ROW("q4g_moe128_tiled", "moe_gemm_ggml", "moe", 30, cMoeTiled128, q4g_moe_gemm_ggml, q4g::shape_moe),
     ROW("q4g_gemm_nl_tiled", "gemm_nt_ggml", "gemm", 31, cTiledNl, q4g_gemm_nt_ggml, q4g::shape_gemm),
     ROW("q4g_moe_nl_tiled", "moe_gemm_ggml", "moe", 31, cMoeTiledNl, q4g_moe_gemm_ggml, q4g::shape_moe),
 #ifdef Q4G_I8
@@ -239,6 +246,16 @@ const RadKernelInfo kRegroup = {
     .computes = "regroups the delta net's output heads", .shape = "any", .dtypes = "bf16",
     .domain = RAD_DOMAIN_DEVICE, .priority = 30, .constraints = cRegroup, .n_constraints = 2,
     .launch = q4g_ssm_regroup, .opd_shape = q4g::shape_regroup,
+};
+
+/* E2: the APR experts arrive folded (W' = W*diag(s)*H_b^T), so the plan feeds H_b(s * x). */
+const RadConstraint cRotate[] = { RAD_CGE("M", 1), RAD_CGE("K", 128), RAD_CDIV("K", 128),
+                                 RAD_CIN("dtype", "bf16") };
+const RadKernelInfo kRotate = {
+    .name = "q4g_hadamard_rotate", .op = "q4g_hadamard_rotate", .family = "moe",
+    .computes = "APR's block-Hadamard activation rotation", .shape = "see constraints", .dtypes = "bf16",
+    .domain = RAD_DOMAIN_DEVICE, .priority = 30, .constraints = cRotate, .n_constraints = 4,
+    .launch = q4g_hadamard_rotate, .opd_shape = q4g::shape_rotate,
 };
 #define FOLD_ROW(nm, opname, fam, c, fn, shp) ROW(nm, opname, fam, 58, c, fn, shp)
 #define PAIR_ROW(nm, c)                                                                             \
@@ -354,6 +371,7 @@ static const std::vector<const RadKernelInfo*>& rows() {
         std::vector<const RadKernelInfo*> v;
         for (int i = 0; i < kN; ++i) if (published(kStandard[i])) v.push_back(&kStandard[i]);
         v.push_back(&kRegroup);
+        v.push_back(&kRotate);
         for (int i = 0; i < kNF; ++i) v.push_back(&kFold[i]);
         for (int i = 0; i < nh(); ++i) v.push_back(&kHc[i]);
         for (int i = 0; i < nk(); ++i) v.push_back(&kK56[i]);
@@ -375,10 +393,12 @@ static const RadKernelSchemaSubset& hc_subset() {
     return s;
 }
 static int nhs() { return nh() ? hc_subset().count : 0; }
-extern "C" int rad_kernel_schema_count(void) { return subset().count + 1 + kNFS + nhs(); }
+extern "C" int rad_kernel_schema_count(void) { return subset().count + 2 + kNFS + nhs(); }
 extern "C" const RadOpSchema* rad_kernel_schema_at(int i) {
     const int n = subset().count;
-    if (i < 0 || i >= n + 1 + kNFS + nhs()) return nullptr;
-    return i < n ? subset().items[i] : i == n ? &kQ4gRegroupSchema : i <= n + kNFS ? kFoldSchemas[i - n - 1]
-                                                                                 : hc_subset().items[i - n - 1 - kNFS];
+    if (i < 0 || i >= n + 2 + kNFS + nhs()) return nullptr;
+    if (i < n) return subset().items[i];
+    if (i == n) return &kQ4gRegroupSchema;
+    if (i == n + 1) return &kQ4gRotateSchema;
+    return i <= n + 1 + kNFS ? kFoldSchemas[i - n - 2] : hc_subset().items[i - n - 2 - kNFS];
 }

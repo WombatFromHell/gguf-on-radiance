@@ -9,7 +9,9 @@
 #include "q4g_schema.h"
 #include "q4g_shapes.h"
 
+#include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace {
 
@@ -110,6 +112,29 @@ int ref_regroup(const RadArgs* a, RadStream) {
     return RAD_OK;
 }
 
+/* The block Hadamard of `signs * x`, written out rather than butterfly-ed: this is the definition the
+ * device kernel's butterflies must reproduce (E3). */
+int ref_rotate(const RadArgs* a, RadStream) {
+    if (!a || a->n_t < 3) return RAD_E_INVAL;
+    const RadTensor &x = a->t[0], &sg = a->t[1], &y = a->t[2];
+    const int64_t K = q4g::pint(a->p, a->n_p, "K"), blk = q4g::pint(a->p, a->n_p, "block");
+    if (blk <= 0 || K % blk) return RAD_E_SHAPE;
+    const float scale = 1.0f / std::sqrt((float)blk);
+    std::vector<float> v((size_t)blk);
+#pragma omp parallel for schedule(static)
+    for (int64_t m = 0; m < y.shape[0]; ++m)
+        for (int64_t b = 0; b < K; b += blk) {
+            for (int64_t j = 0; j < blk; ++j) v[j] = bf16(xrow(x, m)[b + j]) * bf16(((const uint16_t*)sg.data)[j]);
+            for (int64_t i = 0; i < blk; ++i) {
+                float acc = 0;
+                for (int64_t j = 0; j < blk; ++j)
+                    acc += ((__builtin_popcountll((unsigned)(i & j)) & 1) ? -1.f : 1.f) * v[j];
+                yrow(y, m)[b + i] = to_bf16(acc * scale);
+            }
+        }
+    return RAD_OK;
+}
+
 #define ROW(nm, opname, fn, shp)                                                                 \
     { .name = nm, .op = opname, .family = "ref", .computes = "the plain definition",             \
       .shape = "any", .dtypes = "bf16", .domain = RAD_DOMAIN_HOST, .priority = 0, .launch = fn,  \
@@ -120,6 +145,7 @@ const RadKernelInfo kStandard[] = {
     ROW("q4g_ref_embed", "embed_lookup_ggml", ref_embed, q4g::shape_embed),
 };
 const RadKernelInfo kRegroup = ROW("q4g_ref_regroup", "q4g_ssm_regroup", ref_regroup, q4g::shape_regroup);
+const RadKernelInfo kRotate = ROW("q4g_ref_rotate", "q4g_hadamard_rotate", ref_rotate, q4g::shape_rotate);
 const RadPluginInfo kInfo = { RAD_PLUGIN_KERNEL, "q4g_ref", "0.1.0", "test-only reference rows", "host" };
 const RadKernelSchemaSubset& subset() {
     static const RadKernelSchemaSubset s = rad_build_kernel_schema_subset(kStandard, 3);
@@ -131,9 +157,9 @@ extern "C" uint32_t rad_plugin_abi_version(void) { return RAD_ABI_VERSION; }
 RAD_PLUGIN_ABI_LAYOUT_EXPORT
 extern "C" const RadPluginInfo* rad_plugin_info(void) { return &kInfo; }
 extern "C" int rad_plugin_reference(void) { return 1; }
-extern "C" int rad_kernel_count(void) { return 4; }
+extern "C" int rad_kernel_count(void) { return 5; }
 extern "C" const RadKernelInfo* rad_kernel_at(int i) {
-    return i < 0 || i > 3 ? nullptr : i < 3 ? &kStandard[i] : &kRegroup;
+    return i < 0 || i > 4 ? nullptr : i < 3 ? &kStandard[i] : i == 3 ? &kRegroup : &kRotate;
 }
 extern "C" int rad_kernel_schema_count(void) { return subset().count + 1; }
 extern "C" const RadOpSchema* rad_kernel_schema_at(int i) {

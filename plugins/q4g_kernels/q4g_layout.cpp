@@ -16,7 +16,7 @@ namespace {
 
 const lq::ggml::PlaneKind* gg_kind_named(const char* s) {
     if (!s) return nullptr;
-    for (uint32_t t = 0; t < 64; ++t) {
+    for (uint32_t t = 0; t < 150; ++t) {   /* ggml type ids run past 64: tqk6 = 145, tqk7 = 146 */
         const lq::ggml::PlaneKind* k = lq::ggml::plane_kind(t);
         if (k && !std::strcmp(k->name, s) && lq::ggml::pack_of(t)) return k;
     }

@@ -317,6 +317,9 @@ struct MoeQ {
          * (Geom::w_bf16). Not sliced by parity: each expert is served whole on its rank, which
          * also keeps it one container run for the file tier. */
         int     expert_bf16  = 0;
+        /* prism.hadamard's block size (0 = the checkpoint is not folded). Every routed expert then
+         * stores W diag(s) H^T, so each routed arm reads a rotated activation instead. */
+        int64_t apr_block    = 0;
         /* llama.cpp's blocks (a GGUF's experts, imported as their type's planes; rad_ggml.h): whole
          * experts like bf16, read by `moe_gemm_ggml` against the bf16 activation. The type is each
          * layer's and projection's own (declare reads it), since a release mixes them. */
@@ -408,6 +411,13 @@ struct MoeQ {
         rad_buf egu     = 0;   /* [rows * top_k, 2 * n_ff_exp] bf16 */
         ActQ  eff{};         /* [rows * top_k, n_ff_exp] */
         rad_buf edn     = 0;   /* [rows * top_k, n_embd]       bf16, in sorted order */
+        /* apr_block > 0 only: H_block(s ⊙ w.h.x) and H_block(s ⊙ w.eff.x), the rotated inputs of the
+         * routed gate/up and down GEMMs. The trunk plane is shared with the router and the shared
+         * expert, and the checkpoint folds neither of those. */
+        rad_buf xrot = 0;
+        rad_buf drot = 0;
+        /* apr_block: the two prism.hadamard sign vectors, declared once at model level. */
+        rad_weight wsg = 0, wsd = 0;
         /* back in token order, and the shared expert, one row per token */
         rad_buf moe     = 0;   /* [max_tok, n_embd]           bf16; separate routed output if needed */
         rad_buf sgu     = 0;   /* [max_tok, 2 * n_ff_shared]  bf16; split_shared: [max_tok, n_ff_shared], the gate */
@@ -1788,8 +1798,29 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                                           RAD_STR("type", ggml_ty[i]), RAD_STR("dtype", "bf16")),
                                tab, (int)ne);
         };
+        /* prism.hadamard folds every routed expert: each arm reads H_block(s ⊙ activation) rather
+         * than the trunk plane the shared expert and the router read. The down arm's rotation needs
+         * the silu product as a plane, so the fused silu below stays off when the model is folded. */
+        const bool apr = c.apr_block > 0;
+        /* The sign vectors are model-level constants: declaring them per layer would map one weight
+         * twice, so the plugin declares them once and passes the handles in the Wire. */
+        const rad_weight sg = w.wsg, sd = w.wsd;
+        if (apr && (!sg || !sd)) return RAD_E_INVAL;
+        if (apr) {
+            const rad_op o_gu = rw(b, rad_decl_op(b, "q4g_hadamard_rotate",
+                                                  RAD_PARAMS(RAD_RANGE("M", 1, c.rows), RAD_INT("K", g.n_embd),
+                                                             RAD_INT("block", c.apr_block), RAD_STR("dtype", "bf16")),
+                                                  &sg, 1),
+                                   { w.h.x }, { w.xrot });
+            const rad_op o_dn = rw(b, rad_decl_op(b, "q4g_hadamard_rotate",
+                                                  RAD_PARAMS(RAD_RANGE("M", 1, c.rows * c.top_k), RAD_INT("K", c.n_ff_exp),
+                                                             RAD_INT("block", c.apr_block), RAD_STR("dtype", "bf16")),
+                                                  &sd, 1),
+                                   { w.eff.x }, { w.drot });
+            if (!o_gu || !o_dn) return RAD_E_INVAL;
+        }
         op_gu = rw(b, grouped(0, gu * c.n_ff_exp, g.n_embd, "token", w_gu.data()),
-                   {w.h.x, w.sorted, w.eoff}, {w.egu});
+                   { apr ? w.xrot : w.h.x, w.sorted, w.eoff }, { w.egu });
         /* silu(gate) * up into the bf16 plane the down GEMM reads, regardless of the trunk's format
          * (rad_linear.h: GateQuant). */
         Geom gx = g;
@@ -1800,12 +1831,12 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                                     true, false, c.swiglu_limit, c.swiglu_step != 0,
                                     c.swiglu_alpha));
         op_dn = rw(b, grouped(1, g.n_embd, c.n_ff_exp, "sorted", w_dn.data()),
-                   {w.eff.x, w.sorted, w.eoff}, {w.edn});
+                   { apr ? w.drot : w.eff.x, w.sorted, w.eoff }, { w.edn });
         if (!op_gu || !op_dn) return RAD_E_INVAL;
         {
             const char* const fe = std::getenv("Q4G_FOLD_SILU");
             const bool fold = fe && std::atoi(fe) == 1;
-            if (fold && gu == 2 && !std::strcmp(gact, "silu") && c.swiglu_limit <= 0 && c.swiglu_step == 0 &&
+            if (fold && !apr && gu == 2 && !std::strcmp(gact, "silu") && c.swiglu_limit <= 0 && c.swiglu_step == 0 &&
                 c.swiglu_alpha == 0 && c.situ_gate_cap <= 0 && c.situ_up_cap <= 0 && g.world == 1 &&
                 act_bf16() && rad_op_declared(b, "q4g_moe_gemm_ggml_silu")) {
                 const char* const ty = ggml_ty[1];
