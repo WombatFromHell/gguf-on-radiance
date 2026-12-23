@@ -10,3 +10,6 @@ result
 # nix build harness logs/probes (see flake.nix)
 .build.log
 .cfgprobe/
+
+.pi/
+result/
