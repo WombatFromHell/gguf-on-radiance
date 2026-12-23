@@ -49,7 +49,7 @@ def dequant_block(blk: bytes) -> list:
 # The HC mixing matrices arrive quantised and rad_block_hc.h declares them bf16 (NOTES-strata-gyro
 # §2): the same ggml dequantisers serve them, so they live here beside the ple_key one.
 IQ4_NL = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)  # kvalues_iq4nl
-BLOCKS = {14: (256, 210), 8: (32, 34), 20: (32, 18), 13: (256, 176)}   # ggml type -> (weights, bytes) per block
+BLOCKS = {14: (256, 210), 8: (32, 34), 20: (32, 18), 13: (256, 176), 23: (256, 136)}   # ggml type -> (weights, bytes) per block
 
 
 def dequant_q8_0_block(blk: bytes) -> list:
@@ -97,7 +97,30 @@ def dequant_q5_K_block(blk: bytes) -> list:
     return out
 
 
-DEQUANT = {14: dequant_block, 8: dequant_q8_0_block, 20: dequant_iq4_nl_block, 13: dequant_q5_K_block}
+def dequant_iq4_xs_block(blk: bytes) -> list:
+    """One 256-weight iq4_xs block -> 256 floats, per ggml dequantize_row_iq4_xs.
+
+    Layout (ggml-common.h block_iq4_xs): d fp16, scales_h u16, scales_l[4], qs[128] = 136 B. It
+    serves the head of a GSQ-RCO build (IQ4_XS in IQ2_XS..IQ3_S), which skeleton.py stubs because
+    it is not a float type; rtn has no source operand, so the head reaches int8 through here."""
+    d = struct.unpack("<e", blk[0:2])[0]
+    scales_h = struct.unpack("<H", blk[2:4])[0]
+    scales_l, qs = blk[4:8], blk[8:136]
+    out = []
+    for ib in range(8):
+        ls = ((scales_l[ib // 2] >> (4 * (ib % 2))) & 0xF) | (((scales_h >> (2 * ib)) & 3) << 4)
+        dl = d * (ls - 32)
+        q = qs[ib * 16:(ib + 1) * 16]
+        vals = [0.0] * 32
+        for j in range(16):
+            vals[j] = dl * IQ4_NL[q[j] & 0xF]
+            vals[j + 16] = dl * IQ4_NL[q[j] >> 4]
+        out += vals
+    return out
+
+
+DEQUANT = {14: dequant_block, 8: dequant_q8_0_block, 20: dequant_iq4_nl_block, 13: dequant_q5_K_block,
+           23: dequant_iq4_xs_block}
 
 
 def tensor_bf16(g, name: str) -> bytes:

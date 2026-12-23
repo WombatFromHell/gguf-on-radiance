@@ -21,7 +21,8 @@ import gguflib  # noqa: E402
 import ple_dequant as P  # noqa: E402
 
 TYPES = {14: "blk.0.hc_attn_down.weight", 8: "blk.0.hc_attn_up.weight", 20: "output_hc_down.weight",
-         13: "blk.0.ssm_alpha.weight"}   # the ssm_ab concat's operands are bf16 (rad_block_gdn_q.h:364)
+         13: "blk.0.ssm_alpha.weight",   # the ssm_ab concat's operands are bf16 (rad_block_gdn_q.h:364)
+         23: "output.weight"}            # a GSQ-RCO head, which skeleton.py dequantises for rtn
 
 
 def bf16_bits(x: float) -> int:
@@ -43,6 +44,9 @@ def main():
     g = gguflib.GGUF(a.gguf)
     bad = 0
     for ttype, name in TYPES.items():
+        if name not in g.tensors:
+            print(f"type {ttype}: no {name} in this GGUF, not checked", file=sys.stderr)
+            continue
         qk, bb = P.BLOCKS[ttype]
         raw = g.data(name)[:a.blocks * bb]
         with open(os.path.join(os.path.dirname(a.ref) or ".", "probe.bin"), "wb") as f:

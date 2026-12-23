@@ -261,6 +261,23 @@ def apr_signs(g):
     return {f"apr.hadamard_signs.{w}": b"".join(ple_dequant.bf16(v) for v in table[w]) for w in table}
 
 
+def head_bf16(g):
+    """{name: bf16 bytes} of a codebook head. rtn takes no source operand -- rad-convert rejects
+    'src' -- so it quantises whatever the skeleton holds, and a stubbed head becomes int8 zeros.
+    The ggml dequantiser beside ple_key's supplies the real values instead."""
+    out = {}
+    for n, t in g.tensors.items():
+        if n != "output.weight" or gguflib.TYPES[t.type][0] not in HEAD_CODEBOOK:
+            continue
+        if t.type not in ple_dequant.DEQUANT:
+            # hard stop, not a warning: a stubbed head converts cleanly and serves token soup,
+            # which is how the deployed pack shipped broken. The pack cannot be right without it.
+            sys.exit(f"skeleton: output.weight is {gguflib.TYPES[t.type][0]}, which has no "
+                     f"dequantiser here; add one to ple_dequant.DEQUANT (see dequant_iq4_xs_block)")
+        out[n] = ple_dequant.tensor_bf16(g, n)
+    return out
+
+
 def tensors_from(g, stub="I8", plain=None):
     """Yields (name, dtype, shape, nbytes, data or None for a stub). plain: {name: bf16 bytes} to store in place of blocks."""
     a = "qwen4exp"
@@ -377,6 +394,10 @@ def main():
         print(f"skeleton: {len(ssm)} ssm_ab tensors dequantised to bf16")
     plain.update(hc)
     plain.update(ssm)
+    head = head_bf16(g)
+    if head:
+        print(f"skeleton: head dequantised to bf16 for rtn ({sum(len(b) for b in head.values()) / 2**30:.2f} GiB)")
+        plain.update(head)
     os.makedirs(args.out, exist_ok=True)
     if os.listdir(args.out):
         sys.exit(f"{args.out} is not empty")
