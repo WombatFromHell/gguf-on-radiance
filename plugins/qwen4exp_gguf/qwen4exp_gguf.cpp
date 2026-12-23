@@ -1228,8 +1228,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         m.b_xrot = decl_b(b, nm.f("apr_xrot"), RAD_BF16, {T, g.n_embd});
         m.b_drot = decl_b(b, nm.f("apr_drot"), RAD_BF16, {ER, m.moecfg.n_ff_exp});
     }
-        const char* ng = nm.f("apr.hadamard_signs.%lld", g.n_embd);
-        const char* nd = nm.f("apr.hadamard_signs.%lld", m.moecfg.n_ff_exp);
+        const char* ng = nm.f("apr.hadamard_signs.%lld", (long long)g.n_embd);
+        const char* nd = nm.f("apr.hadamard_signs.%lld", (long long)m.moecfg.n_ff_exp);
         RAD_ARCH_TRY(map_copy(b, ng, ng));
         RAD_ARCH_TRY(map_copy(b, nd, nd));
         m.w_apr_gu = decl_w(b, ng, RAD_BF16, {g.n_embd}, RAD_ACCESS_PER_TOKEN, RAD_SHARD_NONE, grp_model());

@@ -365,14 +365,16 @@ __global__ __launch_bounds__(kGgThreads) void gg_i8_kernel(GgGemvArgs A) {
 /* C1 (Q4G_I8_CU=1, plan 0m item 7; off by default): the same kernel built in CU mode (the compute-unit mode, as
  * -mcumode, for this function only): a block's waves run on one compute unit's two SIMDs and share its L0 and LDS
  * instead of a work-group processor's four. Same source, same instructions apart from the mode's own scheduling and
- * cache use, so the same bits. Launched only for the served forms: OPT 0, WIDE (4), TRI (8) and the silu fold (16, 24). */
+ * cache use, so the same bits. Launched only for the served forms: OPT 0, WIDE (4), TRI (8) and the silu fold (16, 24).
+ * shortcut: the rocm-10 clang has no `cumode` target feature and warns and ignores it, so this kernel is today a
+ * plain duplicate of gg_i8_kernel and Q4G_I8_CU is a no-op; restore the attribute on a toolchain that honours it. */
 template <int TY, class CH = R4dUnchained, int OPT = 0>
 __global__ __launch_bounds__(kGgThreads) __attribute__((amdgpu_waves_per_eu((OPT >> kI8WavesShift) & 15, (OPT >> kI8WavesShift) & 15)))
 void gg_i8_wv_kernel(GgGemvArgs A) {
 #include "q4g_i8_body.inc"
 }
 template <int TY, class CH = R4dUnchained, int OPT = 0>
-__global__ __launch_bounds__(kGgThreads) __attribute__((target("cumode"))) void gg_i8_cu_kernel(GgGemvArgs A) {
+__global__ __launch_bounds__(kGgThreads) void gg_i8_cu_kernel(GgGemvArgs A) {
 #include "q4g_i8_body.inc"
 }
 #endif
