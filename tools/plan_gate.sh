@@ -12,6 +12,7 @@ sdk=$(ls -d /nix/store/*-radiance-sdk-2.12.0 2>/dev/null | head -1)
 rm -rf "$work/skel"
 python3 -I "$here/tools/skeleton.py" "$gguf" "$work/skel" \
     --ple-key /var/mnt/data0/temp/radiance/workspace/ple_key-bf16.bin --stub-dtype BF16
+sh "$here/tools/tok_gate.sh" "$work/skel"
 
 RADIANCE_HOME=$here/build/cmake/radiance_home:$here/build/stub_home:$sdk/share/radiance \
     "$sdk/bin/rad-convert" "$work/skel" --recipe "$work/skel/recipe.txt" --plan-only --cpu \

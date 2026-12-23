@@ -69,6 +69,7 @@ ple=()      # only the Q2_0 GGUF holds the n-gram key projection quantised; its 
 [ "$name" != qwen3.8-flash-next-q2_0 ] || [ ${#ple[@]} -gt 0 ] || die "no ple_key-bf16.bin in $mdir: run python3 tools/fetch_ple_key.py $mdir"
 echo "== skeleton"
 python3 -I "$here/tools/skeleton.py" "$gguf" "$work/skel" --mmproj "$mm" --src-path "/m/$(basename "$gguf")" "${ple[@]}" "${mtp[@]}"
+sh "$here/tools/tok_gate.sh" "$work/skel"
 
 convert() {  # convert LOG [extra rad-convert options]. --no-error: nothing is requantised, so there is no error to report
   local log=$1; shift
