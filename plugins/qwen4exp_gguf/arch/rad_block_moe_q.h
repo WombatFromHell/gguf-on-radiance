@@ -548,6 +548,8 @@ struct MoeQ {
      * no quantiser for it. Set before declare. */
     bool   hr_in = false;
     rad_op op_gu = 0, op_dn = 0, op_gather = 0;
+    /* apr_block > 0 only: the two q4g_hadamard_rotate arms that feed op_gu/op_dn's operand 0. */
+    rad_op op_rot_gu = 0, op_rot_dn = 0;
     /* B3 (plan item; Q4G_FOLD_SILU=1, read at build, off by default): GGUF-block experts at up to `dn_silu_rows`
      * rows run the routed silu_mul in the down GEMM's staging, the q4g_kernels plugin's q4g_moe_gemm_ggml_silu,
      * which reads `egu` ([gate | up], sorted rows) and computes silu_mul's bf16 product (libr4d's formula). */
@@ -1807,17 +1809,17 @@ inline int MoeQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
         const rad_weight sg = w.wsg, sd = w.wsd;
         if (apr && (!sg || !sd)) return RAD_E_INVAL;
         if (apr) {
-            const rad_op o_gu = rw(b, rad_decl_op(b, "q4g_hadamard_rotate",
+            op_rot_gu = rw(b, rad_decl_op(b, "q4g_hadamard_rotate",
                                                   RAD_PARAMS(RAD_RANGE("M", 1, c.rows), RAD_INT("K", g.n_embd),
                                                              RAD_INT("block", c.apr_block), RAD_STR("dtype", "bf16")),
                                                   &sg, 1),
                                    { w.h.x }, { w.xrot });
-            const rad_op o_dn = rw(b, rad_decl_op(b, "q4g_hadamard_rotate",
+            op_rot_dn = rw(b, rad_decl_op(b, "q4g_hadamard_rotate",
                                                   RAD_PARAMS(RAD_RANGE("M", 1, c.rows * c.top_k), RAD_INT("K", c.n_ff_exp),
                                                              RAD_INT("block", c.apr_block), RAD_STR("dtype", "bf16")),
                                                   &sd, 1),
                                    { w.eff.x }, { w.drot });
-            if (!o_gu || !o_dn) return RAD_E_INVAL;
+            if (!op_rot_gu || !op_rot_dn) return RAD_E_INVAL;
         }
         op_gu = rw(b, grouped(0, gu * c.n_ff_exp, g.n_embd, "token", w_gu.data()),
                    { apr ? w.xrot : w.h.x, w.sorted, w.eoff }, { w.egu });
@@ -2858,10 +2860,17 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
             rad_issue(c_, co.op[which], o, (int)n, rows);
         }
     };
-    if (act_bf16())
-        RAD_ISSUE_N(c_, op_gu, rows, brow_slice(w.h.x, r0, rows, g.n_embd),
+    if (act_bf16()) {
+        /* APR's folded expert weights need the rotated activation: xrot/drot are operand 0 of the
+         * two GEMMs, so rotate first and feed the GEMM what the rotate wrote (declare's reads). */
+        if (c.apr_block > 0)
+            RAD_ISSUE_N(c_, op_rot_gu, rows, brow_slice(w.h.x, r0, rows, g.n_embd), RAD_W(w.wsg),
+                        brow_slice(w.xrot, r0, rows, g.n_embd));
+        RAD_ISSUE_N(c_, op_gu, rows,
+                    c.apr_block ? brow_slice(w.xrot, r0, rows, g.n_embd) : brow_slice(w.h.x, r0, rows, g.n_embd),
                     RAD_WTAB(w_gu[0], ne), brows(w.sorted, rows * k), brows(w.eoff, ne + 1),
                     brows(w.egu, rows * k));
+    }
     else if (c.cyclic6) {
         /* `split` only where set, as below; the sparse6 tables hold this rank's experts only. */
         const RadOperand o_[] = {
@@ -2918,9 +2927,16 @@ inline void MoeQ::pass(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, bool own
     if (dn_silu)
         RAD_ISSUE_N(c_, op_dn_silu, rows, brows(w.egu, rows * k), RAD_WTAB(w_dn[0], ne),
                     brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k));
-    else if (act_bf16())
-        RAD_ISSUE_N(c_, op_dn, rows, brows(w.eff.x, rows * k), RAD_WTAB(w_dn[0], ne),
-                    brows(w.sorted, rows * k), brows(w.eoff, ne + 1), brows(w.edn, rows * k));
+    else if (act_bf16()) {
+        /* The down arm rotates the silu product, not the trunk plane: eff is read unchanged by the
+         * calibration taps below, so drot is a separate buffer. */
+        if (c.apr_block > 0)
+            RAD_ISSUE_N(c_, op_rot_dn, rows * k, brows(w.eff.x, rows * k), RAD_W(w.wsd),
+                        brows(w.drot, rows * k));
+        RAD_ISSUE_N(c_, op_dn, rows, c.apr_block ? brows(w.drot, rows * k) : brows(w.eff.x, rows * k),
+                    RAD_WTAB(w_dn[0], ne), brows(w.sorted, rows * k), brows(w.eoff, ne + 1),
+                    brows(w.edn, rows * k));
+    }
     else if (c.cyclic6) {
         const RadOperand o_[] = {
             brows(gq_exp.a.cq(), rows * k), brows(gq_exp.a.cs(), rows * k),
