@@ -12,7 +12,8 @@ checkpoint under the GGUF's own tensor names instead:
   * what core derives while reading a GGUF: ssm_a_log, the PLE hash constants, and the metadata
     spellings (core/format/checkpoint.cpp: meta_from_gguf, qwen4exp_layouts; v2.9.0).
 
-Also writes recipe.txt (every block tensor to ggufimport), and rebuilds tokenizer.json,
+Also writes recipe.txt (every block tensor to ggufimport, the head to rtn int8 when its type is
+one no logits kernel serves), and rebuilds tokenizer.json,
 tokenizer_config.json and the chat template from the GGUF's metadata (tools/tokenizer.py).
 With --mmproj the vision tower goes in too, as float tensors (tools/vision.py).
 With --mtp-list and --mtp-donor, so does the draft head of another container (tools/drafter.py)."""
@@ -39,6 +40,11 @@ ENGINE_PATTERNS = (
     "*shexp*", "*attn_qg*", "*ple_ngram*", "*token_embd*",
     "*ffn_gate*", "*ffn_up*", "*ffn_down*",  # dense FFN (muse-glimmer); inert for MoE qwen4exp
 )
+# Head types stored as a codebook table over 4-bit codes: the affine four-plane form no logits
+# kernel reads. The K-quants and the plain 8-bit types are left to import; the plan gate is the
+# backstop if one of them turns out to be unserved too.
+HEAD_CODEBOOK = frozenset({"iq1_s", "iq1_m", "iq2_xxs", "iq2_xs", "iq2_s", "iq3_xxs", "iq3_s",
+                           "iq4_xs", "iq4_nl"})
 
 
 def regroup_rows(data, n_rows, vrows, hv, hk):
@@ -316,10 +322,15 @@ def main():
     with open(os.path.join(args.out, "recipe.txt"), "w") as f:
         if args.mtp_list:
             f.writelines(line + "\n" for line in drafter.recipe(args.mtp_list))
-        # The head is requantised, not imported: a GGUF stores it in a 4-bit codebook type no
-        # logits kernel serves (declare answers "no op reads it"); int8 is what logits_gemm_i8
-        # serves, and it is the more precise of the two.
-        f.write("output.weight  rtn:codes=i8,group=128\n")
+        # A codebook head type is four planes no logits kernel serves (declare answers "no op
+        # reads it"), so the head is requantised to int8 -- what logits_gemm_i8 serves, and the
+        # more precise of the two. Every other head type imports as it is; a tied head has no
+        # tensor of its own and gets no rule.
+        head = g.tensors.get("output.weight")
+        if head is not None and gguflib.TYPES[head.type][0] in HEAD_CODEBOOK:
+            f.write("output.weight  rtn codes=i8 group=128\n")
+        elif head is not None:
+            f.write(f"output.weight  ggufimport src={src}\n")
         for pattern in ENGINE_PATTERNS:
             globs = [pattern]
             if args.mtp_list and pattern.startswith("*") and "embd" not in pattern \
