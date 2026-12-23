@@ -40,7 +40,8 @@ namespace {
 
 #define T256 "q4_K iq4_xs iq2_s iq3_s"
 #define T64  "q2_0"
-/* Agention's trellis experts (GG_TQK6/7): block 128, 26/30 B, registered in kGgTypes but named by no row. */
+/* Agention's trellis experts (GG_TQK6/7): block 128, 26/30 B, served by the tiled row only --
+ * gg_x_type() excludes them, so the folded forms stay unavailable and T256P must not name them. */
 #define T128 "tqk6 tqk7"
 /* The plain rows' 256-value types: the folded forms (G3, off by default) stay with T256's four. */
 #define T256P T256 " iq2_xs iq1_m q3_K q2_K"

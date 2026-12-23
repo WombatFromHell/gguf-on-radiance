@@ -172,6 +172,17 @@
             [ -n "$(find "$out/radiance_home/$kind" -name '*.so' -print -quit 2>/dev/null)" ] \
               || { echo "plugins: no .so under radiance_home/$kind" >&2; exit 1; }
           done
+          ${lib.optionalString (lib.hasInfix "kernels" checkKinds) ''
+          # Dispatch regression: q4g_plugin.cpp's T128 row names tqk6/tqk7 (the trellis experts).
+          # A launcher switch that drops their cases compiles clean and then refuses every step at
+          # issue (RAD_E_DTYPE), so assert the kernels for both types are actually emitted.
+          for pair in "q4g_kernels.hip:gg_tiled_kernelILi19" "q4g_fam_gemv.hip:gg_gemv_kernelILi19" \
+                      "q4g_kernels.hip:gg_tiled_kernelILi20" "q4g_fam_gemv.hip:gg_gemv_kernelILi20"; do
+            obj="build/CMakeFiles/q4g_kernels.dir/plugins/q4g_kernels/''${pair%%:*}"
+            [ "$(nm "$obj" 2>/dev/null | grep -c "''${pair##*:}")" -gt 0 ] || {
+              echo "plugins: ''${pair##*:} not emitted from ''${pair%%:*} -- dispatch dropped a type" >&2; exit 1; }
+          done
+          ''}
           runHook postInstallCheck
         '';
 

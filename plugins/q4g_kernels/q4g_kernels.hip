@@ -364,6 +364,8 @@ int gg_launch_tiled(RadStream s, int ty, int bm, bool moe, bool f32out, const Gg
     case GG_F32: return GG_CALL_TILED(GG_F32);
     case GG_Q8_0: return GG_CALL_TILED(GG_Q8_0);
     case GG_IQ1_S: return GG_CALL_TILED(GG_IQ1_S);
+    case GG_TQK6: return GG_CALL_TILED(GG_TQK6);
+    case GG_TQK7: return GG_CALL_TILED(GG_TQK7);
     default: return R4D_NO(RAD_E_DTYPE);
     }
 #undef GG_CALL_TILED
