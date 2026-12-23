@@ -36,7 +36,7 @@ PER_HEAD = ("ssm_alpha.weight", "ssm_beta.weight", "ssm_a", "ssm_dt.bias")  # `h
 ENGINE_PATTERNS = (
     "*ffn_gate_up_exps*", "*ffn_down_exps*", "*attn_qkv*",
     "*attn_gate*", "*ssm_out*", "*attn_q.*", "*attn_k.*", "*attn_v.*", "*attn_output*",
-    "*shexp*", "*attn_qg*", "*ple_ngram*", "*token_embd*", "output.weight",
+    "*shexp*", "*attn_qg*", "*ple_ngram*", "*token_embd*",
     "*ffn_gate*", "*ffn_up*", "*ffn_down*",  # dense FFN (muse-glimmer); inert for MoE qwen4exp
 )
 
@@ -316,6 +316,10 @@ def main():
     with open(os.path.join(args.out, "recipe.txt"), "w") as f:
         if args.mtp_list:
             f.writelines(line + "\n" for line in drafter.recipe(args.mtp_list))
+        # The head is requantised, not imported: a GGUF stores it in a 4-bit codebook type no
+        # logits kernel serves (declare answers "no op reads it"); int8 is what logits_gemm_i8
+        # serves, and it is the more precise of the two.
+        f.write("output.weight  rtn:codes=i8,group=128\n")
         for pattern in ENGINE_PATTERNS:
             globs = [pattern]
             if args.mtp_list and pattern.startswith("*") and "embd" not in pattern \
