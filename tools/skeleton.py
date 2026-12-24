@@ -30,6 +30,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # also under python -I
 import drafter  # noqa: E402
 import gguflib  # noqa: E402
+import mtp_gguf  # noqa: E402
 import ple_dequant  # noqa: E402
 import tokenizer  # noqa: E402
 import vision  # noqa: E402
@@ -378,13 +379,18 @@ def main():
     ap.add_argument("--mtp-as-is", action="store_true",
                     help="copy the donor's norm gains unchanged (the donor already stores the gain, "
                          "as the served Coder container does), instead of adding one")
+    ap.add_argument("--mtp-gguf", help="a llama.cpp-spelled MTP draft head GGUF (tools/mtp_gguf.py): "
+                                      "its block tensors import as they are, its norms become data")
     args = ap.parse_args()
     if bool(args.mtp_list) != bool(args.mtp_donor):
         ap.error("--mtp-list and --mtp-donor go together")
     if args.mtp_as_is and not args.mtp_list:
         ap.error("--mtp-as-is needs --mtp-list and --mtp-donor")
+    if args.mtp_list and args.mtp_gguf:
+        ap.error("--mtp-list and --mtp-gguf are two ways to say the same thing")
 
     g = gguflib.GGUF(args.gguf)
+    gh = gguflib.GGUF(args.mtp_gguf) if args.mtp_gguf else None
     plain = ple_key(g, args.ple_key)
     hc = hc_bf16(g)
     if hc:
@@ -410,6 +416,8 @@ def main():
             cfg.update(vision.config(mm, g.get("tokenizer.ggml.tokens")))
         if args.mtp_list:
             cfg.update(drafter.config(args.mtp_list))
+        if gh:
+            cfg.update(mtp_gguf.config(gh))
         json.dump(cfg, f, indent=1)
     parts = tensors_from(g, args.stub_dtype, plain)
     apr = apr_signs(g)
@@ -422,6 +430,8 @@ def main():
         vision.write(mm, args.out)
     if args.mtp_list:
         parts = itertools.chain(parts, drafter.tensors(args.mtp_list, args.mtp_donor, args.mtp_as_is))
+    if gh:
+        parts = itertools.chain(parts, mtp_gguf.tensors(gh))
     n, stubs = write_safetensors(os.path.join(args.out, "model.safetensors"), parts)
     if g.get("tokenizer.ggml.model"):
         tokenizer.write(g, args.out)
@@ -429,6 +439,9 @@ def main():
         shutil.copyfile(args.tokenizer, os.path.join(args.out, "tokenizer.json"))
     src = args.src_path or os.path.abspath(args.gguf)
     with open(os.path.join(args.out, "recipe.txt"), "w") as f:
+        if gh:
+            head = os.path.abspath(args.mtp_gguf)
+            f.writelines(line + "\n" for line in mtp_gguf.recipe(gh, head, cfg['num_hidden_layers'], head))
         if args.mtp_list:
             f.writelines(line + "\n" for line in drafter.recipe(args.mtp_list))
         # A codebook head type is four planes no logits kernel serves (declare answers "no op
@@ -442,7 +455,8 @@ def main():
             f.write(f"output.weight  ggufimport src={src}\n")
         for pattern in ENGINE_PATTERNS:
             globs = [pattern]
-            if args.mtp_list and pattern.startswith("*") and "embd" not in pattern \
+            if (args.mtp_list or args.mtp_gguf) and pattern.startswith("*") \
+                    and "embd" not in pattern \
                     and "ngram" not in pattern:
                 # The head is layer 48 and some of its plain weights match these patterns: keep
                 # the trunk's rules to layers 0-47.

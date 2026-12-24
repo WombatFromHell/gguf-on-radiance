@@ -127,7 +127,7 @@
           root = ./.;
           fileset = lib.fileset.unions [
             ./CMakeLists.txt ./exports.map ./plugins ./vendor
-            ./tools/skeleton.py ./tools/drafter.py ./tools/gguflib.py ./tools/tokenizer.py ./tools/vision.py ./tools/ple_dequant.py ./tools/check_pack.py
+            ./tools/skeleton.py ./tools/drafter.py ./tools/gguflib.py ./tools/tokenizer.py ./tools/vision.py ./tools/ple_dequant.py ./tools/check_pack.py ./tools/mtp_gguf.py
           ];
         };
 
@@ -160,7 +160,7 @@
           cp -r build/radiance_home $out/radiance_home
 
         mkdir -p "$packTools/bin"
-        install -m755 tools/skeleton.py tools/drafter.py tools/gguflib.py tools/tokenizer.py tools/vision.py tools/ple_dequant.py tools/check_pack.py "$packTools/bin/"
+        install -m755 tools/skeleton.py tools/drafter.py tools/gguflib.py tools/tokenizer.py tools/vision.py tools/ple_dequant.py tools/check_pack.py tools/mtp_gguf.py "$packTools/bin/"
         patchShebangs "$packTools/bin"
           runHook postInstall
         '';
@@ -183,6 +183,9 @@
               echo "plugins: ''${pair##*:} not emitted from ''${pair%%:*} -- dispatch dropped a type" >&2; exit 1; }
           done
           ''}
+          # The pack chain carries the MTP head: --mtp-gguf only appears once tools/mtp_gguf.py
+          # imports, so one --help proves the flag and the module both shipped.
+          PYTHONDONTWRITEBYTECODE=1 "$packTools/bin/skeleton.py" --help | grep -q -- --mtp-gguf
           runHook postInstallCheck
         '';
 

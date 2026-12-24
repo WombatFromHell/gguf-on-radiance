@@ -15,6 +15,11 @@
  *   blk.L.ffn_gate_shexp.weight       ffn_gate_inp_shexp: in the engine this name is the shared
  *                                     expert's one-row gate, not llama.cpp's SwiGLU gate
  *   blk.L.ple_ngram.weight            per_layer_token_embd
+ *   blk.L.qsa_qk.weight               indexer.q_proj rows then indexer.k_proj rows -- one fused
+ *                                     projection: the head declares (heads+1)*head_dim, and
+ *                                     llama.cpp stores 512 q rows apart from the 128 k rows
+ *   *_hc_* mixing matrices          refused: the engine reads both of a connection as bf16 or both
+ *                                     as E4M3 rows; mtp_gguf.py brings them in as bf16 data
  *   anything else                     the GGUF tensor of that name
  *
  * The delta net's value-head rows of attn_qkv and attn_gate are regrouped from llama.cpp's tiled
@@ -47,12 +52,8 @@ const char* opt_str(const RadParam* o, int n, const char* key) {
     return nullptr;
 }
 
-const Source* source(const RadParam* o, int n_o) {
-    const char* path = opt_str(o, n_o, "src");
-    if (!path || !*path) {
-        std::fprintf(stderr, "ggufimport: src=<file.gguf> is required\n");
-        return nullptr;
-    }
+const Source* source_at(const char* path) {
+    if (!path || !*path) return nullptr;
     std::lock_guard<std::mutex> lock(g_mutex);
     auto it = g_sources.find(path);
     if (it != g_sources.end()) return it->second.get();
@@ -63,6 +64,20 @@ const Source* source(const RadParam* o, int n_o) {
         std::fprintf(stderr, "ggufimport: %s\n", e.what());
         return nullptr;
     }
+}
+
+const Source* source(const RadParam* o, int n_o) {
+    const char* path = opt_str(o, n_o, "src");
+    if (!path || !*path) {
+        std::fprintf(stderr, "ggufimport: src=<file.gguf> is required\n");
+        return nullptr;
+    }
+    return source_at(path);
+}
+
+/* The second GGUF a head rule points at, or nullptr when the rule names none. */
+const Source* head_source(const RadParam* o, int n_o) {
+    return source_at(opt_str(o, n_o, "head"));
 }
 
 /* A run of rows of the engine weight taken from one GGUF tensor. */
@@ -97,6 +112,12 @@ bool add_whole(const Source& s, const std::string& name, Plan* p) {
     return true;
 }
 
+
+bool add_whole_suffix(const Source& s, const std::string& suffix, Plan* p) {
+    const Tensor* t = s.find_suffix(suffix);
+    return t && add_whole(s, t->name, p);
+}
+
 bool add_expert(const Source& s, const std::string& name, int64_t e, Plan* p) {
     const Tensor* t = s.find(name);
     if (!t || t->n_dims != 3 || e < 0 || e >= t->ne[2]) return false;
@@ -108,8 +129,15 @@ bool add_expert(const Source& s, const std::string& name, int64_t e, Plan* p) {
     return true;
 }
 
+/* Engine names for hyper-connection mixing matrices, trunk (blk.N.attn_hc_down...) and head
+ * (mtp.attn_hc_down..., output_hc_down... with no prefix on the trunk). */
+bool is_hc(const std::string& n) {
+    return n.find("attn_hc_") != std::string::npos || n.find("ffn_hc_") != std::string::npos ||
+           n.find("output_hc_") != std::string::npos;
+}
+
 /* RAD_OK, RAD_E_UNSUPPORTED for a float tensor (decline), or an error. */
-int make_plan(const Source& s, const RadQuantWeight* w, Plan* p) {
+int make_plan(const Source& s, const RadQuantWeight* w, const RadParam* o, int n_o, Plan* p) {
     static const std::regex experts(R"(^(blk\.\d+\.)ffn_(gate_up|down)_exps\.(\d+)\.weight$)");
     static const std::regex joined(R"(^(blk\.\d+\.)(ffn_gate_up_shexp|ssm_inz)\.weight$)");
     /* The engine fuses dense gate+up into one weight; the GGUF stores them apart. */
@@ -120,6 +148,11 @@ int make_plan(const Source& s, const RadQuantWeight* w, Plan* p) {
     static const std::regex gated_q(R"(^(blk\.\d+\.)attn_qg\.weight$)");
     static const std::regex ple(R"(^blk\.\d+\.ple_ngram\.weight$)");
     static const std::regex shexp_gate(R"(^(blk\.\d+\.)ffn_(swiglu_)?gate_shexp\.weight$)");
+    /* An MTP head lives in its own GGUF and spells its weights after its own layer; the engine
+     * names them mtp.* / blk.<last>.qsa_qk, so a head rule points at that file with head= and the
+     * importer resolves the tensor by its tail (indexer.q_proj.weight, ...). */
+    static const std::regex qsa(R"(^(blk\.\d+\.)qsa_qk\.weight$)");
+    const Source* hs = head_source(o, n_o);
     const std::string name = w->name;
     std::smatch m;
     bool found = false;
@@ -144,6 +177,21 @@ int make_plan(const Source& s, const RadQuantWeight* w, Plan* p) {
     } else if (std::regex_match(name, m, shexp_gate)) {
         found = add_whole(s, m[1].str() + (m[2].length() ? "ffn_gate_shexp.weight"
                                                          : "ffn_gate_inp_shexp.weight"), p);
+    } else if (is_hc(name)) {
+        /* Hyper-connection mixing matrices, trunk or head: rad_block_mtp_hc.h reads both of a
+         * connection as bf16 or both as E4M3 rows, and what this plugin can hand over is i8 or
+         * f16 planes. Importing one would be refused at declare, so refuse here instead. */
+        std::fprintf(stderr, "ggufimport: '%s' is a mixing matrix; it must be bf16 or E4M3 rows, not imported\n", w->name);
+        return RAD_E_INVAL;
+    } else if (std::regex_match(name, m, qsa)) {
+        if (!hs) {
+            std::fprintf(stderr, "ggufimport: '%s' needs head=<the head's GGUF>\n", w->name);
+            return RAD_E_INVAL;
+        }
+        /* One fused projection: the head declares q rows + k rows ((heads+1)*head_dim), llama.cpp
+         * stores them apart, and the pieces fill the weight in the order the checkpoint stacked them. */
+        found = add_whole_suffix(*hs, "indexer.q_proj.weight", p)
+             && add_whole_suffix(*hs, "indexer.k_proj.weight", p);
     } else if (std::regex_match(name, ple)) {
         found = add_whole(s, "per_layer_token_embd.weight", p);
     } else {
@@ -198,7 +246,7 @@ int q_encoding(const RadParam* o, int n_o, const RadQuantWeight* w, RadEncoding*
     const Source* s = source(o, n_o);
     if (!s) return RAD_E_INVAL;
     Plan p;
-    const int rc = make_plan(*s, w, &p);
+    const int rc = make_plan(*s, w, o, n_o, &p);
     if (rc != RAD_OK) return rc;
     *out = lq::ggml::encoding_of((lq::ggml::ggml_type)p.type);
     std::fprintf(stderr, "ggufimport: enc '%s' type=%u rows=%lld cols=%lld\n", w->name,
@@ -213,7 +261,7 @@ int q_quantize(const RadParam* o, int n_o, const RadQuantWeight* w, float*, int6
     const Source* s = source(o, n_o);
     if (!s) return RAD_E_INVAL;
     Plan p;
-    const int rc = make_plan(*s, w, &p);
+    const int rc = make_plan(*s, w, o, n_o, &p);
     if (rc != RAD_OK) return rc;
     const TypeInfo& ti = *type_info(p.type);
     const RadEncoding e = lq::ggml::encoding_of((lq::ggml::ggml_type)p.type);
@@ -250,12 +298,13 @@ int q_quantize(const RadParam* o, int n_o, const RadQuantWeight* w, float*, int6
 
 const RadQuantOption kOptions[] = {
     { "src", RAD_P_STR, nullptr, "the GGUF to import from (first shard of a split one)" },
+    { "head", RAD_P_STR, nullptr, "the MTP head's own GGUF, for the mtp.* and qsa_qk names" },
 };
 
 const RadQuantizerInfo kQuant = {
     "ggufimport",
     "imports a GGUF's blocks as affine planes, bit for bit (no requantisation)",
-    kOptions, 1, q_encoding, q_row_block, q_quantize, nullptr,
+    kOptions, 2, q_encoding, q_row_block, q_quantize, nullptr,
 };
 
 const RadPluginInfo kInfo = {

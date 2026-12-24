@@ -80,6 +80,15 @@ public:
         auto it = tensors_.find(name);
         return it == tensors_.end() ? nullptr : &it->second;
     }
+    /* The one tensor whose name ends with `suffix`, or nullptr if there is none or more than one.
+     * A second GGUF (an MTP head) spells its weights after its own layer, which a rule cannot
+     * know, so the head rules name the tail of the tensor instead of its prefix. */
+    const Tensor* find_suffix(const std::string& suffix) const {
+        const Tensor* hit = nullptr;
+        for (const auto& [name, t] : tensors_)
+            if (name.ends_with(suffix)) { if (hit) return nullptr; hit = &t; }
+        return hit;
+    }
     /* An integer metadata value, or `dflt`. */
     int64_t meta(const std::string& key, int64_t dflt) const {
         auto it = ints_.find(key);
